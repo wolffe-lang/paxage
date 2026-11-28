@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Pure OFFLINE source-component tests: no subprocess/engine/guest/TLS/build/key code."""
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec,spec_from_loader
+HERE=Path(__file__).resolve().parent
+l=SourceFileLoader('u1_source_driver',str(HERE/'live-prereq-driver'));d=module_from_spec(spec_from_loader(l.name,l));l.exec_module(d)
+count=0
+
+def check(name,condition):
+ global count
+ assert condition,name;count+=1;print('PASS '+name)
+
+def refused(name,fn):
+ try:fn()
+ except (d.Refused,ValueError,TypeError):check(name,True)
+ else:raise AssertionError(name+' accepted')
+
+plan=dict(schema=1,definition_sha256=d.DEFINITION_SHA,mode='gates',firmware='bios',ca_path='/u1-public/ca-roots.der',ca_sha256='a'*64,floor=1700000000)
+reference=1795651200
+for skew in (-60,0,60):check('clock-boundary-'+str(skew),d.clock(reference,reference+skew,plan['floor'])==reference+skew)
+for value in (True,-1,253402300800,1.0,'1795651200'):refused('non-UTC-'+repr(value),lambda v=value:d.integer(v))
+for skew in (-61,61):refused('clock-skew-'+str(skew),lambda s=skew:d.clock(reference,reference+s,plan['floor']))
+refused('epoch-clock',lambda:d.clock(0,0,0));refused('floor-clock',lambda:d.clock(reference,reference,reference+1))
+for changes in ({'production_root':'NO'},{'endpoint':'https://other.invalid/'},{'now':reference},{'ca_path':'/private.key'},{'ca_sha256':'A'*64},{'mode':'install'},{'schema':True},{'definition_sha256':'0'*64}):
+ refused('plan-refuses-'+next(iter(changes)),lambda c=changes:d.validate(dict(plan,**c)))
+check('argv-has-only-five-fixed-inputs',d.argv(plan,'/bin/u1-prereq',reference)==['/bin/u1-prereq','gates',str(reference),str(plan['floor']),plan['ca_path'],plan['ca_sha256']])
+base=('U1 PLATFORM os=pax arch=x86_64\n'+f'U1 CLOCK source=system now={reference} reference={reference} floor={plan["floor"]}\n'+'U1 CA sha256='+'a'*64+' bytes=100\n'+'U1 ENTROPY bytes=64 values=NOT-RECORDED\n')
+gates=(base+'U1 RESULT kind=GATES-ONLY requests=0 trust=NONE\n').encode();verified=d.verify_stdout(gates,plan,reference)
+check('positive-is-explicitly-not-guest-origin-proof',not verified['guest_origin_verified'] and not verified['execution_kit'] and verified['production_trust']=='NONE')
+for name,raw in [('linux',gates.replace(b'os=pax',b'os=linux')),('duplicate',gates.replace(b'bytes=100',b'bytes=100 bytes=100')),('wrong-ca',gates.replace(b'a'*64,b'b'*64)),('wrong-reference',gates.replace(f'reference={reference}'.encode(),f'reference={reference+1}'.encode())),('extra-line',gates+b'UNTRUSTED peer text\n'),('bad-order',gates.replace(b'U1 CA',b'U1 CLOCK')),('hidden-line-separator',gates.replace(b'\n',b'\x0b',1)),('hidden-field-separator',gates.replace(b'os=pax arch',b'os=pax\tarch')),('trust-claim',gates.replace(b'trust=NONE',b'trust=VERIFIED')),('get-in-gates',gates.replace(b'requests=0',b'requests=1'))]:
+ refused('receipt-refuses-'+name,lambda b=raw:d.verify_stdout(b,plan,reference))
+get_plan=dict(plan,mode='https-get');get=(base+'U1 RESULT kind=UNTRUSTED-TLS-GET requests=1 status=200 bytes=500 sha256='+'b'*64+' trust=NONE\n').encode();check('untrusted-get-positive',d.verify_stdout(get,get_plan,reference)['mode']=='https-get')
+refused('get-body-cap',lambda:d.verify_stdout(get.replace(b'bytes=500',b'bytes=16385'),get_plan,reference));refused('duplicate-json',lambda:d.data(b'{"schema":1,"schema":1}'))
+print('VERDICT pure U1 source protocol controls='+str(count)+'; no guest/network/build/anchor or execution-kit claim')
