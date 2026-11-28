@@ -84,6 +84,12 @@ fn main() -> int {
     let floor = number(a[2])
     if reference < 0 || floor < 0 || !hex_digest(a[4]) { return 2 }
     if !(a[3] == "/etc/ssl/certs/ca-roots.der" || a[3] == "/u1-public/ca-roots.der") { return 2 }
+    // Linux correctness compilation is allowed; accidental native execution
+    // must not perform the PAX guest's network request or read its inputs.
+    if os_name() != "pax" || os_arch() != "x86_64" {
+        eprint("U1 REFUSE stage=platform reason=PAX-x86_64-only")
+        return 75
+    }
     let now = time_unix_ms() / 1000
     print("U1 PLATFORM os={os_name()} arch={os_arch()}")
     print("U1 CLOCK source=system now={now} reference={reference} floor={floor}")

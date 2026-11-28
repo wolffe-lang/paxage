@@ -33,4 +33,6 @@ for name,raw in [('linux',gates.replace(b'os=pax',b'os=linux')),('duplicate',gat
  refused('receipt-refuses-'+name,lambda b=raw:d.verify_stdout(b,plan,reference))
 get_plan=dict(plan,mode='https-get');get=(base+'U1 RESULT kind=UNTRUSTED-TLS-GET requests=1 status=200 bytes=500 sha256='+'b'*64+' trust=NONE\n').encode();check('untrusted-get-positive',d.verify_stdout(get,get_plan,reference)['mode']=='https-get')
 refused('get-body-cap',lambda:d.verify_stdout(get.replace(b'bytes=500',b'bytes=16385'),get_plan,reference));refused('duplicate-json',lambda:d.data(b'{"schema":1,"schema":1}'))
+probe=(HERE.parent/'src/live_prereq_probe.lu').read_text()
+check('source-probe-refuses-host-before-clock-file-or-network',probe.index('if os_name() != "pax"')<probe.index('let now = time_unix_ms()')<probe.index('let roots = ca_bytes(')<probe.index('http.connection('))
 print('VERDICT pure U1 source protocol controls='+str(count)+'; no guest/network/build/anchor or execution-kit claim')
