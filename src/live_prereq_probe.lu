@@ -8,6 +8,9 @@ use std.x.crypto.sha2 as sha2
 use http
 
 const UTC_MAX: int = 253402300799
+// The released client's lower bound; a fresh independent reference AND the
+// 60-second check remain mandatory, so this is not substituted for UTC.
+const BUILD_FLOOR: int = 1795219200
 const CA_MAX: int = 2097152
 
 fn number(text: str) -> int {
@@ -84,7 +87,8 @@ fn main() -> int {
     let now = time_unix_ms() / 1000
     print("U1 PLATFORM os={os_name()} arch={os_arch()}")
     print("U1 CLOCK source=system now={now} reference={reference} floor={floor}")
-    if now <= 0 || now > UTC_MAX { return refuse("clock", "unavailable") }
+    if reference < BUILD_FLOOR || now < BUILD_FLOOR { return refuse("clock", "before-build") }
+    if now > UTC_MAX { return refuse("clock", "unavailable") }
     if now < floor { return refuse("clock", "before-floor") }
     // All values are bounded nonnegative seconds, so subtraction cannot wrap.
     let skew = if now >= reference then now - reference else reference - now

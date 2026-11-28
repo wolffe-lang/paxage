@@ -7,6 +7,7 @@ from pathlib import Path
 
 DEFINITION_SHA='1e3b4608ace8b538f8140ceef9f79d3f1aa5cad9fb0b257ee7af6b54c30d7304'
 UTC_MAX=253402300799
+BUILD_FLOOR=1795219200  # Same lower bound as the selected released client; NOT freshness proof.
 CA_PATHS=('/etc/ssl/certs/ca-roots.der','/u1-public/ca-roots.der')
 
 class Refused(ValueError):pass
@@ -17,7 +18,7 @@ def integer(value):
 
 def clock(reference,guest,floor):
  reference=integer(reference);guest=integer(guest);floor=integer(floor)
- if guest==0:raise Refused('clock unavailable')
+ if reference<BUILD_FLOOR or guest<BUILD_FLOOR:raise Refused('clock before selected client build')
  if guest<floor:raise Refused('clock before floor')
  if abs(guest-reference)>60:raise Refused('clock skew')
  return guest
@@ -32,6 +33,7 @@ def validate(plan):
 
 def argv(plan,elf,reference):
  plan=validate(plan);integer(reference)
+ if reference<BUILD_FLOOR:raise Refused('unqualified independent reference')
  # The caller supplies actual independent UTC immediately before guest launch,
  # not at queue entry. This component cannot execute these arguments.
  return [str(elf),plan['mode'],str(reference),str(plan['floor']),plan['ca_path'],plan['ca_sha256']]
