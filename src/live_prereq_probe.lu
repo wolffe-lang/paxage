@@ -37,21 +37,25 @@ fn refuse(stage: str, reason: str) -> int {
     1
 }
 
-fn ca_bytes(path: str) -> List[byte] ! Errors {
-    var file = fs.open(path)?
+struct CA { bytes: List[byte], error: str }
+
+fn ca_failure(reason: str) -> CA { CA { bytes: List[byte](), error: reason } }
+
+fn ca_bytes(path: str) -> CA {
+    var file = fs.open(path) else |_| { return ca_failure("unreadable") }
     defer fs.close(take file) else |_| {}
     var data = List[byte]()
     loop {
         let block = fs.read_chunk(mut file, 65536) else |e| match e {
             eof => { break },
-            _ => { return io },
+            _ => { return ca_failure("read") },
         }
         if block.len == 0 { break }
-        if block.len > CA_MAX - data.len { return limit }
+        if block.len > CA_MAX - data.len { return ca_failure("limit") }
         for b in block { (mut data).push(b) }
     }
-    if data.len == 0 { return limit }
-    data
+    if data.len == 0 { return ca_failure("empty") }
+    CA { bytes: data, error: "" }
 }
 
 fn strict_entropy() -> bool {
@@ -85,10 +89,11 @@ fn main() -> int {
     // All values are bounded nonnegative seconds, so subtraction cannot wrap.
     let skew = if now >= reference then now - reference else reference - now
     if skew > 60 { return refuse("clock", "skew") }
-    let roots = ca_bytes(a[3]) else |_| { return refuse("ca", "unreadable-empty-or-limit") }
-    let digest = sha2.to_hex(sha2.sum256(roots))
+    let roots = ca_bytes(a[3])
+    if roots.error != "" { return refuse("ca", roots.error) }
+    let digest = sha2.to_hex(sha2.sum256(roots.bytes))
     if digest != a[4] { return refuse("ca", "identity") }
-    print("U1 CA sha256={digest} bytes={roots.len}")
+    print("U1 CA sha256={digest} bytes={roots.bytes.len}")
     if !strict_entropy() { return refuse("entropy", "strict-read") }
     print("U1 ENTROPY bytes=64 values=NOT-RECORDED")
     if a[0] == "gates" {
