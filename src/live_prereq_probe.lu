@@ -1,0 +1,116 @@
+//! member: false
+//! U1 test-only prerequisites and ONE untrusted HTTPS GET. No TUF, package,
+//! repository writer, signing or credential interface. Source preparation only;
+//! not built/qualified and not an execution kit. R-pm15-6 remains unresolved.
+
+use std.fs
+use std.x.crypto.sha2 as sha2
+use http
+
+const UTC_MAX: int = 253402300799
+const CA_MAX: int = 2097152
+
+fn number(text: str) -> int {
+    if text == "" || text.len > 12 || text.len > 1 && text.starts_with("0") { return -1 }
+    var n = 0
+    for b in text.bytes() {
+        let d = b as int - 48
+        if d < 0 || d > 9 || n > (UTC_MAX - d) / 10 { return -1 }
+        n = n * 10 + d
+    }
+    n
+}
+
+fn hex_digest(text: str) -> bool {
+    if text.len != 64 { return false }
+    for b in text.bytes() {
+        if !(b >= 48 as byte && b <= 57 as byte || b >= 97 as byte && b <= 102 as byte) {
+            return false
+        }
+    }
+    true
+}
+
+fn refuse(stage: str, reason: str) -> int {
+    // All reason strings below are our own constants, never peer bytes.
+    eprint("U1 REFUSE stage={stage} reason={reason}")
+    1
+}
+
+fn ca_bytes(path: str) -> List[byte] ! Errors {
+    var file = fs.open(path)?
+    defer fs.close(take file) else |_| {}
+    var data = List[byte]()
+    loop {
+        let block = fs.read_chunk(mut file, 65536) else |e| match e {
+            eof => { break },
+            _ => { return io },
+        }
+        if block.len == 0 { break }
+        if block.len > CA_MAX - data.len { return limit }
+        for b in block { (mut data).push(b) }
+    }
+    if data.len == 0 { return limit }
+    data
+}
+
+fn strict_entropy() -> bool {
+    var file = fs.open("/dev/urandom") else |_| { return false }
+    defer fs.close(take file) else |_| {}
+    var left = 64
+    while left > 0 {
+        let data = fs.read_chunk(mut file, left) else |_| { return false }
+        if data.len == 0 || data.len > left { return false }
+        left -= data.len
+    }
+    // Never retain or print the values; TLS independently uses its normal
+    // strict source and still fails if that later read fails.
+    true
+}
+
+fn main() -> int {
+    let a = env_args()
+    // Positional only: MODE REFERENCE_UNIX FLOOR_UNIX CA_PATH CA_SHA256.
+    // No --now, endpoint, production TUF root, insecure mode or key input.
+    if a.len != 5 || !(a[0] == "gates" || a[0] == "https-get") { return 2 }
+    let reference = number(a[1])
+    let floor = number(a[2])
+    if reference < 0 || floor < 0 || !hex_digest(a[4]) { return 2 }
+    if !(a[3] == "/etc/ssl/certs/ca-roots.der" || a[3] == "/u1-public/ca-roots.der") { return 2 }
+    let now = time_unix_ms() / 1000
+    print("U1 PLATFORM os={os_name()} arch={os_arch()}")
+    print("U1 CLOCK source=system now={now} reference={reference} floor={floor}")
+    if now <= 0 || now > UTC_MAX { return refuse("clock", "unavailable") }
+    if now < floor { return refuse("clock", "before-floor") }
+    // All values are bounded nonnegative seconds, so subtraction cannot wrap.
+    let skew = if now >= reference then now - reference else reference - now
+    if skew > 60 { return refuse("clock", "skew") }
+    let roots = ca_bytes(a[3]) else |_| { return refuse("ca", "unreadable-empty-or-limit") }
+    let digest = sha2.to_hex(sha2.sum256(roots))
+    if digest != a[4] { return refuse("ca", "identity") }
+    print("U1 CA sha256={digest} bytes={roots.len}")
+    if !strict_entropy() { return refuse("entropy", "strict-read") }
+    print("U1 ENTROPY bytes=64 values=NOT-RECORDED")
+    if a[0] == "gates" {
+        print("U1 RESULT kind=GATES-ONLY requests=0 trust=NONE")
+        return 0
+    }
+    var c = http.connection("https://pkg.lupp.us/pax/", a[3], now, 30000) else |_| {
+        return refuse("url", "fixed-profile")
+    }
+    let got = http.request_bytes(mut c, "/pax/metadata/timestamp.json", 16384, false)
+    http.close(mut c)
+    if got.refusal != "" {
+        // http emits local short refusal names, not the response body.
+        eprint("U1 REFUSE stage=transport reason={got.refusal}")
+        return 1
+    }
+    if got.status != 200 {
+        eprint("U1 REFUSE stage=http status={got.status}")
+        return 1
+    }
+    if got.length != got.body.len || got.length > 16384 { return refuse("body", "length") }
+    let body_hash = sha2.to_hex(sha2.sum256(got.body))
+    print("U1 RESULT kind=UNTRUSTED-TLS-GET requests=1 status=200 bytes={got.length} sha256={body_hash} trust=NONE")
+    0
+}
