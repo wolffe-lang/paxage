@@ -21,6 +21,7 @@ reference=1795651200
 for skew in (-60,0,60):check('clock-boundary-'+str(skew),d.clock(reference,reference+skew,plan['floor'])==reference+skew)
 for value in (True,-1,253402300800,1.0,'1795651200'):refused('non-UTC-'+repr(value),lambda v=value:d.integer(v))
 for skew in (-61,61):refused('clock-skew-'+str(skew),lambda s=skew:d.clock(reference,reference+s,plan['floor']))
+refused('unqualified-reference-clock',lambda:d.clock(60,60,0))
 refused('epoch-clock',lambda:d.clock(0,0,0));refused('floor-clock',lambda:d.clock(reference,reference,reference+1))
 for changes in ({'production_root':'NO'},{'endpoint':'https://other.invalid/'},{'now':reference},{'ca_path':'/private.key'},{'ca_sha256':'A'*64},{'mode':'install'},{'schema':True},{'definition_sha256':'0'*64}):
  refused('plan-refuses-'+next(iter(changes)),lambda c=changes:d.validate(dict(plan,**c)))
