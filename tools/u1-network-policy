@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""U1 N1 pure policy, nft renderer, offline rule stand-in and budget receipts.
+No command execution, namespace creation, sockets, signing or dispatch CLI.
+StandIn is NOT a kernel/nft syntax or enforcement qualification.
+"""
+import hashlib, ipaddress, json, os, re
+from pathlib import Path
+
+HOST='pkg.lupp.us';DNS='9.9.9.9';DNS_UID=60001;GATE_UID=60002
+MAX_ATTEMPTS=100;MAX_BYTES=64*1024*1024;MAX_ACTIVE=7200;MIN_INTERVAL=10;MAX_EVENTS=16384
+
+class Refused(ValueError):pass
+
+def integer(value,maximum=2**63-1):
+    if type(value) is not int or not 0<=value<=maximum:raise Refused('bounded nonnegative integer')
+    return value
+
+def sha(value):
+    if type(value) is not str or not re.fullmatch('[0-9a-f]{64}',value):raise Refused('source/take identity')
+    return value
+
+def public_ip(value):
+    try:address=ipaddress.IPv4Address(value)
+    except (ValueError,TypeError):raise Refused('literal IPv4 required')
+    if not address.is_global or address.is_multicast or address.is_reserved:raise Refused('public unicast IPv4 required')
+    if str(address)!=value:raise Refused('canonical IPv4')
+    return value
+
+def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':')).encode()+b'\n'
+
+class Policy:
+    def __init__(self,take,addresses,created,expires):
+        self.take=sha(take);self.created=integer(created);self.expires=integer(expires)
+        if not self.created<self.expires<=self.created+900:raise Refused('bounded DNS lease')
+        if type(addresses) is not list or not 1<=len(addresses)<=32:raise Refused('bounded DNS address set')
+        self.addresses=sorted({public_ip(x) for x in addresses})
+        if len(self.addresses)!=len(addresses):raise Refused('duplicate address')
+    def permits(self,dst,now):
+        integer(now)
+        return isinstance(dst,tuple) and len(dst)==2 and type(dst[1]) is int and dst[0] in self.addresses and dst[1]==443 and self.created<=now<self.expires
+
+
+def nft(policy,now=None):
+    now=policy.created if now is None else integer(now)
+    if not policy.created<=now<policy.expires:raise Refused('DNS lease expired before rules install')
+    remaining=policy.expires-now;peers=', '.join(x+' timeout '+str(remaining)+'s' for x in policy.addresses)
+    return f'''# U1 N1 lease {now} {policy.expires} addresses {','.join(policy.addresses)}
+table inet u1_{policy.take[:12]} {{
+ set peers {{ type ipv4_addr; flags timeout; elements = {{ {peers} }}; }}
+ counter denied {{ }}
+ chain redirect {{ type nat hook output priority dstnat; policy accept;
+  meta skuid 0 ip daddr @peers tcp dport 443 meta mark set 21825 redirect to :15001;
+ }}
+ chain out {{ type filter hook output priority filter; policy drop;
+  oifname "lo" ct state established accept;
+  meta skuid 0 ip daddr 127.0.0.53 udp dport 53 accept;
+  meta skuid 0 ip daddr 127.0.0.53 tcp dport 53 accept;
+  meta skuid 0 ip daddr 127.0.0.1 tcp dport 15001 meta mark 21825 accept;
+  meta skuid {DNS_UID} ip daddr {DNS} udp dport 53 ct mark set 21827 accept;
+  meta skuid {DNS_UID} ip daddr {DNS} tcp dport 53 ct mark set 21827 accept;
+  meta skuid {GATE_UID} ip daddr @peers tcp dport 443 ct mark set 21826 accept;
+  counter name denied drop;
+ }}
+ chain inbound {{ type filter hook input priority filter; policy drop;
+  iifname "lo" ip daddr 127.0.0.53 udp dport 53 accept;
+  iifname "lo" ip daddr 127.0.0.53 tcp dport 53 accept;
+  iifname "lo" ip daddr 127.0.0.1 tcp dport 15001 meta mark 21825 accept;
+  iifname "lo" ct state established accept;
+  ct mark 21826 ct state established ip saddr @peers tcp sport 443 accept;
+  ct mark 21827 ct state established ip saddr {DNS} udp sport 53 accept;
+  ct mark 21827 ct state established ip saddr {DNS} tcp sport 53 accept;
+  counter name denied drop;
+ }}
+ chain forwarding {{ type filter hook forward priority filter; policy drop; }}
+}}
+'''
+
+class StandIn:
+    """Parse/evaluate the renderer's bounded nft subset; not a second allowlist.
+    Unknown statements fail closed. Only OUTPUT/NAT is currently modeled.
+    Actual Linux parser/kernel/netns validation remains owed after permission.
+    """
+    def __init__(self,text):
+        lines=text.splitlines();m=re.fullmatch(r'# U1 N1 lease ([0-9]+) ([0-9]+) addresses ([0-9.,]+)',lines[0])
+        if not m:raise Refused('stand-in lease')
+        self.start,self.end=int(m[1]),int(m[2]);self.peers=set(m[3].split(','));self.rules=[];self.nat=[];section=None
+        known={'redirect','out','inbound','forwarding'};seen=set()
+        for line in lines[1:]:
+            line=line.strip()
+            if line.startswith('table inet '):
+                if not re.fullmatch(r'table inet u1_[0-9a-f]{12} \{',line):raise Refused('table grammar')
+            elif line.startswith('set peers '):
+                expected='set peers { type ipv4_addr; flags timeout; elements = { '+', '.join(x+' timeout '+str(self.end-self.start)+'s' for x in sorted(self.peers))+' }; }'
+                # The stand-in's timestamp is the policy creation instant.
+                if line!=expected:raise Refused('peer-set grammar/timeout')
+            elif line=='counter denied { }':pass
+            elif line.startswith('chain '):
+                m=re.fullmatch(r'chain (\w+) \{ type (nat|filter) hook (output|input|forward) priority (dstnat|filter); policy (accept|drop);( \})?',line)
+                if not m or m[1] not in known or m[1] in seen:raise Refused('chain grammar')
+                expected={'redirect':('nat','output','dstnat'),'out':('filter','output','filter'),'inbound':('filter','input','filter'),'forwarding':('filter','forward','filter')}
+                if tuple(m.group(i) for i in (2,3,4))!=expected[m[1]]:raise Refused('chain hook/priority wiring')
+                section=m[1];seen.add(section)
+                if section=='out':self.default=m[5]
+                if m[6]:section=None
+            elif line=='}':section=None
+            elif section:
+                if not line.endswith(';'):raise Refused('rule terminator')
+                tokens=line[:-1].split();self.parse(tokens)
+                if section=='out':self.rules.append(tokens)
+                if section=='redirect':self.nat.append(tokens)
+            elif line:raise Refused('outside chain')
+        if seen!=known:raise Refused('all chains required')
+    @staticmethod
+    def parse(tokens):
+        i=0
+        while i<len(tokens):
+            if tokens[i] in ('accept','drop') and i==len(tokens)-1:return
+            if tokens[i:i+3]==['counter','name','denied']:i+=3
+            elif tokens[i:i+2]==['redirect','to'] and i+3==len(tokens) and tokens[i+2]==':15001':return
+            elif tokens[i:i+2] in (['meta','skuid'],['meta','mark'],['ct','mark']):
+                i+=2
+                if i<len(tokens) and tokens[i]=='set':i+=1
+                if i>=len(tokens) or not tokens[i].isdigit():raise Refused('numeric match')
+                i+=1
+            elif tokens[i:i+2] in (['ip','daddr'],['ip','saddr']):
+                i+=2
+                if i>=len(tokens):raise Refused('address match')
+                if tokens[i]!='@peers':ipaddress.IPv4Address(tokens[i])
+                i+=1
+            elif tokens[i:i+2] in (['tcp','dport'],['tcp','sport'],['udp','dport'],['udp','sport']):
+                i+=2
+                if i>=len(tokens) or not tokens[i].isdigit():raise Refused('port match')
+                i+=1
+            elif tokens[i] in ('oifname','iifname') and tokens[i+1]=='"lo"':i+=2
+            elif tokens[i:i+3]==['ct','state','established']:i+=3
+            else:raise Refused('unknown nft stand-in statement')
+        raise Refused('verdict missing')
+    def match(self,tokens,packet,now):
+        i=0
+        while i<len(tokens):
+            if tokens[i] in ('accept','drop'):return tokens[i]
+            if tokens[i:i+3]==['counter','name','denied']:i+=3
+            elif tokens[i:i+2]==['redirect','to']:return 'redirect'
+            elif tokens[i:i+2] in (['meta','skuid'],['meta','mark'],['ct','mark']):
+                kind=tuple(tokens[i:i+2]);i+=2
+                key={('meta','skuid'):'uid',('meta','mark'):'mark',('ct','mark'):'ct_mark'}[kind]
+                if tokens[i]=='set':packet[key]=int(tokens[i+1]);i+=2
+                else:
+                    if packet.get(key,0)!=int(tokens[i]):return None
+                    i+=1
+            elif tokens[i:i+2] in (['ip','daddr'],['ip','saddr']):
+                i+=2;value=tokens[i];i+=1
+                if value=='@peers':ok=self.start<=now<self.end and packet.get('ip') in self.peers
+                else:ok=packet.get('ip')==value
+                if not ok:return None
+            elif tokens[i] in ('tcp','udp'):
+                proto,field=tokens[i:i+2];value=int(tokens[i+2]);i+=3
+                if packet.get('proto')!=proto or packet.get('port')!=value:return None
+            elif tokens[i] in ('oifname','iifname'):
+                if not packet.get('loopback',False):return None
+                i+=2
+            elif tokens[i:i+3]==['ct','state','established']:
+                if packet.get('state','new')!='established':return None
+                i+=3
+        return None
+    def output(self,packet,now):
+        packet=dict(packet)
+        try:ipaddress.IPv4Address(packet['ip'])
+        except (ValueError,KeyError):return self.default
+        for rule in self.nat:
+            if self.match(rule,packet,now)=='redirect':
+                packet.update(ip='127.0.0.1',port=15001,loopback=True)
+                if any(self.match(r,packet,now)=='accept' for r in self.rules):return 'redirect'
+                return 'drop'
+        for rule in self.rules:
+            verdict=self.match(rule,packet,now)
+            if verdict:return verdict
+        return self.default
+
+class Budget:
+    """One whole-take ledger, not a per-process/per-resume reset.
+    Caller MUST durably persist a reservation BEFORE an upstream connect, and
+    call tick from its active timer/relay. These pure methods perform no I/O.
+    """
+    def __init__(self,take):self.take=sha(take);self.attempts=0;self.bytes=0;self.active=0;self.last=None;self.revision=0
+    def bump(self):
+        if self.revision>=MAX_EVENTS:raise Refused('take ledger-event ceiling')
+        self.revision+=1
+    def tick(self,seconds):
+        seconds=integer(seconds)
+        if self.active+seconds>MAX_ACTIVE:raise Refused('take active-network window exhausted')
+        self.bump();self.active+=seconds
+    def reserve(self,now,active_seconds):
+        integer(now);integer(active_seconds)
+        if self.attempts>=MAX_ATTEMPTS:raise Refused('take public-connect ceiling')
+        if self.last is not None and now-self.last<MIN_INTERVAL:raise Refused('public-connect spacing')
+        if self.active+active_seconds>=MAX_ACTIVE:raise Refused('take active-network window exhausted')
+        self.tick(active_seconds);self.last=now;self.attempts+=1
+    def forward(self,count):
+        integer(count)
+        if self.active>=MAX_ACTIVE:raise Refused('take active-network window exhausted')
+        if self.bytes+count>MAX_BYTES:raise Refused('take relayed-TLS-byte ceiling')
+        self.bump();self.bytes+=count
+    def receipt(self):
+        body=dict(schema=1,take=self.take,attempts=self.attempts,bytes=self.bytes,active=self.active,last=self.last,revision=self.revision)
+        return dict(body,sha256=hashlib.sha256(canonical(body)).hexdigest())
+    @classmethod
+    def restore(cls,value):
+        fields={'schema','take','attempts','bytes','active','last','revision','sha256'}
+        if type(value) is not dict or set(value)!=fields:raise Refused('exact budget receipt')
+        body={k:v for k,v in value.items() if k!='sha256'}
+        if body['schema']!=1 or type(body['schema']) is not int or hashlib.sha256(canonical(body)).hexdigest()!=value['sha256']:raise Refused('budget receipt integrity')
+        out=cls(body['take']);out.attempts=integer(body['attempts'],MAX_ATTEMPTS);out.bytes=integer(body['bytes'],MAX_BYTES);out.active=integer(body['active'],MAX_ACTIVE);out.revision=integer(body['revision'],MAX_EVENTS);out.last=body['last']
+        if out.last is not None:integer(out.last)
+        if (out.attempts==0)!=(out.last is None):raise Refused('budget attempt/time consistency')
+        return out
+    def persist(self,directory):
+        """Create-only durable evidence; no pointer replace/secret or signer.
+        Single-owner campaign lock is a dispatcher precondition, not simulated
+        by this method. A new run ID must restore latest verified take ledger.
+        """
+        directory=Path(directory);raw=canonical(self.receipt());name=f'budget-{self.revision:08d}-{self.attempts:03d}.json';path=directory/name
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
+        try:
+            with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+            with open(path,'rb') as f:
+                if f.read()!=raw:raise Refused('budget readback')
+            dfd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(dfd)
+            finally:os.close(dfd)
+        except BaseException:
+            # Retain any partial immutable evidence for diagnosis; never reuse.
+            raise
+        return path
+
+def cleanup(value):
+    required={'container_absent','owned_pids_absent','namespace_refs_absent','mounts_absent','listeners_absent','undeclared_files','host_config_unchanged'}
+    if type(value) is not dict or set(value)!=required:raise Refused('exact independent cleanup observations')
+    if any(value[k] is not True for k in required-{'undeclared_files'}) or value['undeclared_files']!=[]:raise Refused('cleanup incomplete; preserve and report')
+    return dict(network_cleanup_complete=True,persistent_network_state='NONE',declared_evidence_retained=True)
