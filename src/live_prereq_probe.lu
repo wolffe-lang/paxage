@@ -1,7 +1,8 @@
 //! member: false
 //! U1 test-only prerequisites and ONE untrusted HTTPS GET. No TUF, package,
 //! repository writer, signing or credential interface. Source preparation only;
-//! not built/qualified and not an execution kit. R-pm15-6 remains unresolved.
+//! Linux correctness-compiled, not guest-qualified or an execution kit. The
+//! production public anchor is owner-confirmed; network profile/image pending.
 
 use std.fs
 use std.x.crypto.sha2 as sha2
