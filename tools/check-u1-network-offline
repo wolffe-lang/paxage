@@ -192,6 +192,15 @@ class MoreOffline(unittest.TestCase):
         expect_refused(self,g.durable_admit,hello(b'bad.invalid'),policy(),('93.184.216.34',443),1010,100,1,p.Budget('a'*64),ROOT/'missing',lambda dst:events.append(dst))
         with self.assertRaises(OSError):g.durable_admit(hello(),policy(),('93.184.216.34',443),1010,100,1,p.Budget('a'*64),ROOT/'missing',lambda dst:events.append(dst))
         self.assertEqual(events,[])
+    def test_failed_initial_send_closes_and_keeps_reservation(self):
+        events=[]
+        class BrokenSocket:
+            def sendall(self,data):raise OSError('stand-in send failure')
+            def close(self):events.append('closed')
+        with tempfile.TemporaryDirectory(prefix='u1-n1-',dir=ROOT.parents[1]/'planning') as folder:
+            budget=p.Budget('a'*64)
+            with self.assertRaises(OSError):g.durable_admit(hello(),policy(),('93.184.216.34',443),1010,100,1,budget,folder,lambda dst:BrokenSocket())
+            self.assertEqual(events,['closed']);self.assertEqual(budget.attempts,1);self.assertEqual(len(list(Path(folder).glob('budget-*.json'))),1)
     def test_active_exact_boundary_and_no_send_after_cap(self):
         budget=p.Budget('a'*64);budget.tick(7200);expect_refused(self,budget.forward,1);expect_refused(self,budget.reserve,100,0)
         budget=p.Budget('a'*64);budget.forward(p.MAX_BYTES);events=[]
