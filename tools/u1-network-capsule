@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""N1 namespace guard/capability drop and exact cleanup-comparison helpers.
+No namespace creation, process launch, rule application or dispatch CLI.
+LinuxCaps is NEVER instantiated by offline tests: a fake adapter exercises
+ordering/refusals. Actual use requires separately approved N1 dispatcher.
+"""
+import re,sys
+
+class Refused(ValueError):pass
+
+def namespace_guard(initial,expected,current,initial_userns,expected_userns,current_userns):
+    values=(initial,expected,current,initial_userns,expected_userns,current_userns)
+    if any(type(x) is not int or x<=0 for x in values):raise Refused('actual namespace identities required')
+    if initial==current or current!=expected or initial_userns==current_userns or expected_userns!=current_userns:raise Refused('not the owned isolated network/user namespace')
+    return dict(initial_netns=initial,owned_netns=current,userns=current_userns,host_network=False)
+
+def drop_all(adapter):
+    """Only after listener binding + uid assignment; one call in EACH child
+    before its exec/barrier release. No parent retains a privileged updater.
+    """
+    top=adapter.last_cap()
+    if type(top) is not int or not 0<=top<=63:raise Refused('unsupported capability ABI')
+    for cap in range(top+1):
+        if adapter.bounding_has(cap):adapter.bounding_drop(cap)
+    adapter.ambient_clear()
+    adapter.capset_zero()
+    adapter.no_new_privileges()
+    result=adapter.status()
+    if set(result)!={'CapEff','CapPrm','CapInh','CapAmb','CapBnd','NoNewPrivs'} or any(result[x]!=0 for x in result if x!='NoNewPrivs') or result['NoNewPrivs']!=1:raise Refused('capabilities not fully dropped/NNP absent')
+    return dict(result)
+
+class LinuxCaps:
+    def __init__(self):
+        if sys.platform!='linux':raise Refused('actual cap adapter Linux only')
+        import ctypes
+        self.ctypes=ctypes;self.libc=ctypes.CDLL(None,use_errno=True)
+    def prctl(self,*args):
+        result=self.libc.prctl(*args)
+        if result<0:raise OSError(self.ctypes.get_errno(),'N1 prctl failed; no continuation')
+        return result
+    def last_cap(self):
+        with open('/proc/sys/kernel/cap_last_cap','r') as f:value=f.read(32)
+        if not re.fullmatch('[0-9]+\n?',value):raise Refused('cap_last_cap syntax')
+        return int(value)
+    def bounding_has(self,cap):return self.prctl(23,cap,0,0,0)==1
+    def bounding_drop(self,cap):self.prctl(24,cap,0,0,0)
+    def ambient_clear(self):self.prctl(47,4,0,0,0)
+    def capset_zero(self):
+        c=self.ctypes
+        class Header(c.Structure):_fields_=[('version',c.c_uint32),('pid',c.c_int)]
+        class Data(c.Structure):_fields_=[('effective',c.c_uint32),('permitted',c.c_uint32),('inheritable',c.c_uint32)]
+        header=Header(0x20080522,0);data=(Data*2)()
+        if self.libc.capset(c.byref(header),c.byref(data))!=0:raise OSError(c.get_errno(),'N1 capset failed; no continuation')
+    def no_new_privileges(self):self.prctl(38,1,0,0,0)
+    def status(self):
+        wanted={'CapEff','CapPrm','CapInh','CapAmb','CapBnd','NoNewPrivs'};out={}
+        with open('/proc/self/status','r') as f:
+            for line in f:
+                key,_,value=line.partition(':')
+                if key in wanted:out[key]=int(value.strip(),10 if key=='NoNewPrivs' else 16)
+        return out
+
+def cleanup_compare(before,after,owned):
+    """Inventories supplied by the coordinator's independent OUTSIDE observer,
+    not inferred from workload exit. Inventories MUST be scoped to the labelled
+    take/recorded ownership set; unrelated concurrent lanes are not leaks.
+    namespace_refs scans all readable processes/fds for those OWNED identities,
+    including open-fd/nsfs mount references. Process identity includes PID+start.
+    All namespace inspection/permission failures must be incomplete=True.
+    This comparator does not perform those actual host observations itself.
+    """
+    required={'containers','processes','namespace_refs','mount_refs','listeners','files','host_config_sha256','incomplete'}
+    if any(type(x) is not dict or set(x)!=required for x in (before,after)):raise Refused('exact before/after outside inventories')
+    if before['incomplete'] is not False or after['incomplete'] is not False:raise Refused('outside observation incomplete')
+    if type(owned) is not dict or set(owned)!={'full_cid','processes','namespace_ids','work_mounts','ephemeral_files','evidence_files'}:raise Refused('exact owned cleanup manifest')
+    cid=owned['full_cid']
+    if not isinstance(cid,str) or not re.fullmatch('[0-9a-f]{64}',cid):raise Refused('exact recorded full CID')
+    for key in required-{'incomplete','host_config_sha256'}:
+        if not isinstance(before[key],set) or not isinstance(after[key],set):raise Refused('inventory sets required')
+    if not re.fullmatch('[0-9a-f]{64}',before['host_config_sha256']) or before['host_config_sha256']!=after['host_config_sha256']:raise Refused('host configuration changed')
+    checks={
+      'container_absent':cid not in after['containers'] and after['containers']<=before['containers'],
+      'owned_pids_absent':not (set(owned['processes'])&after['processes']) and after['processes']<=before['processes'],
+      'namespace_refs_absent':not (set(owned['namespace_ids'])&after['namespace_refs']) and after['namespace_refs']<=before['namespace_refs'],
+      'mounts_absent':not (set(owned['work_mounts'])&after['mount_refs']) and after['mount_refs']<=before['mount_refs'],
+      'listeners_absent':after['listeners']<=before['listeners'],
+      'ephemeral_files_absent':not (set(owned['ephemeral_files'])&after['files']),
+      'only_declared_evidence':after['files']-before['files']<=set(owned['evidence_files']),
+    }
+    if not all(checks.values()):raise Refused('cleanup incomplete: '+','.join(k for k,v in checks.items() if not v))
+    return dict(network_cleanup_complete=True,new_persistent_network_state='NONE',retained_files=sorted(after['files']-before['files']),evidence_only=True)
