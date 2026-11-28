@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Source-only U1 probe protocol component. NO engine, guest, TLS or signing calls.
+This is NOT the U1 execution kit; its dispatch remains after production kit 2.
+"""
+import argparse,hashlib,json,re
+from pathlib import Path
+
+DEFINITION_SHA='1e3b4608ace8b538f8140ceef9f79d3f1aa5cad9fb0b257ee7af6b54c30d7304'
+UTC_MAX=253402300799
+CA_PATHS=('/etc/ssl/certs/ca-roots.der','/u1-public/ca-roots.der')
+
+class Refused(ValueError):pass
+
+def integer(value):
+ if type(value) is not int or not 0<=value<=UTC_MAX:raise Refused('bounded UTC integer required')
+ return value
+
+def clock(reference,guest,floor):
+ reference=integer(reference);guest=integer(guest);floor=integer(floor)
+ if guest==0:raise Refused('clock unavailable')
+ if guest<floor:raise Refused('clock before floor')
+ if abs(guest-reference)>60:raise Refused('clock skew')
+ return guest
+
+def validate(plan):
+ if type(plan) is not dict or set(plan)!={'schema','definition_sha256','mode','firmware','ca_path','ca_sha256','floor'}:raise Refused('exact probe plan fields')
+ if type(plan['schema']) is not int or plan['schema']!=1 or plan['definition_sha256']!=DEFINITION_SHA:raise Refused('definition binding')
+ if plan['mode'] not in ('gates','https-get') or plan['firmware'] not in ('bios','uefi'):raise Refused('probe mode/firmware')
+ if plan['ca_path'] not in CA_PATHS or type(plan['ca_sha256']) is not str or not re.fullmatch('[0-9a-f]{64}',plan['ca_sha256']):raise Refused('public CA identity')
+ integer(plan['floor'])
+ return dict(plan)
+
+def argv(plan,elf,reference):
+ plan=validate(plan);integer(reference)
+ # The caller supplies actual independent UTC immediately before guest launch,
+ # not at queue entry. This component cannot execute these arguments.
+ return [str(elf),plan['mode'],str(reference),str(plan['floor']),plan['ca_path'],plan['ca_sha256']]
+
+def fields(line):
+ result={}
+ for token in line.split():
+  if token.count('=')!=1:raise Refused('record field encoding')
+  key,value=token.split('=',1)
+  if not key or not value or key in result:raise Refused('record duplicate/empty')
+  result[key]=value
+ return result
+
+def decimal(text):
+ if not re.fullmatch('0|[1-9][0-9]*',text):raise Refused('canonical decimal')
+ return integer(int(text))
+
+def verify_stdout(raw,plan,reference):
+ """Verify isolated probe stdout, not arbitrary full boot/serial output.
+ Out-of-band guest process/image/origin evidence is still REQUIRED by U1;
+ these text checks alone never establish guest origin or a real network pass.
+ """
+ plan=validate(plan);integer(reference)
+ if type(raw) is not bytes or len(raw)>16384:raise Refused('bounded probe stdout')
+ try:text=raw.decode('ascii')
+ except UnicodeError:raise Refused('probe ASCII records')
+ normalized=text.replace('\r\n','\n')
+ if any(ord(c)<32 and c!='\n' or ord(c)==127 for c in normalized):raise Refused('hidden record control byte')
+ lines=normalized.split('\n')
+ if lines and lines[-1]=='':lines.pop()
+ if len(lines)!=5:raise Refused('five exact positive records')
+ records=[]
+ for line,kind in zip(lines,('PLATFORM','CLOCK','CA','ENTROPY','RESULT')):
+  prefix='U1 '+kind+' '
+  if not line.startswith(prefix):raise Refused('record order')
+  records.append(fields(line[len(prefix):]))
+ platform,time,ca,entropy,result=records
+ if platform!={'os':'pax','arch':'x86_64'}:raise Refused('actual PAX platform required')
+ if set(time)!={'source','now','reference','floor'} or time['source']!='system' or decimal(time['reference'])!=reference or decimal(time['floor'])!=plan['floor']:raise Refused('clock binding')
+ clock(reference,decimal(time['now']),plan['floor'])
+ if set(ca)!={'sha256','bytes'} or ca['sha256']!=plan['ca_sha256'] or not 1<=decimal(ca['bytes'])<=2097152:raise Refused('CA receipt identity')
+ if entropy!={'bytes':'64','values':'NOT-RECORDED'}:raise Refused('strict entropy receipt')
+ if plan['mode']=='gates':
+  if result!={'kind':'GATES-ONLY','requests':'0','trust':'NONE'}:raise Refused('gates may not claim TLS/trust')
+ else:
+  if set(result)!={'kind','requests','status','bytes','sha256','trust'} or result['kind']!='UNTRUSTED-TLS-GET' or result['requests']!='1' or result['status']!='200' or result['trust']!='NONE' or not re.fullmatch('[0-9a-f]{64}',result['sha256']) or decimal(result['bytes'])>16384:raise Refused('untrusted single-response receipt')
+ return dict(definition_sha256=DEFINITION_SHA,mode=plan['mode'],stdout_sha256=hashlib.sha256(raw).hexdigest(),records=records,guest_origin_verified=False,production_trust='NONE',execution_kit=False)
+
+def data(raw):
+ def unique(pairs):
+  result={}
+  for key,value in pairs:
+   if key in result:raise Refused('duplicate JSON field')
+   result[key]=value
+  return result
+ return json.loads(raw,object_pairs_hook=unique)
+
+def main():
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['validate-plan']);p.add_argument('--plan',type=Path,required=True);a=p.parse_args()
+ # No run/launch/build/fetch/replay mode exists in this source component.
+ with a.plan.open('rb') as f:raw=f.read(16385)
+ if len(raw)>16384:raise Refused('plan byte cap')
+ validate(data(raw));print('PASS source-only plan fields; NOT a dry, guest, TLS, trust or execution-kit verdict')
+if __name__=='__main__':
+ try:main()
+ except (ValueError,OSError,KeyError,TypeError) as e:raise SystemExit('REFUSED '+str(e))
