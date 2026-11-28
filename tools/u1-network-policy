@@ -77,13 +77,13 @@ table inet u1_{policy.take[:12]} {{
 
 class StandIn:
     """Parse/evaluate the renderer's bounded nft subset; not a second allowlist.
-    Unknown statements fail closed. Only OUTPUT/NAT is currently modeled.
+    Unknown statements fail closed. OUTPUT/NAT/INPUT/FORWARD are modeled.
     Actual Linux parser/kernel/netns validation remains owed after permission.
     """
     def __init__(self,text):
         lines=text.splitlines();m=re.fullmatch(r'# U1 N1 lease ([0-9]+) ([0-9]+) addresses ([0-9.,]+)',lines[0])
         if not m:raise Refused('stand-in lease')
-        self.start,self.end=int(m[1]),int(m[2]);self.peers=set(m[3].split(','));self.rules=[];self.nat=[];section=None
+        self.start,self.end=int(m[1]),int(m[2]);self.peers=set(m[3].split(','));self.rules=[];self.nat=[];self.inrules=[];section=None
         known={'redirect','out','inbound','forwarding'};seen=set()
         for line in lines[1:]:
             line=line.strip()
@@ -101,6 +101,8 @@ class StandIn:
                 if tuple(m.group(i) for i in (2,3,4))!=expected[m[1]]:raise Refused('chain hook/priority wiring')
                 section=m[1];seen.add(section)
                 if section=='out':self.default=m[5]
+                if section=='inbound':self.indefault=m[5]
+                if section=='forwarding':self.forwarddefault=m[5]
                 if m[6]:section=None
             elif line=='}':section=None
             elif section:
@@ -108,6 +110,7 @@ class StandIn:
                 tokens=line[:-1].split();self.parse(tokens)
                 if section=='out':self.rules.append(tokens)
                 if section=='redirect':self.nat.append(tokens)
+                if section=='inbound':self.inrules.append(tokens)
             elif line:raise Refused('outside chain')
         if seen!=known:raise Refused('all chains required')
     @staticmethod
@@ -176,6 +179,13 @@ class StandIn:
             verdict=self.match(rule,packet,now)
             if verdict:return verdict
         return self.default
+    def inbound(self,packet,now):
+        packet=dict(packet)
+        for rule in self.inrules:
+            verdict=self.match(rule,packet,now)
+            if verdict:return verdict
+        return self.indefault
+    def forwarding(self,packet,now):return self.forwarddefault
 
 class Budget:
     """One whole-take ledger, not a per-process/per-resume reset.

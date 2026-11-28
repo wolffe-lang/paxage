@@ -77,6 +77,13 @@ class Rules(unittest.TestCase):
         rules=p.nft(policy());self.assertIn('policy drop;',rules);stand=p.StandIn(rules)
         for packet in ({'uid':0,'ip':'93.184.216.34','port':80,'proto':'tcp'}, {'uid':0,'ip':'1.1.1.1','port':443,'proto':'tcp'}, {'uid':0,'ip':'9.9.9.9','port':53,'proto':'udp'}, {'uid':0,'ip':'127.0.0.1','port':15001,'proto':'tcp'}, {'uid':60002,'ip':'169.254.169.254','port':443,'proto':'tcp'}, {'uid':60002,'ip':'::1','port':443,'proto':'tcp'}):
             self.assertEqual(stand.output(packet,1010),'drop',packet)
+    def test_inbound_and_forward_chains(self):
+        stand=p.StandIn(p.nft(policy()))
+        for packet in (dict(ip='1.1.1.1',port=443,proto='tcp'),dict(ip='93.184.216.34',port=443,proto='tcp'),dict(ip='93.184.216.34',port=443,proto='tcp',ct_mark=21826)):
+            self.assertEqual(stand.inbound(packet,1010),'drop');self.assertEqual(stand.forwarding(packet,1010),'drop')
+        packet=dict(ip='93.184.216.34',port=443,proto='tcp',ct_mark=21826,state='established')
+        self.assertEqual(stand.inbound(packet,1010),'accept');self.assertEqual(stand.inbound(packet,1060),'drop')
+        self.assertEqual(stand.inbound(dict(ip='9.9.9.9',port=53,proto='udp',ct_mark=21827,state='established'),1010),'accept')
     def test_exact_allowed_paths(self):
         stand=p.StandIn(p.nft(policy()))
         self.assertEqual(stand.output(dict(uid=0,ip='93.184.216.34',port=443,proto='tcp'),1010),'redirect')
