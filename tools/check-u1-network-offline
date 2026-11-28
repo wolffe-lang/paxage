@@ -6,7 +6,14 @@ these are NOT kernel-firewall enforcement or guest-origin results.
 from pathlib import Path
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
-import unittest, struct, tempfile, json, hashlib
+import unittest, struct, tempfile, json, hashlib, sys, types
+
+def no_external_actions(event,args):
+    if event.startswith('socket.') or event in ('subprocess.Popen','os.system','os.exec','os.posix_spawn'):
+        raise AssertionError('offline test attempted socket/process operation: '+event)
+    if event=='open' and isinstance(args[0],str) and (args[0].endswith('.key') or 'test-only-keys' in args[0]):
+        raise AssertionError('offline test attempted forbidden material path')
+sys.addaudithook(no_external_actions)
 ROOT=Path(__file__).resolve().parent
 
 def load(name):
@@ -14,7 +21,7 @@ def load(name):
     module=module_from_spec(spec_from_loader(loader.name,loader));loader.exec_module(module)
     return module
 
-p=load('u1-network-policy');g=load('u1-network-gate');d=load('u1-network-dns')
+p=load('u1-network-policy');g=load('u1-network-gate');d=load('u1-network-dns');c=load('u1-network-capsule')
 
 def policy():
     return p.Policy('a'*64,['93.184.216.34'],1000,1060)
@@ -77,11 +84,14 @@ class Rules(unittest.TestCase):
         self.assertEqual(stand.output(dict(uid=60001,ip='9.9.9.9',port=53,proto='udp'),1010),'accept')
         self.assertEqual(stand.output(dict(uid=0,ip='127.0.0.53',port=53,proto='udp'),1010),'accept')
     def test_expired_address_no_allow(self):self.assertEqual(p.StandIn(p.nft(policy())).output(dict(uid=60002,ip='93.184.216.34',port=443,proto='tcp'),1060),'drop')
-    def test_default_allow_plant_red(self):
-        rules=p.nft(policy());self.assertEqual(rules.count('hook output priority filter; policy drop;'),1)
-        mutant=rules.replace('hook output priority filter; policy drop;','hook output priority filter; policy accept;')
-        self.assertEqual(p.StandIn(mutant).output(dict(uid=0,ip='1.1.1.1',port=80,proto='tcp'),1010),'accept')
-        self.assertNotEqual(p.StandIn(mutant).output(dict(uid=0,ip='1.1.1.1',port=80,proto='tcp'),1010),'drop')
+    def test_catchall_allow_plant_red(self):
+        rules=p.nft(policy());self.assertEqual(rules.count('counter name denied drop;'),2)
+        # Changing only chain default is INEFFECTIVE because explicit drop
+        # still wins (first attempted plant correctly failed this test).
+        mutant=rules.replace('counter name denied drop;','counter name denied accept;',1)
+        packet=dict(uid=0,ip='1.1.1.1',port=80,proto='tcp')
+        self.assertEqual(p.StandIn(rules).output(packet,1010),'drop')
+        self.assertEqual(p.StandIn(mutant).output(packet,1010),'accept')
     def test_unknown_rule_not_silently_ignored(self):expect_refused(self,p.StandIn,p.nft(policy()).replace('counter name denied drop','magic accept'))
     def test_non_public_input(self):
         for ip in ('127.0.0.1','10.0.0.1','169.254.169.254','100.64.0.1','192.0.2.1','224.0.0.1','::1','93.184.216.34; accept'):
@@ -100,6 +110,10 @@ class Budget(unittest.TestCase):
         budget=p.Budget('a'*64);expect_refused(self,budget.reserve,0,7201)
     def test_no_negative_or_boolean_counter(self):
         for bad in (-1,True,1.0):expect_refused(self,p.Budget('a'*64).forward,bad)
+    def test_ledger_event_count_bounds_evidence_files(self):
+        budget=p.Budget('a'*64)
+        for _ in range(p.MAX_EVENTS):budget.forward(0)
+        expect_refused(self,budget.forward,0)
     def test_receipt_tamper(self):
         value=p.Budget('a'*64).receipt();value['attempts']=101;expect_refused(self,p.Budget.restore,value)
     def test_cleanup_not_exit_inference(self):
@@ -109,20 +123,123 @@ class Budget(unittest.TestCase):
             bad=dict(good);bad[key]=False;expect_refused(self,p.cleanup,bad)
         bad=dict(good);bad['undeclared_files']=['leak'];expect_refused(self,p.cleanup,bad)
 
+def dns_response(query,addresses,ttl):
+    # Public synthetic DNS packet only; no fixture signer or network runs.
+    import ipaddress
+    return query[:2]+b'\x81\x80'+struct.pack('!HHHH',1,len(addresses),0,0)+query[12:]+b''.join(b'\xc0\x0c'+struct.pack('!HHIH',1,1,ttl,4)+ipaddress.IPv4Address(x).packed for x in addresses)
+
 class DNS(unittest.TestCase):
     def test_exact_query_and_public_answer(self):
-        query=d.query(123);raw=d.response_for_test(query,['93.184.216.34'],60)
+        query=d.query(123);raw=dns_response(query,['93.184.216.34'],60)
         value=d.answer(query,raw,('9.9.9.9',53));self.assertEqual(value['addresses'],['93.184.216.34']);self.assertEqual(value['ttl'],60)
     def test_wrong_source_id_question(self):
-        query=d.query(123);raw=d.response_for_test(query,['93.184.216.34'],60)
+        query=d.query(123);raw=dns_response(query,['93.184.216.34'],60)
         expect_refused(self,d.answer,query,raw,('1.1.1.1',53));expect_refused(self,d.answer,query,b'\0\1'+raw[2:],('9.9.9.9',53))
         expect_refused(self,d.validate_query,d.query(123,'other.invalid'))
     def test_response_not_public(self):
-        q=d.query(123);expect_refused(self,d.answer,q,d.response_for_test(q,['127.0.0.1'],60),('9.9.9.9',53))
+        q=d.query(123);expect_refused(self,d.answer,q,dns_response(q,['127.0.0.1'],60),('9.9.9.9',53))
     def test_compression_loop_and_truncation(self):
         expect_refused(self,d.name_at,b'\xc0\0',0)
-        q=d.query(123);raw=d.response_for_test(q,['93.184.216.34'],60);expect_refused(self,d.answer,q,raw[:-1],('9.9.9.9',53))
+        q=d.query(123);raw=dns_response(q,['93.184.216.34'],60);expect_refused(self,d.answer,q,raw[:-1],('9.9.9.9',53))
     def test_no_advertised_packet_padding(self):
-        q=d.query(123);raw=d.response_for_test(q,['93.184.216.34'],60);expect_refused(self,d.answer,q,raw+b'X',('9.9.9.9',53))
+        q=d.query(123);raw=dns_response(q,['93.184.216.34'],60);expect_refused(self,d.answer,q,raw+b'X',('9.9.9.9',53))
+
+class MoreOffline(unittest.TestCase):
+    def test_stand_in_late_rules_install(self):
+        stand=p.StandIn(p.nft(policy(),1010))
+        self.assertEqual(stand.output(dict(uid=60002,ip='93.184.216.34',port=443,proto='tcp'),1060),'drop')
+        expect_refused(self,p.nft,policy(),1060)
+    def test_wrong_hook_and_missing_chain(self):
+        text=p.nft(policy());expect_refused(self,p.StandIn,text.replace('chain out { type filter hook output','chain out { type filter hook input'))
+        expect_refused(self,p.StandIn,text.replace(' chain forwarding { type filter hook forward priority filter; policy drop; }\n',''))
+    def test_full_nft_private_address_matrix(self):
+        stand=p.StandIn(p.nft(policy()))
+        for uid in (0,60001,60002,1000):
+            for ip in ('127.0.0.1','169.254.169.254','10.0.2.2','192.168.1.1','8.8.8.8'):
+                for port in (22,53,80,443,15001):
+                    for proto in ('tcp','udp'):
+                        self.assertEqual(stand.output(dict(uid=uid,ip=ip,port=port,proto=proto),1010),'drop')
+    def test_sni_single_check_plant_actually_continues(self):
+        text=(ROOT/'u1-network-gate').read_text();old="if host!=b'pkg.lupp.us':"
+        self.assertEqual(text.count(old),1);mutant=types.ModuleType('modeled_sni_plant')
+        exec(compile(text.replace(old,'if False:'),'<OWN-SOURCE-modeled-sni-plant>','exec'),mutant.__dict__)
+        events=[];mutant.admit(hello(b'wrong.invalid'),policy(),('93.184.216.34',443),1010,lambda:events.append('FORBIDDEN-OPEN'))
+        self.assertEqual(events,['FORBIDDEN-OPEN'])
+    def test_durable_reservation_before_opener(self):
+        events=[]
+        class StandSocket:
+            def sendall(self,data):events.append(('send',len(data)))
+            def close(self):events.append(('close',0))
+        with tempfile.TemporaryDirectory(prefix='u1-n1-',dir=ROOT.parents[1]/'planning') as folder:
+            budget=p.Budget('a'*64)
+            def open_upstream(dst):
+                files=list(Path(folder).glob('budget-*.json'));self.assertEqual(len(files),1)
+                self.assertEqual(p.Budget.restore(json.loads(files[0].read_bytes())).attempts,1)
+                self.assertEqual(files[0].stat().st_mode&0o777,0o400);events.append(('open',dst));return StandSocket()
+            proof,sock=g.durable_admit(hello(),policy(),('93.184.216.34',443),1010,100,1,budget,folder,open_upstream)
+            self.assertEqual(events[0][0],'open');self.assertEqual(events[1][0],'send')
+            with self.assertRaises(FileExistsError):budget.persist(folder)
+            g.relay_chunk(b'public-stand-in',lambda data:events.append(('relay',len(data))),budget,folder)
+    def test_durable_failure_prevents_connect(self):
+        events=[]
+        expect_refused(self,g.durable_admit,hello(b'bad.invalid'),policy(),('93.184.216.34',443),1010,100,1,p.Budget('a'*64),ROOT/'missing',lambda dst:events.append(dst))
+        with self.assertRaises(OSError):g.durable_admit(hello(),policy(),('93.184.216.34',443),1010,100,1,p.Budget('a'*64),ROOT/'missing',lambda dst:events.append(dst))
+        self.assertEqual(events,[])
+    def test_active_exact_boundary_and_no_send_after_cap(self):
+        budget=p.Budget('a'*64);budget.tick(7200);expect_refused(self,budget.forward,1);expect_refused(self,budget.reserve,100,0)
+        budget=p.Budget('a'*64);budget.forward(p.MAX_BYTES);events=[]
+        expect_refused(self,g.relay_chunk,b'X',lambda raw:events.append(raw),budget,ROOT/'missing');self.assertEqual(events,[])
+    def test_dns_broker_stand_in_no_external_open(self):
+        events=[];q=d.query(123)
+        def exchange(dst,raw):events.append(dst);return dns_response(raw,['93.184.216.34'],60),dst
+        raw,proof=d.exchange(q,exchange);self.assertEqual(events,[('9.9.9.9',53)]);self.assertFalse(proof['guest_origin_verified'])
+        expect_refused(self,d.exchange,d.query(123,'other.invalid'),exchange);self.assertEqual(len(events),1)
+        raw,proof=d.exchange(d.query(124,qtype=28),exchange);self.assertEqual(proof['kind'],'IPv4-only-NODATA');self.assertEqual(len(events),1)
+    def test_dns_cname_minimum_ttl(self):
+        q=d.query(123);alias=b'\x04edge\x07example\x03net\0'
+        prefix=q[:2]+b'\x81\x80'+struct.pack('!HHHH',1,2,0,0)+q[12:]
+        cname=b'\xc0\x0c'+struct.pack('!HHIH',5,1,30,len(alias))+alias
+        rr=alias+struct.pack('!HHIH',1,1,60,4)+bytes([93,184,216,34])
+        value=d.answer(q,prefix+cname+rr,('9.9.9.9',53));self.assertEqual(value['ttl'],30);self.assertEqual(value['chain'],['pkg.lupp.us','edge.example.net'])
+    def test_more_parser_refusals(self):
+        parser=g.ClientHello();parser.feed(hello());expect_refused(self,parser.feed,b'')
+        for raw in (b'\x16\x03\x01\0\0',b'\x16\x03\x01\xff\xff',b'\x16\x03\x01\0\x04\x02\0\0\0'):
+            expect_refused(self,g.ClientHello().feed,raw)
+        expect_refused(self,g.validate,hello()[:-1],policy(),('93.184.216.34',443),1010)
+        expect_refused(self,p.Policy,'a'*64,['93.184.216.34']*2,1000,1060)
+        expect_refused(self,p.Policy,'a'*64,['93.184.216.34'],1000,1901)
+
+class Capsule(unittest.TestCase):
+    def test_namespace_guard(self):
+        self.assertFalse(c.namespace_guard(1,2,2,3,4,4)['host_network'])
+        for args in ((1,1,1,3,4,4),(1,2,9,3,4,4),(1,2,2,3,3,3),(1,2,2,3,4,9),(True,2,2,3,4,4)):
+            expect_refused(self,c.namespace_guard,*args)
+    def test_capability_drop_fake_adapter(self):
+        class Fake:
+            def __init__(self):self.events=[]
+            def last_cap(self):return 3
+            def bounding_has(self,n):return True
+            def bounding_drop(self,n):self.events.append(('drop',n))
+            def ambient_clear(self):self.events.append('ambient')
+            def capset_zero(self):self.events.append('capset')
+            def no_new_privileges(self):self.events.append('nnp')
+            def status(self):return dict(CapEff=0,CapPrm=0,CapInh=0,CapAmb=0,CapBnd=0,NoNewPrivs=1)
+        fake=Fake();self.assertEqual(c.drop_all(fake)['NoNewPrivs'],1)
+        self.assertEqual(fake.events,[('drop',0),('drop',1),('drop',2),('drop',3),'ambient','capset','nnp'])
+        class Broken(Fake):
+            def status(self):return dict(CapEff=1<<12,CapPrm=0,CapInh=0,CapAmb=0,CapBnd=0,NoNewPrivs=1)
+        expect_refused(self,c.drop_all,Broken())
+        class TooNew(Fake):
+            def last_cap(self):return 64
+        expect_refused(self,c.drop_all,TooNew())
+    def test_cleanup_real_observations_not_parent_exit(self):
+        before=dict(containers={'old'},processes={(1,100)},namespace_refs={10},mount_refs={'oldmount'},listeners={'oldsocket'},files={'kit'},host_config_sha256='a'*64,incomplete=False)
+        after={k:(set(v) if isinstance(v,set) else v) for k,v in before.items()};after['files'].add('evidence')
+        own=dict(full_cid='b'*64,processes={(2,101)},namespace_ids={11},work_mounts={'work'},ephemeral_files={'temp'},evidence_files={'evidence'})
+        self.assertTrue(c.cleanup_compare(before,after,own)['evidence_only'])
+        for key,value in (('containers','b'*64),('processes',(2,101)),('namespace_refs',11),('mount_refs','work'),('listeners','newlistener'),('files','temp'),('files','undeclared')):
+            bad={k:(set(v) if isinstance(v,set) else v) for k,v in after.items()};bad[key].add(value);expect_refused(self,c.cleanup_compare,before,bad,own)
+        bad=dict(after);bad['incomplete']=True;expect_refused(self,c.cleanup_compare,before,bad,own)
+        bad=dict(after);bad['host_config_sha256']='c'*64;expect_refused(self,c.cleanup_compare,before,bad,own)
 
 if __name__=='__main__':unittest.main(verbosity=2)
