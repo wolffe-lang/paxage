@@ -38,6 +38,12 @@ def hello(host=b'pkg.lupp.us',version=True,extra=b'',duplicate=False):
     msg=b'\x01'+len(body).to_bytes(3,'big')+body
     return b'\x16\x03\x01'+len(msg).to_bytes(2,'big')+msg
 
+def temporary_evidence():
+    # Project-local ignored scratch, portable to a fresh clone. Never inspect
+    # unrelated target contents (especially fixture/key directories).
+    parent=ROOT.parent/'target';parent.mkdir(mode=0o700,exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix='u1-n1-',dir=parent)
+
 def expect_refused(test,func,*args):
     with test.assertRaises(ValueError):func(*args)
 
@@ -177,7 +183,7 @@ class MoreOffline(unittest.TestCase):
         class StandSocket:
             def sendall(self,data):events.append(('send',len(data)))
             def close(self):events.append(('close',0))
-        with tempfile.TemporaryDirectory(prefix='u1-n1-',dir=ROOT.parents[1]/'planning') as folder:
+        with temporary_evidence() as folder:
             budget=p.Budget('a'*64)
             def open_upstream(dst):
                 files=list(Path(folder).glob('budget-*.json'));self.assertEqual(len(files),1)
@@ -197,7 +203,7 @@ class MoreOffline(unittest.TestCase):
         class BrokenSocket:
             def sendall(self,data):raise OSError('stand-in send failure')
             def close(self):events.append('closed')
-        with tempfile.TemporaryDirectory(prefix='u1-n1-',dir=ROOT.parents[1]/'planning') as folder:
+        with temporary_evidence() as folder:
             budget=p.Budget('a'*64)
             with self.assertRaises(OSError):g.durable_admit(hello(),policy(),('93.184.216.34',443),1010,100,1,budget,folder,lambda dst:BrokenSocket())
             self.assertEqual(events,['closed']);self.assertEqual(budget.attempts,1);self.assertEqual(len(list(Path(folder).glob('budget-*.json'))),1)
