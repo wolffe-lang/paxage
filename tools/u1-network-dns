@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""U1 N1 bounded real-DNS broker protocol component. No dispatch/listener or
+socket creation. No signing/key/TLS material. Existing guest query IDs are
+preserved; this component does not generate random values or host GETs.
+"""
+import ipaddress, struct
+HOST='pkg.lupp.us';RESOLVER=('9.9.9.9',53);PACKET_CAP=4096
+class Refused(ValueError):pass
+
+def name_at(raw,start):
+    if not 0<=start<len(raw):raise Refused('DNS name offset')
+    labels=[];at=start;end=None;visited=set();wire=0
+    while True:
+        if at in visited or len(visited)>=128 or at>=len(raw):raise Refused('DNS compression loop/bound')
+        visited.add(at);count=raw[at];at+=1
+        if count&0xc0==0xc0:
+            if at>=len(raw):raise Refused('DNS pointer truncated')
+            target=((count&63)<<8)|raw[at];at+=1
+            if target>=at-2:raise Refused('DNS forward/self pointer')
+            if end is None:end=at
+            at=target;continue
+        if count&0xc0 or count>63:raise Refused('DNS label length')
+        if count==0:return '.'.join(labels),at if end is None else end
+        if at+count>len(raw):raise Refused('DNS name truncated')
+        value=raw[at:at+count]
+        if any(not (48<=x<=57 or 97<=x<=122 or x==45) for x in value):raise Refused('DNS canonical ASCII label')
+        wire+=count+1
+        if wire>254:raise Refused('DNS name bound')
+        labels.append(value.decode('ascii'));at+=count
+
+def query(identifier,name=HOST,qtype=1):
+    if type(identifier) is not int or not 0<=identifier<65536:raise Refused('DNS query ID')
+    if type(name) is not str or len(name)>253 or qtype not in (1,28):raise Refused('DNS query')
+    chunks=name.encode('ascii').split(b'.')
+    if any(not 1<=len(x)<=63 for x in chunks):raise Refused('DNS query name')
+    return struct.pack('!HHHHHH',identifier,0x100,1,0,0,0)+b''.join(bytes([len(x)])+x for x in chunks)+b'\0'+struct.pack('!HH',qtype,1)
+
+def validate_query(raw,allowed_names=(HOST,)):
+    if type(raw) is not bytes or not 17<=len(raw)<=PACKET_CAP:raise Refused('DNS query cap/type')
+    ident,flags,qd,an,ns,ar=struct.unpack('!HHHHHH',raw[:12])
+    if flags&~0x130 or qd!=1 or an or ns or ar:raise Refused('DNS query shape/no EDNS in this profile')
+    name,end=name_at(raw,12)
+    if name not in allowed_names or end+4!=len(raw):raise Refused('DNS permitted question')
+    kind,cls=struct.unpack('!HH',raw[end:end+4])
+    if kind not in (1,28) or cls!=1:raise Refused('DNS A/AAAA IN only')
+    return dict(identifier=ident,name=name,qtype=kind,end=end+4)
+
+def no_ipv6(query_raw):
+    value=validate_query(query_raw)
+    if value['qtype']!=28:raise Refused('only IPv4-environment AAAA NODATA')
+    # Explicit network-environment policy, not an IPv6 capability claim.
+    return query_raw[:2]+b'\x81\x80'+struct.pack('!HHHH',1,0,0,0)+query_raw[12:]
+
+def answer(query_raw,raw,source,allowed_names=(HOST,)):
+    expected=validate_query(query_raw,allowed_names)
+    if source!=RESOLVER:raise Refused('DNS upstream source')
+    if type(raw) is not bytes or not 17<=len(raw)<=PACKET_CAP:raise Refused('DNS response cap')
+    ident,flags,qd,an,ns,ar=struct.unpack('!HHHHHH',raw[:12])
+    if ident!=expected['identifier'] or not flags&0x8000 or flags&0x7800 or flags&15 or flags&0x200 or qd!=1 or an+ns+ar>128:raise Refused('DNS response ID/status/truncation; TCP retry or explicit refusal required')
+    name,at=name_at(raw,12)
+    if at+4>len(raw):raise Refused('DNS response question truncated')
+    kind,cls=struct.unpack('!HH',raw[at:at+4]);at+=4
+    if (name,kind,cls)!=(expected['name'],expected['qtype'],1):raise Refused('DNS question mismatch')
+    records=[]
+    for i in range(an+ns+ar):
+        owner,at=name_at(raw,at)
+        if at+10>len(raw):raise Refused('DNS RR header')
+        typ,cls,ttl,size=struct.unpack('!HHIH',raw[at:at+10]);at+=10;end=at+size
+        if end>len(raw):raise Refused('DNS RR length')
+        value=None
+        if typ==1:
+            if cls!=1 or size!=4:raise Refused('DNS A shape')
+            value=str(ipaddress.IPv4Address(raw[at:end]))
+        if typ==5:
+            if cls!=1:raise Refused('DNS CNAME class')
+            value,used=name_at(raw,at)
+            if used!=end:raise Refused('DNS CNAME length')
+        if i<an:records.append((owner,typ,ttl,value))
+        at=end
+    if at!=len(raw):raise Refused('DNS trailing packet bytes')
+    chain=[name];ttls=[]
+    while True:
+        aliases=[x for x in records if x[0]==chain[-1] and x[1]==5]
+        if not aliases:break
+        if len(aliases)!=1 or aliases[0][3] in chain or len(chain)>=16:raise Refused('DNS CNAME ambiguity/loop')
+        ttls.append(aliases[0][2]);chain.append(aliases[0][3])
+    selected=[x for x in records if x[0]==chain[-1] and x[1]==1]
+    if expected['qtype']!=1 or not 1<=len(selected)<=32:raise Refused('DNS A answer required')
+    addresses=[]
+    for _,_,ttl,value in selected:
+        ip=ipaddress.IPv4Address(value)
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:raise Refused('DNS non-public address')
+        if value in addresses:raise Refused('DNS duplicate A')
+        addresses.append(value);ttls.append(ttl)
+    ttl=min(ttls)
+    if not 1<=ttl<=2**31-1:raise Refused('DNS zero/unbounded TTL')
+    return dict(name=name,chain=chain,addresses=sorted(addresses),ttl=min(ttl,900),resolver='9.9.9.9',transport='caller-bound UDP/TCP',guest_origin_verified=False)
+
+def exchange(query_raw,send_receive,allowed_names=(HOST,)):
+    """Caller binds actual owned guest socket/origin before using this helper.
+    send_receive receives ONLY the fixed resolver and already validated bytes.
+    It supplies exact recvfrom peer evidence; no system resolver fallback.
+    No live implementation/dispatch is invoked by the offline controls.
+    """
+    value=validate_query(query_raw,allowed_names)
+    if value['qtype']==28:return no_ipv6(query_raw),dict(kind='IPv4-only-NODATA',guest_origin_verified=False)
+    raw,source=send_receive(RESOLVER,query_raw)
+    return raw,answer(query_raw,raw,source,allowed_names)
