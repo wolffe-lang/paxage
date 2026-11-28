@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Offline-only U1 N1 controls: no sockets, namespace, guest, TLS/key or signer.
+Actual nft text is interpreted by a deliberately small independent stand-in;
+these are NOT kernel-firewall enforcement or guest-origin results.
+"""
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import unittest, struct, tempfile, json, hashlib
+ROOT=Path(__file__).resolve().parent
+
+def load(name):
+    loader=SourceFileLoader(name.replace('-','_'),str(ROOT/name))
+    module=module_from_spec(spec_from_loader(loader.name,loader));loader.exec_module(module)
+    return module
+
+p=load('u1-network-policy');g=load('u1-network-gate');d=load('u1-network-dns')
+
+def policy():
+    return p.Policy('a'*64,['93.184.216.34'],1000,1060)
+
+def hello(host=b'pkg.lupp.us',version=True,extra=b'',duplicate=False):
+    # Deliberately public synthetic structural bytes; no TLS session/key exists.
+    sni=b'\0'+len(host).to_bytes(2,'big')+host
+    body=len(sni).to_bytes(2,'big')+sni
+    ext=b'\0\0'+len(body).to_bytes(2,'big')+body
+    if duplicate:ext+=ext
+    if version:ext+=b'\0\x2b\0\x03\x02\x03\x04'
+    ext+=extra
+    body=b'\x03\x03'+b'X'*32+b'\0'+b'\0\x02\x13\x01'+b'\x01\0'+len(ext).to_bytes(2,'big')+ext
+    msg=b'\x01'+len(body).to_bytes(3,'big')+body
+    return b'\x16\x03\x01'+len(msg).to_bytes(2,'big')+msg
+
+def expect_refused(test,func,*args):
+    with test.assertRaises(ValueError):func(*args)
+
+class ClientHello(unittest.TestCase):
+    def test_fragmentation_every_byte(self):
+        parser=g.ClientHello()
+        raw=hello()
+        for x in raw[:-1]:self.assertIsNone(parser.feed(bytes([x])))
+        self.assertEqual(parser.feed(raw[-1:])['sni'],'pkg.lupp.us')
+    def test_tls_record_fragmentation(self):
+        msg=hello()[5:];raw=b''.join(b'\x16\x03\x03'+len(x).to_bytes(2,'big')+x for x in (msg[:3],msg[3:20],msg[20:]))
+        self.assertEqual(g.ClientHello().feed(raw)['tls'],'1.3')
+    def test_wrong_host_no_upstream(self):
+        events=[]
+        expect_refused(self,g.admit,hello(b'wrong.invalid'),policy(),('93.184.216.34',443),1010,lambda:events.append('OPEN'))
+        self.assertEqual(events,[])
+    def test_exact_hostname_not_suffix(self):
+        for host in (b'PKG.LUPP.US',b'pkg.lupp.us.',b'pkg.lupp.us.evil.invalid',b'pkg.lupp.us\0',b''):
+            expect_refused(self,g.ClientHello().feed,hello(host))
+    def test_missing_tls13(self):expect_refused(self,g.ClientHello().feed,hello(version=False))
+    def test_duplicate_sni(self):expect_refused(self,g.ClientHello().feed,hello(duplicate=True))
+    def test_ech_refused(self):expect_refused(self,g.ClientHello().feed,hello(extra=b'\xfe\x0d\0\0'))
+    def test_bad_record(self):expect_refused(self,g.ClientHello().feed,b'\x17\x03\x03\0\x01X')
+    def test_bad_lengths(self):
+        raw=bytearray(hello());raw[6:9]=(1).to_bytes(3,'big');expect_refused(self,g.ClientHello().feed,bytes(raw))
+    def test_oversize_before_buffer(self):expect_refused(self,g.ClientHello().feed,b'X'*(g.HELLO_CAP+1))
+    def test_trailing_message(self):
+        raw=hello();msg=raw[5:]+b'\x01\0\0\0';expect_refused(self,g.ClientHello().feed,raw[:3]+len(msg).to_bytes(2,'big')+msg)
+    def test_valid_opens_only_after_accept(self):
+        events=[];self.assertEqual(g.admit(hello(),policy(),('93.184.216.34',443),1010,lambda:events.append('OPEN'))['sni'],'pkg.lupp.us');self.assertEqual(events,['OPEN'])
+    def test_original_destination_and_expiry(self):
+        for dst,now in ((('1.1.1.1',443),1010),(('93.184.216.34',80),1010),(('93.184.216.34',443),1060)):
+            events=[];expect_refused(self,g.admit,hello(),policy(),dst,now,lambda:events.append('OPEN'));self.assertEqual(events,[])
+
+class Rules(unittest.TestCase):
+    def test_actual_rendered_rules_default_deny(self):
+        rules=p.nft(policy());self.assertIn('policy drop;',rules);stand=p.StandIn(rules)
+        for packet in ({'uid':0,'ip':'93.184.216.34','port':80,'proto':'tcp'}, {'uid':0,'ip':'1.1.1.1','port':443,'proto':'tcp'}, {'uid':0,'ip':'9.9.9.9','port':53,'proto':'udp'}, {'uid':0,'ip':'127.0.0.1','port':15001,'proto':'tcp'}, {'uid':60002,'ip':'169.254.169.254','port':443,'proto':'tcp'}, {'uid':60002,'ip':'::1','port':443,'proto':'tcp'}):
+            self.assertEqual(stand.output(packet,1010),'drop',packet)
+    def test_exact_allowed_paths(self):
+        stand=p.StandIn(p.nft(policy()))
+        self.assertEqual(stand.output(dict(uid=0,ip='93.184.216.34',port=443,proto='tcp'),1010),'redirect')
+        self.assertEqual(stand.output(dict(uid=60002,ip='93.184.216.34',port=443,proto='tcp'),1010),'accept')
+        self.assertEqual(stand.output(dict(uid=60001,ip='9.9.9.9',port=53,proto='udp'),1010),'accept')
+        self.assertEqual(stand.output(dict(uid=0,ip='127.0.0.53',port=53,proto='udp'),1010),'accept')
+    def test_expired_address_no_allow(self):self.assertEqual(p.StandIn(p.nft(policy())).output(dict(uid=60002,ip='93.184.216.34',port=443,proto='tcp'),1060),'drop')
+    def test_default_allow_plant_red(self):
+        rules=p.nft(policy());self.assertEqual(rules.count('hook output priority filter; policy drop;'),1)
+        mutant=rules.replace('hook output priority filter; policy drop;','hook output priority filter; policy accept;')
+        self.assertEqual(p.StandIn(mutant).output(dict(uid=0,ip='1.1.1.1',port=80,proto='tcp'),1010),'accept')
+        self.assertNotEqual(p.StandIn(mutant).output(dict(uid=0,ip='1.1.1.1',port=80,proto='tcp'),1010),'drop')
+    def test_unknown_rule_not_silently_ignored(self):expect_refused(self,p.StandIn,p.nft(policy()).replace('counter name denied drop','magic accept'))
+    def test_non_public_input(self):
+        for ip in ('127.0.0.1','10.0.0.1','169.254.169.254','100.64.0.1','192.0.2.1','224.0.0.1','::1','93.184.216.34; accept'):
+            expect_refused(self,p.Policy,'a'*64,[ip],1000,1060)
+
+class Budget(unittest.TestCase):
+    def test_take_limits_durable_roundtrip(self):
+        budget=p.Budget('a'*64)
+        for n in range(100):budget.reserve(n*10,10)
+        expect_refused(self,budget.reserve,1000,10)
+        restored=p.Budget.restore(budget.receipt());self.assertEqual(restored.attempts,100);expect_refused(self,restored.reserve,1010,1)
+    def test_rate_before_public_connect(self):
+        budget=p.Budget('a'*64);budget.reserve(100,1);expect_refused(self,budget.reserve,109,1);budget.reserve(110,1)
+    def test_exact_byte_cap_and_active_window(self):
+        budget=p.Budget('a'*64);budget.reserve(0,1);budget.forward(64*1024*1024);expect_refused(self,budget.forward,1)
+        budget=p.Budget('a'*64);expect_refused(self,budget.reserve,0,7201)
+    def test_no_negative_or_boolean_counter(self):
+        for bad in (-1,True,1.0):expect_refused(self,p.Budget('a'*64).forward,bad)
+    def test_receipt_tamper(self):
+        value=p.Budget('a'*64).receipt();value['attempts']=101;expect_refused(self,p.Budget.restore,value)
+    def test_cleanup_not_exit_inference(self):
+        good=dict(container_absent=True,owned_pids_absent=True,namespace_refs_absent=True,mounts_absent=True,listeners_absent=True,undeclared_files=[],host_config_unchanged=True)
+        self.assertTrue(p.cleanup(good)['network_cleanup_complete'])
+        for key in ('container_absent','owned_pids_absent','namespace_refs_absent','mounts_absent','listeners_absent','host_config_unchanged'):
+            bad=dict(good);bad[key]=False;expect_refused(self,p.cleanup,bad)
+        bad=dict(good);bad['undeclared_files']=['leak'];expect_refused(self,p.cleanup,bad)
+
+class DNS(unittest.TestCase):
+    def test_exact_query_and_public_answer(self):
+        query=d.query(123);raw=d.response_for_test(query,['93.184.216.34'],60)
+        value=d.answer(query,raw,('9.9.9.9',53));self.assertEqual(value['addresses'],['93.184.216.34']);self.assertEqual(value['ttl'],60)
+    def test_wrong_source_id_question(self):
+        query=d.query(123);raw=d.response_for_test(query,['93.184.216.34'],60)
+        expect_refused(self,d.answer,query,raw,('1.1.1.1',53));expect_refused(self,d.answer,query,b'\0\1'+raw[2:],('9.9.9.9',53))
+        expect_refused(self,d.validate_query,d.query(123,'other.invalid'))
+    def test_response_not_public(self):
+        q=d.query(123);expect_refused(self,d.answer,q,d.response_for_test(q,['127.0.0.1'],60),('9.9.9.9',53))
+    def test_compression_loop_and_truncation(self):
+        expect_refused(self,d.name_at,b'\xc0\0',0)
+        q=d.query(123);raw=d.response_for_test(q,['93.184.216.34'],60);expect_refused(self,d.answer,q,raw[:-1],('9.9.9.9',53))
+    def test_no_advertised_packet_padding(self):
+        q=d.query(123);raw=d.response_for_test(q,['93.184.216.34'],60);expect_refused(self,d.answer,q,raw+b'X',('9.9.9.9',53))
+
+if __name__=='__main__':unittest.main(verbosity=2)
