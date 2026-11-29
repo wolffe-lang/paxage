@@ -7,8 +7,7 @@ use trust_state as state
 use trust_store as store
 use trust_io as io
 use trust_cache as cache
-use literal
-use schema
+use trust_package as package
 use payload_cli
 use transport
 
@@ -166,18 +165,12 @@ fn fetch_locked(mut r: transport.Repo, cache_dir: str, s: state.State, o: option
         if fetched != "" { return fetched }
         let input = io.read("{cache_dir}/objects/sha256/{entry.digest}", 1048576)
         if input.error != "" || meta.digest(input.bytes) != entry.digest { return "manifest-hash" }
-        let d = literal.parse(input.bytes)
+        let d = package.parse(input.bytes)
         if d.error != "" { return d.error }
-        let valid = schema.manifest(d, 0)
-        if valid != "" { return valid }
-        if schema.string(d, 0, "name") != target.name ||
-            schema.string(d, 0, "version") != target.package_version ||
-            schema.string(d, 0, "arch") != target.arch {
-            return "target-identity"
-        }
-        if schema.string(d, 0, "buildinfo") != s.targets.entries[buildinfo].digest {
-            return "buildinfo-hash"
-        }
+        let identity = package.identity(d, target)
+        if identity != "" { return identity }
+        let binding = package.binding(d, s.targets.entries[buildinfo])
+        if binding != "" { return binding }
         let provenance = cache.fetch(mut r, cache_dir, s.targets.entries[buildinfo])
         if provenance != "" { return provenance }
         let arguments = [

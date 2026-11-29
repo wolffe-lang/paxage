@@ -13,7 +13,6 @@ use model
 use solver
 use checker
 use schema
-use literal
 use version
 use trust_metadata as meta
 use trust_state as state
@@ -21,6 +20,7 @@ use trust_store as store
 use trust_io as io
 use trust_cache as cache
 use trust_client
+use trust_package as package
 use trust_options
 use transport
 use std.json as json
@@ -431,13 +431,12 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
             e = "manifest-hash {t.path}"
             break
         }
-        let d = literal.parse(input.bytes)
+        let d = package.parse(input.bytes)
         if d.error != "" { e = "{t.path}: {d.error}"; break }
-        let valid = schema.manifest(d, 0)
-        if valid != "" { e = "{t.path}: {valid}"; break }
         var p = txn.decode(input.bytes, "dependency")
-        if p.name != t.name || p.version != t.package_version || p.arch != t.arch {
-            e = "target-identity {t.path}"
+        let identity = package.identity(d, t)
+        if identity != "" {
+            e = "{identity} {t.path}"
             break
         }
         var bound = false
@@ -446,8 +445,9 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
                 b.name == t.name &&
                 b.package_version == t.package_version &&
                 b.arch == t.arch {
-                if schema.string(d, 0, "buildinfo") != b.digest {
-                    e = "buildinfo-hash {t.path}"
+                let binding = package.binding(d, b)
+                if binding != "" {
+                    e = "{binding} {t.path}"
                     break
                 }
                 e = cache.fetch(mut r, cache_dir(c), b)

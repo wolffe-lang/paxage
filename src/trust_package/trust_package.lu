@@ -1,0 +1,28 @@
+//! Shared manifest predicates. Callers retain I/O, locks, ordering and diagnostics.
+
+use literal
+use schema
+use trust_metadata as meta
+
+/// Parse and validate a manifest after its exact bytes have been authenticated.
+pub fn parse(bytes: List[byte]) -> literal.Data {
+    var d = literal.parse(bytes)
+    if d.error == "" { d.error = schema.manifest(d, 0) }
+    d
+}
+
+/// Match the three identity fields carried by signed target metadata.
+pub fn identity(d: literal.Data, target: meta.Entry) -> str {
+    if schema.string(d, 0, "name") != target.name ||
+        schema.string(d, 0, "version") != target.package_version ||
+        schema.string(d, 0, "arch") != target.arch {
+        return "target-identity"
+    }
+    ""
+}
+
+/// Bind the manifest to the selected signed buildinfo target, before its use.
+pub fn binding(d: literal.Data, buildinfo: meta.Entry) -> str {
+    if schema.string(d, 0, "buildinfo") != buildinfo.digest { return "buildinfo-hash" }
+    ""
+}
