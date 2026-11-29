@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Compare public negative fixtures through both consumers before and after refactoring.
+
+Run --capture with the pre-refactor executable, then --expect with the new one.
+The work path must remain identical: refusals are compared byte for byte, not
+normalized. Only committed public repositories are read; no signing command or
+private fixture is created. Large cases require the existing capped Linux gate.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / 'tests/trust/independent'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/bin/paxage')
+    parser.add_argument('--work', type=Path, default=ROOT / 'target/package-refactor')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--capture', type=Path)
+    mode.add_argument('--expect', type=Path)
+    parser.add_argument('--require-shared', action='store_true')
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    work = args.work.resolve()
+    manifest = json.loads((FIXTURES / 'cases.json').read_bytes())
+    results = {}
+
+    def invoke(*command):
+        p = subprocess.run([str(binary), *map(str, command)], capture_output=True, timeout=90,
+                           env={**os.environ, 'SHELL': '/bin/sh', 'HOME': str(work / 'home')})
+        return {'exit': p.returncode, 'stdout': p.stdout.hex(), 'stderr': p.stderr.hex()}
+
+    def setup(*command):
+        result = invoke(*command)
+        if result['exit']:
+            raise RuntimeError(f'setup refused: {bytes.fromhex(result["stderr"])!r}')
+
+    for case in manifest['cases']:
+        if case['refusal'] is None:
+            continue
+        if case['name'].endswith('-byte-limit') and sys.platform != 'linux':
+            print(f'NOT RUN LOCALLY package-refactor-{case["name"]} requires capped Linux', flush=True)
+            continue
+        for consumer in ('fetch', 'root'):
+            if work.exists():
+                shutil.rmtree(work)
+            work.mkdir(parents=True, mode=0o700)
+            (work / 'home').mkdir(mode=0o700)
+            repo, state, cache, root = (work / name for name in ('repository', 'state', 'cache', 'root'))
+            shutil.copytree(FIXTURES / 'baseline', repo)
+            pinned = FIXTURES / 'pinned-root.json'
+            common = ['--repo', repo.as_uri(), '--state', state]
+            if consumer == 'fetch':
+                setup('bootstrap', *common, '--root', pinned, '--now', manifest['now'])
+                setup('update', *common, '--now', manifest['now'])
+            else:
+                root.mkdir(mode=0o700)
+                setup('init', '--root', root, '--repo', repo.as_uri(), '--pinned-root', pinned,
+                      '--arch', 'x86_64', '--slot', 'default', '--now', manifest['now'])
+                # Opaque public manifests refuse, after accepting the baseline trust chain.
+                seeded = invoke('install', '--root', root, 'alpha', '--now', manifest['now'])
+                if seeded['exit'] != 1 or b'alpha-1-1.manifest:' not in bytes.fromhex(seeded['stderr']):
+                    raise RuntimeError('root baseline did not reach manifest validation')
+            shutil.rmtree(repo)
+            shutil.copytree(FIXTURES / case['repository'], repo)
+            if case.get('fifo'):
+                (repo / 'metadata/timestamp.json').unlink()
+                os.mkfifo(repo / 'metadata/timestamp.json', 0o600)
+            if consumer == 'root':
+                commands = [('install', ['install', '--root', root, 'alpha', '--now', case['now']]),
+                            ('upgrade', ['upgrade', '--root', root, '--now', case['now']])]
+            else:
+                commands = [('update', ['update', *common, '--now', case['now']])]
+                if case['action'] == 'fetch':
+                    commands = [('fetch', ['fetch', *common, '--cache', cache, '--target',
+                                            'alpha-1-1.payload.tar', '--now', case['now']])]
+                # Exercise the staged-fetch caller on public object attack fixtures too.
+                if case['action'] == 'fetch':
+                    stage = work / 'stage'
+                    stage.mkdir(mode=0o700)
+                    commands.append(('stage', ['fetch', *common, '--cache', cache, '--target',
+                                              'alpha-1-1.payload.tar', '--stage', stage,
+                                              '--now', case['now']]))
+            for verb, command in commands:
+                row = f'package-refactor-{consumer}-{verb}-{case["name"]}'
+                results[row] = invoke(*command)
+                print(f'CAPTURE {row} exit={results[row]["exit"]}', flush=True)
+    if args.capture:
+        args.capture.write_text(json.dumps(results, indent=2, sort_keys=True) + '\n')
+    else:
+        expected = json.loads(args.expect.read_bytes())
+        if results.keys() != expected.keys():
+            print('FAIL package-refactor-fixture-set', flush=True)
+            return 1
+        failed = False
+        for row, result in results.items():
+            same = result == expected[row]
+            print(('PASS ' if same else 'FAIL ') + row, flush=True)
+            if not same:
+                print(json.dumps({'before': expected[row], 'after': result}, sort_keys=True), flush=True)
+            failed |= not same
+        if failed:
+            return 1
+    if args.require_shared:
+        helper = ROOT / 'src/trust_package/trust_package.lu'
+        callers = [ROOT / 'src/trust_client/trust_client.lu', ROOT / 'src/root_cli/root_cli.lu']
+        shared = helper.is_file() and all('use trust_package' in p.read_text() for p in callers)
+        print(('PASS ' if shared else 'FAIL ') + 'package-verification-shared', flush=True)
+        if not shared:
+            return 1
+    print(f'PASS package-refactor-byte-proof rows={len(results)}', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f'FAIL package-refactor-setup {error}', flush=True)
+        sys.exit(1)
