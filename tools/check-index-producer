@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Inspect the producer as data. Never import it or invoke signing locally."""
+import ast
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+source = (ROOT / 'tools/generate-trust-vectors').read_text()
+tree = ast.parse(source)
+wrapper = (ROOT / 'tools/generate-independent-container').read_text()
+methods = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+rows = {
+    'index-producer-mode': '--index-only' in source and 'emit_index' in methods,
+    'index-producer-separate-public-output': 'PAXAGE_VECTOR_SET' in wrapper and '/work/index-public' in wrapper,
+    'index-producer-private-output-separated': '/work/index-test-only-keys' in wrapper,
+    'index-producer-memory-swap': '--memory-swap "$PXG_CONTAINER_MEMORY"' in wrapper,
+    'index-producer-public-inventory': 'PUBLIC-INVENTORY.json' in source,
+    'index-producer-offline': '--network none' in wrapper and '--read-only' in wrapper,
+}
+if 'emit_index' in methods:
+    constants = {node.value for node in ast.walk(methods['emit_index'])
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    for case in ('expired-root', 'rollback-snapshot', 'self-selected-later-root', 'unbound-buildinfo',
+                 'manifest-name', 'manifest-version', 'manifest-architecture', 'manifest-syntax',
+                 'manifest-schema', 'tampered-manifest', 'unknown-kind'):
+        rows[f'index-producer-case-{case}'] = case in constants
+    calls = [node for node in ast.walk(methods['emit_index']) if isinstance(node, ast.Call)]
+    rows['index-producer-no-new-signing-route'] = not any(
+        isinstance(node.func, ast.Name) and node.func.id in ('eval', 'exec', 'compile', 'open') for node in calls)
+for name, good in rows.items():
+    print(('PASS ' if good else 'FAIL ') + name, flush=True)
+sys.exit(0 if all(rows.values()) else 1)
