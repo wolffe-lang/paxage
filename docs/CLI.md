@@ -181,12 +181,32 @@ attached, then placed.
   signed list names into the cache, so a short or altered object refuses `target-hash` or `target-length`.
   `file://` and `https://` repositories both work; the state and cache directories are scratch ones.
 
-`repo index --repo file:///DOCROOT --out DIR [--base /PATH/] [--now UTC]` writes the repository's web pages: a
-front page listing every package with its versions and one page per package with each file's kind, length,
-SHA-256 and download link under BASE (default `/pax/`). It reads the repository the way a client does, from
-the newest root through the timestamp, snapshot and targets, and writes nothing unless every file verifies and the
-timestamp has not expired (`expired-timestamp`). Pages are plain HTML with no scripts and are created, never
-overwritten (`immutable-rewrite`); the client never reads them.
+`repo index --repo file:///DOCROOT --state STATE --cache CACHE --out DIR [--base /PATH/] [--now UTC]`
+writes the existing repository web pages: a front page listing every package with its versions and one page per
+package with each target's kind, length, SHA-256 and download link under BASE (default `/pax/`). Before the first
+index, bootstrap STATE from an independently authenticated public root, using the client's `bootstrap` verb:
+
+```sh
+pxg bootstrap --repo file:///DOCROOT --root /ABSOLUTE/PINNED.root.json --state /ABSOLUTE/STATE
+pxg repo index --repo file:///DOCROOT --state /ABSOLUTE/STATE --cache /ABSOLUTE/CACHE --out /ABSOLUTE/NEW-PAGES
+```
+
+Reuse STATE on later runs: deleting it would discard the client's rollback marks and time floor. The index never
+selects a repository root as its anchor. It holds the state lock, calls the client's update path (sequential root
+rotation, all role signatures, reference bindings, rollback checks and every role's expiry), then holds the cache
+lock and authenticates every known manifest, payload and buildinfo through the client's whole-object cache verifier.
+It rechecks manifest bytes and uses the shared client predicates for manifest schema, target identity and the
+manifest-to-buildinfo digest binding. Its stated order is chain, all known object hashes/lengths, then manifest
+parse/identity/binding, then rendering. A refusal names the failing check and creates no pages; fully verified trust
+steps and cache objects may remain, as with the client. STATE and CACHE must be private caller-owned directories.
+
+Unknown target kinds stay authenticated but are ignored and never fetched or rendered; successful output names each
+one as `ignored target LOGICAL_NAME kind=KIND`. Buildinfo is authenticated and bound, not schema-validated by this
+path, matching the existing client consumers. Payloads are streamed for hash/length checks, not extracted or checked
+against the declared file inventory: this is not `fetch --stage`, an installation or a reproducible-build claim.
+The source repository is local `file://` only. Pages remain plain HTML with no scripts and are created, never
+overwritten (`immutable-rewrite`); a write failure can leave partial output, so publish only after success into a
+fresh output directory. The package client never trusts the generated pages.
 
 In the ceremony the public keys are those of the labelled media (ROOT-A, ROOT-B, ROOT-C for the
 three root keys, TARGETS-1 for the targets key) and the online keys of the publish user
