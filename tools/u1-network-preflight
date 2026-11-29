@@ -69,24 +69,24 @@ def qualify(context,backend):
     follow container exit. PID1 capabilities are separate observed evidence;
     this setup-only diagnostic never starts a guest/traffic broker.
     """
-    before=guard(context,backend);empty_ruleset(backend.ruleset())
+    before=guard(context,backend);raw_empty=backend.ruleset();empty_ruleset(raw_empty)
     text=deny_rules(context);guard(context,backend);backend.check(text)
     guard(context,backend);backend.apply(text)
-    first=readback(context,backend.ruleset());guard(context,backend)
+    raw_first=backend.ruleset();first=readback(context,raw_first);guard(context,backend)
     backend.local_probe_once()  # ONLY 127.0.0.1:9, never a routed/public address.
-    second=readback(context,backend.ruleset())
+    raw_final=backend.ruleset();second=readback(context,raw_final)
     if second['out']['packets']<=first['out']['packets']:raise Refused('local probe must increment actual OUTPUT DROP counter')
     pid1=backend.pid1_caps();dropped=backend.drop_worker_caps()
     fields={'CapEff','CapPrm','CapInh','CapAmb','CapBnd','NoNewPrivs'}
     if any(type(value) is not dict or set(value)!=fields or any(type(x) is not int or x<0 for x in value.values()) for value in (pid1,dropped)):raise Refused('complete actual PID1/worker capability observations')
     if any(dropped[k]!=0 for k in fields-{'NoNewPrivs'}) or dropped['NoNewPrivs']!=1:raise Refused('worker capability drop/NNP readback')
-    return dict(kind='SETUP-ONLY-DENY-ALL-NO-GUEST-NO-PUBLIC',tool_sha256=before['nft_sha256'],rules_sha256=hashlib.sha256(text.encode()).hexdigest(),drop_counters=second,worker_caps=dropped,pid1_caps=pid1,full_N1_qualified=False,guest_ready=False,outside_cleanup_required=True)
+    return dict(kind='SETUP-ONLY-DENY-ALL-NO-GUEST-NO-PUBLIC',tool_sha256=before['nft_sha256'],rules_sha256=hashlib.sha256(text.encode()).hexdigest(),drop_counters=second,kernel_empty=raw_empty,kernel_before_probe=raw_first,kernel_after_probe=raw_final,worker_caps=dropped,pid1_caps=pid1,full_N1_qualified=False,guest_ready=False,outside_cleanup_required=True)
 
 class LinuxBackend:
     def __init__(self,nft):
         if sys.platform!='linux':raise Refused('actual backend Linux capsule only')
         if nft not in ('/usr/sbin/nft','/usr/bin/nft'):raise Refused('staged immutable nft path')
-        self.nft=nft
+        self.nft=nft;self.commands=[]
     def identity(self):
         import fcntl
         fd=os.open('/proc/self/ns/net',os.O_RDONLY)
@@ -103,7 +103,13 @@ class LinuxBackend:
         return dict(netns=os.stat('/proc/self/ns/net').st_ino,userns=os.stat('/proc/self/ns/user').st_ino,netns_owner_userns=owner_inode,uid=os.geteuid(),cap_eff=status['CapEff'],nft_sha256=hashlib.sha256(Path(self.nft).read_bytes()).hexdigest())
     def run(self,args,text=None):
         import subprocess
-        return subprocess.run([self.nft]+args,input=text,encoding='utf-8',capture_output=True,check=True,timeout=10).stdout
+        argv=[self.nft]+args
+        try:result=subprocess.run(argv,input=text,encoding='utf-8',capture_output=True,check=False,timeout=10)
+        except subprocess.TimeoutExpired as error:
+            self.commands.append(dict(argv=argv,stdin=text,stdout=error.stdout,stderr=error.stderr,timeout=True));raise
+        self.commands.append(dict(argv=argv,stdin=text,stdout=result.stdout,stderr=result.stderr,exit=result.returncode))
+        if result.returncode:raise subprocess.CalledProcessError(result.returncode,argv,result.stdout,result.stderr)
+        return result.stdout
     def ruleset(self):return json.loads(self.run(['--json','list','ruleset']))
     def check(self,text):self.run(['--check','--file','-'],text)
     def apply(self,text):self.run(['--file','-'],text)

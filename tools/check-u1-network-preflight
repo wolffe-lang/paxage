@@ -35,6 +35,8 @@ class Controls(unittest.TestCase):
         backend=Fake();value=n.qualify(C,backend)
         self.assertFalse(value['guest_ready']);self.assertFalse(value['full_N1_qualified']);self.assertTrue(value['outside_cleanup_required'])
         self.assertEqual(value['pid1_caps']['CapEff'],1<<12)
+        self.assertEqual(n.readback(C,value['kernel_before_probe'])['out']['packets'],0)
+        self.assertEqual(n.readback(C,value['kernel_after_probe'])['out']['packets'],1)
         self.assertEqual(backend.calls,['list','check','apply','list','LOCAL-ONLY','list','drop-worker'])
     def test_exact_context(self):
         for change in ({'schema':True},{'take_sha256':'A'*64},{'nft_sha256':'wrong'},{'owned_netns':10},{'owned_userns':20},{'extra':1}):
