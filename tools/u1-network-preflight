@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""N1 SETUP-ONLY deny-all qualification component. No dispatch CLI, namespace
+creation, DNS, guest, public connection or signer. Actual LinuxBackend may be
+used ONLY inside the separately approved coordinator-created rootless capsule.
+Offline tests inject a fake backend and forbid all sockets/process creation.
+This is NOT full N1 forwarding/guest qualification.
+"""
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec,spec_from_loader
+import hashlib,json,os,re,sys
+l=SourceFileLoader('u1_preflight_caps',str(Path(__file__).with_name('u1-network-capsule')));caps=module_from_spec(spec_from_loader(l.name,l));l.exec_module(caps)
+class Refused(ValueError):pass
+
+def validate(context):
+    fields={'schema','initial_netns','owned_netns','initial_userns','owned_userns','take_sha256','nft_sha256'}
+    if type(context) is not dict or set(context)!=fields or type(context['schema']) is not int or context['schema']!=1:raise Refused('exact externally bound namespace context')
+    for key in ('take_sha256','nft_sha256'):
+        if type(context[key]) is not str or not re.fullmatch('[0-9a-f]{64}',context[key]):raise Refused('source/tool identity')
+    caps.namespace_guard(context['initial_netns'],context['owned_netns'],context['owned_netns'],context['initial_userns'],context['owned_userns'],context['owned_userns'])
+    return 'u1deny_'+context['take_sha256'][:12]
+
+def deny_rules(context):
+    table=validate(context)
+    body='\n'.join(' chain '+name+' { type filter hook '+hook+' priority filter; policy drop; counter drop; }' for name,hook in (('out','output'),('inbound','input'),('forwarding','forward')))
+    return 'table inet '+table+' {\n'+body+'\n}\n'
+
+def guard(context,backend):
+    validate(context);actual=backend.identity()
+    if set(actual)!={'netns','userns','netns_owner_userns','uid','cap_eff','nft_sha256'}:raise Refused('exact actual identity observation')
+    caps.namespace_guard(context['initial_netns'],context['owned_netns'],actual['netns'],context['initial_userns'],context['owned_userns'],actual['userns'])
+    if actual['netns_owner_userns']!=context['owned_userns'] or actual['uid']!=0 or type(actual['cap_eff']) is not int or not actual['cap_eff']&(1<<12):raise Refused('owned-rootless setup NET_ADMIN required')
+    if actual['nft_sha256']!=context['nft_sha256']:raise Refused('immutable nft tool digest')
+    return actual
+
+def empty_ruleset(raw):
+    if type(raw) is not dict or set(raw)!={'nftables'} or not isinstance(raw['nftables'],list):raise Refused('nft JSON wrapper')
+    if any(not isinstance(x,dict) or set(x)!={'metainfo'} for x in raw['nftables']):raise Refused('fresh namespace must have empty rules; never flush existing policy')
+
+def readback(context,raw):
+    name=validate(context)
+    if type(raw) is not dict or set(raw)!={'nftables'} or not isinstance(raw['nftables'],list):raise Refused('nft JSON wrapper')
+    tables=0;chains={};rules={};hooks={'out':'output','inbound':'input','forwarding':'forward'}
+    for item in raw['nftables']:
+        if not isinstance(item,dict) or len(item)!=1:raise Refused('one nft JSON object')
+        kind,value=next(iter(item.items()))
+        if kind=='metainfo':continue
+        if not isinstance(value,dict) or value.get('family')!='inet':raise Refused('only owned inet table')
+        if kind=='table':
+            if value.get('name')!=name or value.get('flags',[]) or set(value)-{'family','name','handle','flags'}:raise Refused('owned active table only')
+            tables+=1;continue
+        if value.get('table')!=name:raise Refused('foreign table')
+        if kind=='chain':
+            chain=value.get('name')
+            if chain not in hooks or chain in chains or value.get('type')!='filter' or value.get('hook')!=hooks[chain] or value.get('prio')!=0 or value.get('policy')!='drop' or set(value)-{'family','table','name','handle','type','hook','prio','policy'}:raise Refused('all three base-chain default-drop policies required')
+            chains[chain]=True
+        elif kind=='rule':
+            chain=value.get('chain');expr=value.get('expr')
+            if chain not in hooks or chain in rules or not isinstance(expr,list) or len(expr)!=2 or not isinstance(expr[0],dict) or not isinstance(expr[1],dict) or set(expr[0])!={'counter'} or expr[1]!={'drop':None} or set(value)-{'family','table','chain','handle','expr'}:raise Refused('only counter then DROP; no accept/forward exception')
+            counter=expr[0]['counter']
+            if type(counter) is not dict or set(counter)!={'packets','bytes'} or any(type(x) is not int or x<0 for x in counter.values()):raise Refused('bounded counter observation')
+            rules[chain]=counter
+        else:raise Refused('no sets/objects/foreign rules permitted in deny-only qualification')
+    if tables!=1 or set(chains)!=set(hooks) or set(rules)!=set(hooks):raise Refused('complete deny-only table readback')
+    return rules
+
+def qualify(context,backend):
+    """No cleanup pass inferred here: outside fullCID/PID/ns/fd/mount checks
+    follow container exit. PID1 capabilities are separate observed evidence;
+    this setup-only diagnostic never starts a guest/traffic broker.
+    """
+    before=guard(context,backend);empty_ruleset(backend.ruleset())
+    text=deny_rules(context);guard(context,backend);backend.check(text)
+    guard(context,backend);backend.apply(text)
+    first=readback(context,backend.ruleset());guard(context,backend)
+    backend.local_probe_once()  # ONLY 127.0.0.1:9, never a routed/public address.
+    second=readback(context,backend.ruleset())
+    if second['out']['packets']<=first['out']['packets']:raise Refused('local probe must increment actual OUTPUT DROP counter')
+    pid1=backend.pid1_caps();dropped=backend.drop_worker_caps()
+    fields={'CapEff','CapPrm','CapInh','CapAmb','CapBnd','NoNewPrivs'}
+    if any(type(value) is not dict or set(value)!=fields or any(type(x) is not int or x<0 for x in value.values()) for value in (pid1,dropped)):raise Refused('complete actual PID1/worker capability observations')
+    if any(dropped[k]!=0 for k in fields-{'NoNewPrivs'}) or dropped['NoNewPrivs']!=1:raise Refused('worker capability drop/NNP readback')
+    return dict(kind='SETUP-ONLY-DENY-ALL-NO-GUEST-NO-PUBLIC',tool_sha256=before['nft_sha256'],rules_sha256=hashlib.sha256(text.encode()).hexdigest(),drop_counters=second,worker_caps=dropped,pid1_caps=pid1,full_N1_qualified=False,guest_ready=False,outside_cleanup_required=True)
+
+class LinuxBackend:
+    def __init__(self,nft):
+        if sys.platform!='linux':raise Refused('actual backend Linux capsule only')
+        if nft not in ('/usr/sbin/nft','/usr/bin/nft'):raise Refused('staged immutable nft path')
+        self.nft=nft
+    def identity(self):
+        import fcntl
+        fd=os.open('/proc/self/ns/net',os.O_RDONLY)
+        try:
+            owner=fcntl.ioctl(fd,0xb701)
+            try:owner_inode=os.fstat(owner).st_ino
+            finally:os.close(owner)
+        finally:os.close(fd)
+        status={}
+        with open('/proc/self/status') as f:
+            for line in f:
+                key,_,value=line.partition(':')
+                if key=='CapEff':status[key]=int(value.strip(),16)
+        return dict(netns=os.stat('/proc/self/ns/net').st_ino,userns=os.stat('/proc/self/ns/user').st_ino,netns_owner_userns=owner_inode,uid=os.geteuid(),cap_eff=status['CapEff'],nft_sha256=hashlib.sha256(Path(self.nft).read_bytes()).hexdigest())
+    def run(self,args,text=None):
+        import subprocess
+        return subprocess.run([self.nft]+args,input=text,encoding='utf-8',capture_output=True,check=True,timeout=10).stdout
+    def ruleset(self):return json.loads(self.run(['--json','list','ruleset']))
+    def check(self,text):self.run(['--check','--file','-'],text)
+    def apply(self,text):self.run(['--file','-'],text)
+    def local_probe_once(self):
+        import socket
+        sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);sock.settimeout(1)
+        try:
+            try:sock.sendto(b'U1-N1-local-deny-probe\n',('127.0.0.1',9))
+            except PermissionError:pass  # Counter readback, not errno, proves denial.
+        finally:sock.close()
+    def pid1_caps(self):
+        wanted={'CapEff','CapPrm','CapInh','CapAmb','CapBnd','NoNewPrivs'};out={}
+        with open('/proc/1/status') as f:
+            for line in f:
+                key,_,value=line.partition(':')
+                if key in wanted:out[key]=int(value.strip(),10 if key=='NoNewPrivs' else 16)
+        return out
+    def drop_worker_caps(self):return caps.drop_all(caps.LinuxCaps())
