@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Index refusals from existing public signed vectors. No private inputs or signing."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / 'tests/trust/independent'
+CASES = [
+    ('root-new-only', 'root-old-threshold', 'index-pinned-root-chain'),
+    ('rollback-snapshot', 'rollback-snapshot', 'index-rollback-snapshot'),
+    ('root-expired', 'expired-root', 'index-expired-root'),
+    ('freeze-timestamp', 'expired-timestamp', 'index-expired-timestamp'),
+    ('freeze-snapshot', 'expired-snapshot', 'index-expired-snapshot'),
+    ('freeze-targets', 'expired-targets', 'index-expired-targets'),
+    ('clock-before-floor', 'clock-before-floor', 'index-clock-floor'),
+]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/bin/paxage')
+    parser.add_argument('--work', type=Path, default=ROOT / 'target/index-public')
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    cases = json.loads((FIXTURES / 'cases.json').read_bytes())
+    by_name = {case['name']: case for case in cases['cases']}
+    work = args.work.resolve()
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, mode=0o700)
+    (work / 'home').mkdir(mode=0o700)
+    env = {**os.environ, 'HOME': str(work / 'home'), 'SHELL': '/bin/sh'}
+
+    def run(*command):
+        return subprocess.run([str(binary), *map(str, command)], capture_output=True, timeout=90, env=env)
+
+    failed = False
+    for case_name, refusal, row in CASES:
+        base = work / case_name
+        base.mkdir(mode=0o700)
+        repo, state, cache, pages = (base / name for name in ('repository', 'state', 'cache', 'pages'))
+        shutil.copytree(FIXTURES / 'baseline', repo)
+        common = ['--repo', repo.as_uri(), '--state', state]
+        for command in [('bootstrap', *common, '--root', FIXTURES / 'pinned-root.json', '--now', cases['now']),
+                        ('update', *common, '--now', cases['now'])]:
+            result = run(*command)
+            if result.returncode:
+                print(f'FAIL {row} setup {result.stderr!r}', flush=True)
+                return 1
+        shutil.rmtree(repo)
+        shutil.copytree(FIXTURES / by_name[case_name]['repository'], repo)
+        result = run('repo', 'index', *common, '--cache', cache, '--out', pages,
+                     '--now', by_name[case_name]['now'])
+        good = result.returncode == 1 and refusal.encode() in result.stderr and not pages.exists()
+        print(('PASS ' if good else 'FAIL ') + row +
+              f' exit={result.returncode} stderr={result.stderr!r} pages_exist={pages.exists()}', flush=True)
+        failed |= not good
+    # No repository-selected anchor fallback is permitted when caller state is absent.
+    repo = work / 'unpinned-repository'
+    shutil.copytree(FIXTURES / 'baseline', repo)
+    pages = work / 'unpinned-pages'
+    result = run('repo', 'index', '--repo', repo.as_uri(), '--cache', work / 'unpinned-cache',
+                 '--out', pages, '--now', cases['now'])
+    good = result.returncode == 1 and b'missing-state-directory' in result.stderr and not pages.exists()
+    print(('PASS ' if good else 'FAIL ') + 'index-state-required', flush=True)
+    return 1 if failed or not good else 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f'FAIL index-public-setup {error}', flush=True)
+        sys.exit(1)
