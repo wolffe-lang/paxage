@@ -132,6 +132,108 @@ class Generator:
         self.cases.append({'name': name, 'repository': name, 'refusal': refusal, 'action': action, 'now': now})
         return repo
 
+    def index_package(self, repo, name, *, binding_mismatch=False, identity_field=None,
+                      malformed=None):
+        """A zero-file package: a complete manifest/buildinfo and canonical empty tar."""
+        zero = '0' * 64
+        source = f'source {{ name: "test-source", sha256: "{zero}", length: 0 }}'
+        provenance = (f'buildinfo {{ schema: 1, features: [], recipe: "{zero}", sources: [{source}], '
+                      f'toolchain: "{zero}", container: "{zero}", dependencies: [], '
+                      f'source_date_epoch: 1793664000, source_package: "{zero}" }}\n').encode()
+        bound = '1' * 64 if binding_mismatch else digest(provenance)
+        identity = {'name': name, 'version': '1-1', 'arch': 'x86_64'}
+        if identity_field:
+            identity[identity_field] = {'name': 'other', 'version': '2-1', 'arch': 'aarch64'}[identity_field]
+        manifest = (f'manifest {{ schema: 1, features: [], name: "{identity["name"]}", '
+                    f'version: "{identity["version"]}", arch: "{identity["arch"]}", slot: "default", '
+                    f'license: "test-only", sources: [{source}], buildinfo: "{bound}", '
+                    'installed_bytes: 0, installed_inodes: 0, requires: [], optional: [], provides: [], '
+                    'conflicts: [], replaces: [], files: [], configs: [], actions: [] }\n').encode()
+        if malformed == 'syntax':
+            manifest = b'manifest { schema: }\n'
+        elif malformed == 'schema':
+            manifest = b'manifest { schema: 1 }\n'
+        objects = [('manifest', 'manifest', manifest), ('payload', 'payload.tar', bytes(1024)),
+                   ('buildinfo', 'buildinfo', provenance)]
+        entries = {}
+        for kind, suffix, data in objects:
+            logical = f'{name}-1-1.{suffix}'
+            sha = digest(data)
+            (repo / 'targets' / f'{sha}.{logical}').write_bytes(data)
+            entries[logical] = {'length': len(data), 'hashes': {'sha256': sha},
+                                'custom': {'name': name, 'version': '1-1', 'architecture': 'x86_64', 'kind': kind}}
+        return entries
+
+    def emit_index(self):
+        """Public consumer fixtures only; private work stays in self.keys."""
+        base = self.output / 'baseline'
+        (base / 'metadata').mkdir(parents=True)
+        (base / 'targets').mkdir()
+        for version in (1, 2):
+            root = self.root(version, expires='2026-11-04T00:00:00Z')
+            (base / f'metadata/{version}.root.json').write_bytes(canonical(root))
+        (self.output / 'pinned-root.json').write_bytes((base / 'metadata/2.root.json').read_bytes())
+        body = self.target_body(100)
+        body['targets'] = {**self.index_package(base, 'alpha'), **self.index_package(base, 'beta')}
+        self.chain(base, target_body=body)
+        cases = []
+
+        def case(name, refusal, **options):
+            repo = self.output / name
+            shutil.copytree(base, repo)
+            cases.append({'name': name, 'repository': name, 'refusal': refusal,
+                          'now': options.pop('now', NOW), 'seed': options.pop('seed', False)})
+            return repo
+
+        for role in ('timestamp', 'snapshot', 'targets'):
+            repo = case(f'expired-{role}', f'expired-{role}')
+            opts = {'te': PAST} if role == 'timestamp' else {'se': PAST} if role == 'snapshot' else {'ae': PAST}
+            changed = copy.deepcopy(body)
+            if role == 'targets':
+                changed['expires'] = PAST
+            self.chain(repo, tv=101, sv=101, target_body=changed, **opts)
+        case('expired-root', 'expired-root', now='2026-11-05T00:00:00Z')
+        repo = case('rollback-snapshot', 'rollback-snapshot', seed=True)
+        self.chain(repo, tv=101, sv=99, target_body=body)
+        repo = case('self-selected-later-root', 'root-old-threshold')
+        (repo / 'metadata/3.root.json').write_bytes(canonical(self.root(3, 'new')))
+        self.chain(repo, tv=101, sv=101, epoch='new', target_body=body)
+        for name, options, refusal in [
+                ('unbound-buildinfo', {'binding_mismatch': True}, 'buildinfo-hash'),
+                ('manifest-name', {'identity_field': 'name'}, 'target-identity'),
+                ('manifest-version', {'identity_field': 'version'}, 'target-identity'),
+                ('manifest-architecture', {'identity_field': 'arch'}, 'target-identity'),
+                ('manifest-syntax', {'malformed': 'syntax'}, 'expression'),
+                ('manifest-schema', {'malformed': 'schema'}, 'missing-field')]:
+            repo = case(name, refusal)
+            changed = copy.deepcopy(body)
+            changed['targets'].update(self.index_package(repo, 'alpha', **options))
+            self.chain(repo, tv=101, sv=101, av=101,
+                       target_body={**changed, 'version': 101})
+        repo = case('tampered-manifest', 'target-hash')
+        entry = body['targets']['alpha-1-1.manifest']
+        target = repo / 'targets' / f'{entry["hashes"]["sha256"]}.alpha-1-1.manifest'
+        data = target.read_bytes()
+        target.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        repo = case('unknown-kind', None)
+        changed = copy.deepcopy(body)
+        changed['targets']['extra-1-1.future'] = {
+            'length': 0, 'hashes': {'sha256': digest(b'')},
+            'custom': {'name': 'extra', 'version': '1-1', 'architecture': 'x86_64', 'kind': 'future'}}
+        # Deliberately absent object: unknown kinds must never be consumed.
+        self.chain(repo, tv=101, sv=101, av=101, target_body={**changed, 'version': 101})
+        (self.output / 'cases.json').write_text(json.dumps({'now': NOW, 'cases': cases}, indent=2) + '\n')
+        (self.output / 'signature-witnesses.json').write_text(json.dumps(self.witnesses, indent=2) + '\n')
+        (self.output / 'openssl-version.txt').write_bytes(command('version'))
+        inventory = []
+        for path in sorted(self.output.rglob('*')):
+            if path.is_file():
+                data = path.read_bytes()
+                inventory.append({'path': path.relative_to(self.output).as_posix(),
+                                  'length': len(data), 'sha256': digest(data)})
+        (self.output / 'PUBLIC-INVENTORY.json').write_text(json.dumps(inventory, indent=2) + '\n')
+        print(f'PASS index-public-vectors cases={len(cases)}')
+
     def emit(self):
         base = self.output / 'baseline'
         (base / 'metadata').mkdir(parents=True); (base / 'targets').mkdir()
@@ -229,10 +331,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--keys', type=Path, required=True)
+    parser.add_argument('--index-only', action='store_true', help='emit separate public index fixtures')
     args = parser.parse_args()
     if os.geteuid() == 0 or not Path('/run/.containerenv').exists() or os.environ.get('PXG_RIG_PROFILE') != 'linux-16core':
         raise SystemExit('FAIL generator-requires-unprivileged-profiled-container')
-    Generator(args.output, args.keys).emit()
+    generator = Generator(args.output, args.keys)
+    if args.index_only:
+        generator.emit_index()
+    else:
+        generator.emit()
 
 
 if __name__ == '__main__': main()
