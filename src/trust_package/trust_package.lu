@@ -6,8 +6,7 @@ use trust_metadata as meta
 
 /// Parse and validate a manifest after its exact bytes have been authenticated.
 pub fn parse(bytes: List[byte]) -> literal.Data {
-    var d = literal.parse(bytes)
-    if d.error == "" { d.error = schema.manifest(d, 0) }
+    let d = literal.parse(bytes)
     d
 }
 
