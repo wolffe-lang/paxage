@@ -107,7 +107,7 @@ fn url_error(url: str) -> str {
     if b.len > 2048 || !url.starts_with("https://") { return "site-data-url" }
     for c in b {
         let v = c as int
-        if v <= 32 || v >= 127 || v == 92 { return "site-data-url" }
+        if v <= 32 || v == 92 { return "site-data-url" }
     }
     var end = b.len
     var i = 8
