@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""U1 N1 bounded real-DNS broker protocol component. No dispatch/listener or
-socket creation. No signing/key/TLS material. Existing guest query IDs are
-preserved; this component does not generate random values or host GETs.
+"""U1 N1 bounded real-DNS broker. serve() answers on listeners the caller has
+already bound and passed in; it never binds. Only SocketNet creates sockets
+(upstream to the fixed resolver) and nothing offline instantiates it. No
+signing/key/TLS material. Existing guest query IDs are preserved; this
+component does not generate random values or host GETs. Records hold verdicts
+and counts only, never wire bytes or query IDs.
 """
 import ipaddress, struct
 HOST='pkg.lupp.us';RESOLVER=('9.9.9.9',53);PACKET_CAP=4096
+NOERROR=0;SERVFAIL=2;REFUSED=5;UDP_REPLY_CAP=512
+UPSTREAM_SECONDS=2.0;CLIENT_SECONDS=3.0;MAX_QUERIES=64
 class Refused(ValueError):pass
 
 def name_at(raw,start):
@@ -106,3 +111,119 @@ def exchange(query_raw,send_receive,allowed_names=(HOST,)):
     if value['qtype']==28:return no_ipv6(query_raw),dict(kind='IPv4-only-NODATA',guest_origin_verified=False)
     raw,source=send_receive(RESOLVER,query_raw)
     return raw,answer(query_raw,raw,source,allowed_names)
+
+class Silent(Exception):pass
+
+def reply(query_raw,rcode,flags=0):
+    """Header plus the already validated question; nothing else is echoed."""
+    asked=struct.unpack('!H',query_raw[2:4])[0]&0x100
+    return query_raw[:2]+struct.pack('!HHHHH',0x8080|asked|flags|rcode,1,0,0,0)+query_raw[12:]
+
+def refusal(raw):
+    """REFUSED with the ID only, for a query that failed validation."""
+    return raw[:2]+struct.pack('!HHHHH',0x8000|REFUSED,0,0,0,0)
+
+def ask_udp(net,query_raw):
+    upstream=net.udp_upstream()
+    try:
+        upstream.send(query_raw);deadline=net.monotonic()+UPSTREAM_SECONDS
+        while True:
+            left=deadline-net.monotonic()
+            if left<=0:raise Silent()
+            if net.wait([upstream],left):return upstream.recvfrom(PACKET_CAP+1)
+    finally:upstream.close()
+
+def read_exact(net,conn,count,deadline):
+    out=b''
+    while len(out)<count:
+        left=deadline-net.monotonic()
+        if left<=0 or not net.wait([conn],left):raise Silent()
+        data=conn.recv(count-len(out))
+        if not data:raise EOFError()
+        out+=data
+    return out
+
+def ask_tcp(net,query_raw):
+    try:upstream=net.tcp_upstream(RESOLVER,UPSTREAM_SECONDS)
+    except TimeoutError:raise Silent()
+    try:
+        deadline=net.monotonic()+UPSTREAM_SECONDS
+        upstream.sendall(len(query_raw).to_bytes(2,'big')+query_raw)
+        size=int.from_bytes(read_exact(net,upstream,2,deadline),'big')
+        if not 17<=size<=PACKET_CAP:raise Refused('DNS response cap')
+        return read_exact(net,upstream,size,deadline),RESOLVER
+    finally:upstream.close()
+
+def resolve(raw,net,transport,allowed_names,counts):
+    """One client query to (verdict, reason, qtype, reply, rcode). A query that
+    fails validation is REFUSED before any upstream socket exists."""
+    if len(raw)<12 or raw[2]&0x80:return 'dropped','not a query',None,None,None
+    try:value=validate_query(raw,allowed_names)
+    except Refused as error:return 'refused',str(error),None,refusal(raw),REFUSED
+    if value['qtype']==28:return 'nodata','IPv4-only environment',28,no_ipv6(raw),NOERROR
+    def send_receive(resolver,query_raw):
+        counts['upstream']+=1
+        return (ask_udp if transport=='udp' else ask_tcp)(net,query_raw)
+    try:answer_raw,_=exchange(raw,send_receive,allowed_names)
+    except Silent:return 'servfail','upstream-silent',1,reply(raw,SERVFAIL),SERVFAIL
+    except EOFError:return 'servfail','upstream closed',1,reply(raw,SERVFAIL),SERVFAIL
+    except Refused as error:return 'servfail','upstream answer refused: '+str(error),1,reply(raw,SERVFAIL),SERVFAIL
+    except OSError as error:return 'servfail','upstream-error errno %s'%error.errno,1,reply(raw,SERVFAIL),SERVFAIL
+    if transport=='udp' and len(answer_raw)>UDP_REPLY_CAP:return 'truncated','reply over 512 bytes',1,reply(raw,NOERROR,0x200),NOERROR
+    return 'answered','validated upstream answer',1,answer_raw,NOERROR
+
+def serve_udp(server,net,record,allowed_names,counts):
+    start=net.monotonic();raw,peer=server.recvfrom(PACKET_CAP+1)
+    verdict,reason,qtype,answer_raw,rcode=resolve(raw,net,'udp',allowed_names,counts)
+    if answer_raw is not None:
+        try:server.sendto(answer_raw,peer)
+        except OSError as error:verdict,reason='reply-failed','client reply errno %s'%error.errno
+    record(dict(transport='udp',verdict=verdict,reason=reason,qtype=qtype,query_bytes=len(raw),reply_rcode=rcode,upstream_sends=counts['upstream'],seconds=round(net.monotonic()-start,3)))
+
+def serve_tcp(listener,net,record,allowed_names,counts):
+    conn,_=listener.accept();start=net.monotonic();deadline=start+CLIENT_SECONDS;raw=b''
+    try:
+        conn.settimeout(CLIENT_SECONDS)
+        try:
+            size=int.from_bytes(read_exact(net,conn,2,deadline),'big')
+            if not 17<=size<=PACKET_CAP:raise Refused('DNS query cap/type')
+            raw=read_exact(net,conn,size,deadline)
+        except Silent:verdict,reason,qtype,answer_raw,rcode='refused','client read bound',None,None,None
+        except EOFError:verdict,reason,qtype,answer_raw,rcode='refused','client closed',None,None,None
+        except Refused as error:verdict,reason,qtype,answer_raw,rcode='refused',str(error),None,None,None
+        else:verdict,reason,qtype,answer_raw,rcode=resolve(raw,net,'tcp',allowed_names,counts)
+        if answer_raw is not None:
+            try:conn.sendall(len(answer_raw).to_bytes(2,'big')+answer_raw)
+            except OSError as error:verdict,reason='reply-failed','client reply errno %s'%error.errno
+    finally:conn.close()
+    record(dict(transport='tcp',verdict=verdict,reason=reason,qtype=qtype,query_bytes=len(raw),reply_rcode=rcode,upstream_sends=counts['upstream'],seconds=round(net.monotonic()-start,3)))
+
+def serve(udp,tcp,net,record,until,allowed_names=(HOST,),max_queries=MAX_QUERIES):
+    """Single-threaded and bounded: stops at `until` (net.monotonic seconds)
+    or after max_queries. One query per TCP connection, then close."""
+    counts=dict(upstream=0);handled=0
+    while handled<max_queries:
+        left=until-net.monotonic()
+        if left<=0:break
+        ready=net.wait([udp,tcp],left)
+        if udp in ready:serve_udp(udp,net,record,allowed_names,counts);handled+=1
+        if tcp in ready and handled<max_queries:serve_tcp(tcp,net,record,allowed_names,counts);handled+=1
+    return handled
+
+class SocketNet:
+    """Native adapter, used only inside the owned namespace by the broker's own
+    uid. Never instantiated by offline controls."""
+    def __init__(self):
+        import select,socket,time
+        self.select=select;self.socket=socket;self.time=time
+    def monotonic(self):return self.time.monotonic()
+    def wait(self,socks,timeout):return self.select.select(socks,[],[],max(0.0,timeout))[0]
+    def udp_upstream(self):
+        sock=self.socket.socket(self.socket.AF_INET,self.socket.SOCK_DGRAM)
+        try:sock.connect(RESOLVER)
+        except BaseException:
+            sock.close();raise
+        return sock
+    def tcp_upstream(self,address,timeout):
+        if address!=RESOLVER:raise Refused('DNS upstream is the fixed resolver only')
+        return self.socket.create_connection(address,timeout=timeout)
