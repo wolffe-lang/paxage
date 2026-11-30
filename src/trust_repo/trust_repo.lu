@@ -540,7 +540,6 @@ fn draft_targets(repo: str, o: options.Options, now: int) -> str {
     for i in 0..sites.entries.len {
         let copied = add_file(repo, sites.paths[i], sites.entries[i])
         if copied != "" { return copied }
-        (mut entries).push(copy sites.entries[i])
     }
     fs_sync_dir("{repo}/targets") else |_| { return "state-dir-sync" }
     let signed = writer.targets_signed(entries, version, expires)
