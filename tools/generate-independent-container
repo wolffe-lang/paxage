@@ -13,9 +13,7 @@ case "$vector_set" in
 esac
 pin=${PXG_CONTAINER_PIN:-cpuset}
 case "$pin" in
-  cpuset) ;;
-  taskset)
-    command -v taskset >/dev/null 2>&1 || { printf '%s\n' 'FAIL generator-taskset-missing'; exit 1; } ;;
+  cpuset|inside) ;;
   *) printf '%s\n' 'FAIL generator-pin-mode'; exit 1 ;;
 esac
 case "$PAXAGE_VECTOR_WORK" in
@@ -36,11 +34,18 @@ image=77fdad6b841abfdb3968ea6137b1edf7248578bdfc4f92e4aab6b2a05f241485
 "$PXG_CONTAINER_RUNTIME" image exists "$image" || { printf '%s\n' 'FAIL generator-image-missing'; exit 1; }
 
 # Verify kernel affinity inside both the preflight container and the real one.
+# Inside mode sets the producer's affinity here; its children inherit that mask.
+# This is affinity, not a cgroup limit: a process could widen its mask again.
+# The producer is our own reviewed code and does not widen it. This mode makes
+# no promise about the runtime or other processes in the container being pinned.
 # The real check runs before exec of the producer, so no signing starts unpinned.
 pin_check='
 import os, sys
 try:
-    value = sys.argv[1]
+    pin = sys.argv[1]
+    if pin not in ("cpuset", "inside"):
+        raise ValueError("pin mode")
+    value = sys.argv[2]
     if not value or len(value) > 1024:
         raise ValueError("mask length")
     expected = set()
@@ -54,30 +59,24 @@ try:
         expected.update(range(first, last + 1))
         if len(expected) > 4096:
             raise ValueError("mask count")
+    if pin == "inside":
+        os.sched_setaffinity(0, expected)
     actual = os.sched_getaffinity(0)
 except (ValueError, AttributeError, OSError) as error:
     raise SystemExit("FAIL generator-pin-mask: " + str(error))
 if actual != expected:
     raise SystemExit("FAIL generator-pin-mask expected=" + str(sorted(expected)) + " actual=" + str(sorted(actual)))
 print("PASS generator-pin-mask " + str(sorted(actual)), flush=True)
-if len(sys.argv) > 2:
-    os.execvp(sys.argv[2], sys.argv[2:])
+if len(sys.argv) > 3:
+    os.execvp(sys.argv[3], sys.argv[3:])
 '
 common=(run --rm --pull=never --network none --read-only --init
   --userns keep-id --user "$uid:$gid" --memory "$PXG_CONTAINER_MEMORY" --memory-swap "$PXG_CONTAINER_MEMORY" --pids-limit "$PXG_CONTAINER_PIDS")
 if [ "$pin" = cpuset ]; then common+=(--cpuset-cpus "$PXG_CONTAINER_CPUS"); fi
 common+=(--cap-drop ALL --security-opt no-new-privileges
   -e TMPDIR=/work/tmp -e HOME=/work/home -e PXG_RIG_PROFILE="$PXG_RIG_PROFILE")
-run_pinned() {
-  if [ "$pin" = taskset ]; then
-    taskset -c "$PXG_CONTAINER_CPUS" "$PXG_CONTAINER_RUNTIME" "$@"
-  else
-    "$PXG_CONTAINER_RUNTIME" "$@"
-  fi
-}
-
 # No output directory exists during any check that can run without one.
-run_pinned "${common[@]}" "$image" python3 -I -c "$pin_check" "$PXG_CONTAINER_CPUS"
+"$PXG_CONTAINER_RUNTIME" "${common[@]}" "$image" python3 -I -c "$pin_check" "$pin" "$PXG_CONTAINER_CPUS"
 created=0
 cleanup() {
   local result=$?
@@ -93,6 +92,6 @@ mkdir -m 700 "$PAXAGE_VECTOR_WORK/tmp" "$PAXAGE_VECTOR_WORK/home"
 producer=(prlimit --as=2147483648 python3 -I /src/tools/generate-trust-vectors
   --output "$public" --keys "$private")
 if [ "$vector_set" = index ]; then producer+=(--index-only); fi
-run_pinned "${common[@]}" \
+"$PXG_CONTAINER_RUNTIME" "${common[@]}" \
   -v "$PWD:/src:ro" -v "$PAXAGE_VECTOR_WORK:/work:rw" "$image" \
-  python3 -I -c "$pin_check" "$PXG_CONTAINER_CPUS" "${producer[@]}"
+  python3 -I -c "$pin_check" "$pin" "$PXG_CONTAINER_CPUS" "${producer[@]}"
