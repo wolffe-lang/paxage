@@ -1,8 +1,10 @@
 //! Site-data sidecar, schema 1 (docs/SITE-DATA.md): strict JSON, plain text, bound to one manifest.
-//! Nothing in a sidecar is evaluated. Callers keep their own I/O, ordering and diagnostics.
+//! Nothing in a sidecar is evaluated, and verified fields render only as escaped text.
+//! Callers keep their own I/O, ordering and diagnostics.
 
 use literal
 use schema
+use std.time as time
 use trust_json as json
 use trust_metadata as meta
 
@@ -328,11 +330,63 @@ pub fn sources(s: Sidecar, manifest: literal.Data) -> str {
 /// The fixed template text for any field without signed data. It is site guidance, never package data.
 pub fn not_supplied() -> str { "Not supplied" }
 
-/// One version's verified site-data fields as an HTML fragment.
-pub fn fields(s: Sidecar) -> str { "" }
+/// Text as HTML element content or a quoted attribute value: nothing in it becomes markup.
+fn html(text: str) -> str {
+    let a = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    a.replace("\"", "&quot;").replace("'", "&#39;")
+}
 
-/// The fragment for a version that lists no sidecar.
-pub fn absent() -> str { "" }
+/// A link only for an https URL, shown as its own link text; anything else stays plain text.
+fn link(url: str) -> str {
+    let shown = html(url)
+    if !url.starts_with("https://") { return shown }
+    "<a href=\"{shown}\">{shown}</a>"
+}
+
+fn entry(label: str, value: str) -> str { "<dt>{label}</dt><dd>{value}</dd>\n" }
+
+/// Multi-line text keeps its line breaks and nothing else.
+fn block(text: str) -> str {
+    if text == "" { return not_supplied() }
+    let shown = html(text)
+    "<pre>{shown}</pre>"
+}
+
+/// One version's verified site-data fields as an HTML fragment; an absent or empty field reads "Not supplied".
+pub fn fields(s: Sidecar) -> str {
+    var upstream = not_supplied()
+    if s.upstream_url != "" { upstream = link(s.upstream_url) }
+    var published = not_supplied()
+    if s.published_at >= 0 {
+        let full = time.to_iso8601(s.published_at * 1000)
+        published = full[0..19] + "Z"
+    }
+    var listed = not_supplied()
+    if s.sources.len > 0 {
+        listed = "<ul>\n"
+        for r in s.sources {
+            listed += "<li>{html(r.name)}, SHA-256 {html(r.sha256)}, {link(r.repository)}, "
+            listed += "publisher-recorded source commit {html(r.algorithm)} {html(r.commit)}</li>\n"
+        }
+        listed += "</ul>\n<p>A signed source commit is the publisher's claim, "
+        listed += "not proof of a checkout or a reproducible build.</p>"
+    }
+    var out = "<dl>\n"
+    out += entry("Summary", summary(s))
+    out += entry("Description", block(s.description))
+    out += entry("Upstream", upstream)
+    out += entry("Publisher-recorded publication time (not a signature time)", published)
+    out += entry("Sources", listed)
+    out += entry("Changes", block(s.changes))
+    out += "</dl>\n"
+    out
+}
+
+/// The fragment for a version that lists no sidecar: every field reads "Not supplied".
+pub fn absent() -> str { fields(refused("")) }
 
 /// One verified summary as HTML text, for a page that shows one per package.
-pub fn summary(s: Sidecar) -> str { "" }
+pub fn summary(s: Sidecar) -> str {
+    if s.summary == "" { return not_supplied() }
+    html(s.summary)
+}
