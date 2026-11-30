@@ -127,6 +127,10 @@ class StandIn:
         expected={'divert':('nat','output','dstnat'),'out':('filter','output','filter'),'inbound':('filter','input','filter'),'forwarding':('filter','forward','filter')}
         for line in lines[1:]:
             line=line.strip()
+            words=line.split()
+            if words[:1] in (['table'],['set'],['chain']):
+                name=words[2] if words[0]=='table' and len(words)>2 else (words[1] if len(words)>1 else '')
+                if name in NFT_KEYWORDS:raise Refused('nft keyword as identifier: '+name)
             if line.startswith('table inet '):
                 if not re.fullmatch(r'table inet u1_[0-9a-f]{12} \{',line):raise Refused('table grammar')
             elif line.startswith('set peers '):
