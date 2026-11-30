@@ -5,19 +5,94 @@ cd "$(dirname "$0")/.."
 . tools/rig-profile
 [ "$PXG_INTEROP" = 1 ] || { echo 'FAIL generator-profile'; exit 1; }
 : "${PAXAGE_VECTOR_WORK:?set a vector output directory that does not exist yet}"
-mode=()
-case ${PAXAGE_VECTOR_SET:-independent} in
+vector_set=${PAXAGE_VECTOR_SET:-independent}
+case "$vector_set" in
   independent) public=/work/independent; private=/work/test-only-keys ;;
-  index) public=/work/index-public; private=/work/index-test-only-keys; mode=(--index-only) ;;
+  index) public=/work/index-public; private=/work/index-test-only-keys ;;
   *) printf '%s\n' 'FAIL generator-vector-set'; exit 1 ;;
 esac
-mkdir -m 700 "$PAXAGE_VECTOR_WORK"
-mkdir -m 700 "$PAXAGE_VECTOR_WORK/tmp" "$PAXAGE_VECTOR_WORK/home"
+pin=${PXG_CONTAINER_PIN:-cpuset}
+case "$pin" in
+  cpuset) ;;
+  taskset)
+    command -v taskset >/dev/null 2>&1 || { printf '%s\n' 'FAIL generator-taskset-missing'; exit 1; } ;;
+  *) printf '%s\n' 'FAIL generator-pin-mode'; exit 1 ;;
+esac
+case "$PAXAGE_VECTOR_WORK" in
+  /*) ;;
+  *) printf '%s\n' 'FAIL generator-work-absolute'; exit 1 ;;
+esac
+[ ! -e "$PAXAGE_VECTOR_WORK" ] && [ ! -L "$PAXAGE_VECTOR_WORK" ] || {
+  printf '%s\n' 'FAIL generator-work-exists'; exit 1;
+}
+parent=$(dirname "$PAXAGE_VECTOR_WORK")
+[ -d "$parent" ] && [ -w "$parent" ] || { printf '%s\n' 'FAIL generator-work-parent'; exit 1; }
+[ -f tools/generate-trust-vectors ] || { printf '%s\n' 'FAIL generator-source-missing'; exit 1; }
+command -v "$PXG_CONTAINER_RUNTIME" >/dev/null 2>&1 || { printf '%s\n' 'FAIL generator-runtime-missing'; exit 1; }
+uid=$(id -u)
+gid=$(id -g)
+[ "$uid" -ne 0 ] || { printf '%s\n' 'FAIL generator-unprivileged'; exit 1; }
 image=77fdad6b841abfdb3968ea6137b1edf7248578bdfc4f92e4aab6b2a05f241485
-"$PXG_CONTAINER_RUNTIME" run --rm --pull=never --network none --read-only --init \
-  --userns keep-id --user "$(id -u):$(id -g)" --memory "$PXG_CONTAINER_MEMORY" --memory-swap "$PXG_CONTAINER_MEMORY" --pids-limit "$PXG_CONTAINER_PIDS" \
-  --cpuset-cpus "$PXG_CONTAINER_CPUS" --cap-drop ALL --security-opt no-new-privileges \
-  -e TMPDIR=/work/tmp -e HOME=/work/home -e PXG_RIG_PROFILE="$PXG_RIG_PROFILE" \
+"$PXG_CONTAINER_RUNTIME" image exists "$image" || { printf '%s\n' 'FAIL generator-image-missing'; exit 1; }
+
+# Verify kernel affinity inside both the preflight container and the real one.
+# The real check runs before exec of the producer, so no signing starts unpinned.
+pin_check='
+import os, sys
+try:
+    value = sys.argv[1]
+    if not value or len(value) > 1024:
+        raise ValueError("mask length")
+    expected = set()
+    for piece in value.split(","):
+        ends = piece.split("-")
+        if len(ends) not in (1, 2) or any(not item.isascii() or not item.isdecimal() for item in ends):
+            raise ValueError("mask syntax")
+        first, last = int(ends[0]), int(ends[-1])
+        if first > last or last > 1048575 or last - first >= 4096:
+            raise ValueError("mask range")
+        expected.update(range(first, last + 1))
+        if len(expected) > 4096:
+            raise ValueError("mask count")
+    actual = os.sched_getaffinity(0)
+except (ValueError, AttributeError, OSError) as error:
+    raise SystemExit("FAIL generator-pin-mask: " + str(error))
+if actual != expected:
+    raise SystemExit("FAIL generator-pin-mask expected=" + str(sorted(expected)) + " actual=" + str(sorted(actual)))
+print("PASS generator-pin-mask " + str(sorted(actual)), flush=True)
+if len(sys.argv) > 2:
+    os.execvp(sys.argv[2], sys.argv[2:])
+'
+common=(run --rm --pull=never --network none --read-only --init
+  --userns keep-id --user "$uid:$gid" --memory "$PXG_CONTAINER_MEMORY" --memory-swap "$PXG_CONTAINER_MEMORY" --pids-limit "$PXG_CONTAINER_PIDS")
+if [ "$pin" = cpuset ]; then common+=(--cpuset-cpus "$PXG_CONTAINER_CPUS"); fi
+common+=(--cap-drop ALL --security-opt no-new-privileges
+  -e TMPDIR=/work/tmp -e HOME=/work/home -e PXG_RIG_PROFILE="$PXG_RIG_PROFILE")
+run_pinned() {
+  if [ "$pin" = taskset ]; then
+    taskset -c "$PXG_CONTAINER_CPUS" "$PXG_CONTAINER_RUNTIME" "$@"
+  else
+    "$PXG_CONTAINER_RUNTIME" "$@"
+  fi
+}
+
+# No output directory exists during any check that can run without one.
+run_pinned "${common[@]}" "$image" python3 -I -c "$pin_check" "$PXG_CONTAINER_CPUS"
+created=0
+cleanup() {
+  local result=$?
+  if [ "$created" = 1 ] && [ "$result" -ne 0 ]; then
+    # Remove only empty scaffolding. Preserve any partial production evidence.
+    rmdir "$PAXAGE_VECTOR_WORK/tmp" "$PAXAGE_VECTOR_WORK/home" "$PAXAGE_VECTOR_WORK" 2>/dev/null || :
+  fi
+}
+trap cleanup EXIT
+mkdir -m 700 "$PAXAGE_VECTOR_WORK"
+created=1
+mkdir -m 700 "$PAXAGE_VECTOR_WORK/tmp" "$PAXAGE_VECTOR_WORK/home"
+producer=(prlimit --as=2147483648 python3 -I /src/tools/generate-trust-vectors
+  --output "$public" --keys "$private")
+if [ "$vector_set" = index ]; then producer+=(--index-only); fi
+run_pinned "${common[@]}" \
   -v "$PWD:/src:ro" -v "$PAXAGE_VECTOR_WORK:/work:rw" "$image" \
-  prlimit --as=2147483648 python3 -I /src/tools/generate-trust-vectors \
-  --output "$public" --keys "$private" "${mode[@]}"
+  python3 -I -c "$pin_check" "$PXG_CONTAINER_CPUS" "${producer[@]}"
