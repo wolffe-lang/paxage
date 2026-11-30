@@ -604,4 +604,202 @@ class DNSBroker(unittest.TestCase):
         conn=Broken([framed(raw_query(61,qtype=28))]);run=dns_serve(tcp=[conn])
         self.assertTrue(conn.closed);self.assertEqual((run['records'][0]['verdict'],run['records'][0]['reason']),('reply-failed','client reply errno 32'))
 
+def client_hello_msg(sni=b'pkg.lupp.us',suites=b'\x13\x01',versions=b'\x03\x04',extra=()):
+    """Handshake message only, built from a list of extensions; synthetic public
+    structure with no key material."""
+    exts=[]
+    if sni is not None:
+        names=b'\0'+len(sni).to_bytes(2,'big')+sni;exts.append((0,len(names).to_bytes(2,'big')+names))
+    if versions is not None:exts.append((43,bytes([len(versions)])+versions))
+    exts.extend(extra)
+    ext=b''.join(t.to_bytes(2,'big')+len(v).to_bytes(2,'big')+v for t,v in exts)
+    body=b'\x03\x03'+b'R'*32+b'\0'+len(suites).to_bytes(2,'big')+suites+b'\x01\0'+len(ext).to_bytes(2,'big')+ext
+    return b'\x01'+len(body).to_bytes(3,'big')+body
+
+def tls_records(msg,parts=1,kind=22,size=None):
+    if size is None:size=-(-len(msg)//parts)
+    return b''.join(bytes([kind,3,1])+len(msg[i:i+size]).to_bytes(2,'big')+msg[i:i+size] for i in range(0,len(msg),size))
+
+def sockaddr_in(ip,port,family=2,pad=b'\0'*8):
+    import ipaddress
+    return struct.pack('=H',family)+struct.pack('!H',port)+ipaddress.IPv4Address(ip).packed+pad
+
+class GateConn(FakeConn):
+    def getsockopt(self,level,name,size):
+        if (level,name,size)!=(0,80,16):raise AssertionError('only SO_ORIGINAL_DST is read')
+        if self.original is None:raise FileNotFoundError(2,'stand-in no NAT entry')
+        return self.original
+
+class TimedListener:
+    def __init__(self,net,arrivals):self.net=net;self.arrivals=sorted(arrivals,key=lambda x:x[0])
+    def ready(self):return bool(self.arrivals) and self.arrivals[0][0]<=self.net.now
+    def ready_at(self):return self.arrivals[0][0] if self.arrivals else None
+    def accept(self):return self.arrivals.pop(0)[1],('127.0.0.1',40001)
+
+class Upstream:
+    def __init__(self,reply=None):self.sent=[];self.out=[];self.reply=reply;self.closed=False
+    def sendall(self,data):
+        self.sent.append(data)
+        if self.reply and data==b'ping':self.out.append(b'pong')
+    def ready(self):return bool(self.out)
+    def recv(self,n):return self.out.pop(0) if self.out else b''
+    def close(self):self.closed=True
+
+class GateNet:
+    """Virtual monotonic and wall clocks moving together; connect() either times
+    out after its bound or returns a stand-in upstream. Each connect records how
+    many budget receipts existed at that instant."""
+    def __init__(self,folder,mode='timeout',wall=1010):
+        self.now=100.0;self.base=wall;self.folder=folder;self.mode=mode;self.connects=[];self.upstreams=[]
+    def monotonic(self):return self.now
+    def time(self):return int(self.base+self.now-100.0)
+    def wait(self,socks,timeout):
+        ready=[x for x in socks if x.ready()]
+        if ready:return ready
+        later=[x.ready_at() for x in socks if hasattr(x,'ready_at') and x.ready_at() is not None]
+        self.now=min([self.now+max(0.0,timeout)]+[t for t in later if t>self.now]);return [x for x in socks if x.ready()]
+    def connect(self,dst,timeout):
+        self.connects.append((dst,timeout,len(list(Path(self.folder).glob('budget-*.json')))))
+        if self.mode=='timeout':self.now+=timeout;raise TimeoutError('stand-in connect timeout')
+        sock=Upstream(reply=self.mode=='pong');self.upstreams.append(sock);return sock
+
+GATE_RECORD_KEYS={'original_dst','sni','verdict','reason','outcome','hello_bytes','hello_records','attempt','up_bytes','down_bytes','seconds'}
+LEASED=sockaddr_in('192.0.2.10',443)
+
+def gate_serve(conns,module=None,mode='timeout',lease=None,budget=None,folder=None,seconds=60.0,**kw):
+    module=module or g;budget=budget or p.Budget('a'*64);records=[]
+    with temporary_evidence() as scratch:
+        where=folder or scratch;net=GateNet(where,mode)
+        listener=TimedListener(net,[(net.now+at,conn) for at,conn in conns])
+        count=module.serve(listener,net,lease or documentation_policy(),budget,where,records.append,net.monotonic()+seconds,**kw)
+        files=sorted(x.name for x in Path(where).glob('budget-*.json')) if Path(where).exists() else []
+    return dict(count=count,net=net,records=records,budget=budget,files=files)
+
+GATE_NEGATIVES=(
+    ('P-GATE-01',tls_records(client_hello_msg(sni=None)),'required SNI/TLS1.3'),
+    ('P-GATE-02',tls_records(client_hello_msg(sni=b'example.invalid')),'exact intended hostname'),
+    ('P-GATE-03',tls_records(client_hello_msg(extra=[(0xfe0d,b'\0\0')])),'ECH/early data forbidden by fixed probe profile'),
+    ('P-GATE-04',tls_records(client_hello_msg(extra=[(42,b'')])),'ECH/early data forbidden by fixed probe profile'),
+    ('P-GATE-05',tls_records(client_hello_msg(suites=b'\xc0\x2f',versions=None)),'TLS1.3 suite'),
+    ('P-GATE-06',(lambda m:tls_records(m[:4+2+32+1+2+2+2]+(int.from_bytes(m[4+2+32+1+2+2+2:4+2+32+1+2+2+4],'big')+1).to_bytes(2,'big')+m[4+2+32+1+2+2+4:]))(client_hello_msg()),'ClientHello field length'),
+    ('P-GATE-07',tls_records(client_hello_msg(extra=[(21,b'\0'*40000),(0xffaa,b'\0'*25500)]),size=16384),'handshake cap/length'),
+    ('P-GATE-08',tls_records(client_hello_msg(),kind=23),'plain handshake record required'))
+
+class GateServe(unittest.TestCase):
+    def test_oversize_negative_is_over_the_cap(self):self.assertGreater(len(GATE_NEGATIVES[6][1]),g.HELLO_CAP)
+    def test_original_destination_parse(self):
+        self.assertEqual(g.original_dst(LEASED),('192.0.2.10',443))
+        for raw in (LEASED[:15],LEASED+b'\0',sockaddr_in('192.0.2.10',443,family=10),sockaddr_in('192.0.2.10',443,pad=b'\1'+b'\0'*7),'x'*16):
+            expect_refused(self,g.original_dst,raw)
+    def test_admitted_upstream_unreachable_after_durable_reservation(self):
+        conn=GateConn([tls_records(client_hello_msg())],LEASED);run=gate_serve([(0,conn)])
+        self.assertEqual(run['net'].connects,[(('192.0.2.10',443),g.CONNECT_SECONDS,1)]);self.assertEqual(run['budget'].attempts,1)
+        record=run['records'][0];self.assertEqual(set(record),GATE_RECORD_KEYS)
+        self.assertEqual((record['verdict'],record['outcome'],record['sni'],record['original_dst'],record['attempt'],record['hello_records'],record['seconds']),('admitted','upstream-unreachable','pkg.lupp.us','192.0.2.10:443',1,1,g.CONNECT_SECONDS))
+        self.assertEqual(conn.sent,[]);self.assertTrue(conn.closed);self.assertEqual(len(run['files']),1)
+    def test_second_admission_after_spacing_fragmented_eight_records(self):
+        first=GateConn([tls_records(client_hello_msg())],LEASED);second=GateConn([tls_records(client_hello_msg(),parts=8)],LEASED);third=GateConn([tls_records(client_hello_msg())],LEASED)
+        run=gate_serve([(0,first),(11,second),(16,third)])
+        self.assertEqual([(x['verdict'],x['attempt'],x['hello_records']) for x in run['records']],[('admitted',1,1),('admitted',2,8),('refused',None,1)])
+        self.assertEqual(run['records'][2]['reason'],'public-connect spacing');self.assertEqual([x[2] for x in run['net'].connects],[1,2])
+    def test_parser_negatives_refused_without_ledger_or_connect(self):
+        for name,raw,reason in GATE_NEGATIVES:
+            conn=GateConn([raw],LEASED);run=gate_serve([(0,conn)],mode='pong')
+            record=run['records'][0]
+            self.assertEqual((record['verdict'],record['reason'],record['attempt']),('refused',reason,None),name)
+            self.assertEqual(run['net'].connects,[],name);self.assertEqual(run['budget'].attempts,0,name);self.assertEqual(run['files'],[],name)
+            self.assertEqual(conn.sent,[],name);self.assertTrue(conn.closed,name)
+    def test_partial_hello_then_silence_refused_at_read_bound(self):
+        conn=GateConn([tls_records(client_hello_msg())[:20]],LEASED);run=gate_serve([(0,conn)])
+        self.assertEqual((run['records'][0]['reason'],run['records'][0]['seconds']),('ClientHello read bound',g.READ_SECONDS));self.assertEqual(run['net'].connects,[])
+    def test_client_close_before_hello(self):
+        conn=GateConn([tls_records(client_hello_msg())[:20],b''],LEASED);run=gate_serve([(0,conn)])
+        self.assertEqual(run['records'][0]['reason'],'client closed before ClientHello');self.assertEqual(run['net'].connects,[])
+    def test_destination_and_lease_refusals(self):
+        for original,wall,reason in ((sockaddr_in('198.51.100.7',443),1010,'original destination/DNS lease'),(sockaddr_in('192.0.2.10',80),1010,'original destination/DNS lease'),(LEASED,1030,'original destination/DNS lease'),(None,1010,'no original destination'),(sockaddr_in('192.0.2.10',443,family=10),1010,'original destination family')):
+            conn=GateConn([tls_records(client_hello_msg())],original)
+            with temporary_evidence() as folder:
+                net=GateNet(folder,wall=wall);records=[];budget=p.Budget('a'*64)
+                g.serve(FakeListener([conn]),net,documentation_policy(),budget,folder,records.append,net.monotonic()+10)
+            self.assertEqual((records[0]['verdict'],records[0]['reason']),('refused',reason),original);self.assertEqual(net.connects,[]);self.assertEqual(budget.attempts,0)
+    def test_exact_destination_opener(self):
+        with temporary_evidence() as folder:
+            net=GateNet(folder,mode='pong');opener=g.exact_opener(net,('192.0.2.10',443))
+            expect_refused(self,opener,('192.0.2.11',443));expect_refused(self,opener,('192.0.2.10',8443));self.assertEqual(net.connects,[])
+            self.assertIsInstance(opener(('192.0.2.10',443)),Upstream);self.assertEqual(net.connects,[(('192.0.2.10',443),g.CONNECT_SECONDS,0)])
+    def test_relay_counts_both_directions_until_window_end(self):
+        conn=GateConn([tls_records(client_hello_msg()),b'ping'],LEASED);run=gate_serve([(0,conn)],mode='pong',seconds=200.0)
+        up=run['net'].upstreams[0];self.assertEqual(up.sent,[tls_records(client_hello_msg()),b'ping']);self.assertEqual(conn.sent,[b'pong'])
+        record=run['records'][0];self.assertEqual((record['outcome'],record['reason'],record['up_bytes'],record['down_bytes']),('relayed','active window end',4,4))
+        self.assertEqual(record['seconds'],float(g.ACTIVE_SECONDS));self.assertTrue(up.closed);self.assertEqual(len(run['files']),3)
+        self.assertEqual(run['budget'].bytes,len(tls_records(client_hello_msg()))+8)
+    def test_relay_ends_on_either_close(self):
+        conn=GateConn([tls_records(client_hello_msg()),b'ping',b''],LEASED);run=gate_serve([(0,conn)],mode='pong')
+        self.assertEqual(run['records'][0]['reason'],'client closed');self.assertEqual(run['records'][0]['up_bytes'],4)
+        class Closing(GateNet):
+            def connect(self,dst,timeout):
+                sock=super().connect(dst,timeout);sock.out=[b''];return sock
+        conn=GateConn([tls_records(client_hello_msg())],LEASED)
+        with temporary_evidence() as folder:
+            net=Closing(folder,mode='pong');records=[];g.serve(FakeListener([conn]),net,documentation_policy(),p.Budget('a'*64),folder,records.append,net.monotonic()+10)
+        self.assertEqual((records[0]['outcome'],records[0]['reason']),('relayed','upstream closed'))
+    def test_relay_stops_at_byte_ceiling_without_send(self):
+        budget=p.Budget('a'*64);budget.forward(p.MAX_BYTES-len(tls_records(client_hello_msg())))
+        conn=GateConn([tls_records(client_hello_msg()),b'ping'],LEASED);run=gate_serve([(0,conn)],mode='pong',budget=budget)
+        self.assertEqual(run['records'][0]['reason'],'relay stopped: take relayed-TLS-byte ceiling');self.assertEqual(run['net'].upstreams[0].sent,[tls_records(client_hello_msg())])
+    def test_relay_socket_error_recorded(self):
+        class Broken(GateConn):
+            def sendall(self,data):raise BrokenPipeError(32,'stand-in pipe')
+        conn=Broken([tls_records(client_hello_msg()),b'ping'],LEASED);run=gate_serve([(0,conn)],mode='pong')
+        self.assertEqual(run['records'][0]['reason'],'relay error errno 32')
+    def test_send_failure_after_connect(self):
+        class Refusing(GateNet):
+            def connect(self,dst,timeout):
+                sock=super().connect(dst,timeout)
+                def fail(data):raise ConnectionResetError(104,'stand-in reset')
+                sock.sendall=fail;return sock
+        conn=GateConn([tls_records(client_hello_msg())],LEASED)
+        with temporary_evidence() as folder:
+            net=Refusing(folder,mode='pong');records=[];budget=p.Budget('a'*64)
+            g.serve(FakeListener([conn]),net,documentation_policy(),budget,folder,records.append,net.monotonic()+10)
+        self.assertEqual((records[0]['verdict'],records[0]['outcome'],records[0]['reason'],records[0]['attempt']),('admitted','send-failed','upstream send errno 104',1));self.assertTrue(net.upstreams[0].closed)
+    def test_unreachable_upstream_error_other_than_timeout(self):
+        class Refusing(GateNet):
+            def connect(self,dst,timeout):super().connect(dst,timeout);raise ConnectionRefusedError(111,'stand-in refused')
+        conn=GateConn([tls_records(client_hello_msg())],LEASED)
+        with temporary_evidence() as folder:
+            net=Refusing(folder,mode='pong');records=[]
+            g.serve(FakeListener([conn]),net,documentation_policy(),p.Budget('a'*64),folder,records.append,net.monotonic()+10)
+        self.assertEqual((records[0]['outcome'],records[0]['reason']),('upstream-unreachable','connect errno 111'))
+    def test_persist_failure_forbids_connect_and_stops_serving(self):
+        conns=[(0,GateConn([tls_records(client_hello_msg())],LEASED)),(20,GateConn([tls_records(client_hello_msg())],LEASED))]
+        run=gate_serve(conns,folder=ROOT/'missing-budget-dir')
+        self.assertEqual(run['count'],1);self.assertEqual(run['net'].connects,[])
+        self.assertEqual((run['records'][0]['verdict'],run['records'][0]['outcome']),('refused','budget-persist-failed'))
+    def test_records_hold_no_wire_bytes(self):
+        conns=[(0,GateConn([tls_records(client_hello_msg()),b'ping'],LEASED))]+[(20+i,GateConn([raw],LEASED)) for i,(_,raw,_) in enumerate(GATE_NEGATIVES)]
+        run=gate_serve(conns,mode='pong',seconds=300.0);self.assertEqual(len(run['records']),1+len(GATE_NEGATIVES))
+        for record in run['records']:
+            self.assertEqual(set(record),GATE_RECORD_KEYS)
+            for value in record.values():self.assertIn(type(value),(str,int,float,type(None)))
+        text=json.dumps(run['records']);self.assertNotIn('RRRR',text);self.assertNotIn('ping',text);self.assertNotIn('pong',text)
+    def test_serve_bounded_by_deadline_and_count(self):
+        run=gate_serve([],seconds=7.0);self.assertEqual((run['count'],run['records']),(0,[]));self.assertGreaterEqual(run['net'].now,107.0)
+        conns=[(20*i,GateConn([tls_records(client_hello_msg())],LEASED)) for i in range(4)];run=gate_serve(conns,seconds=300.0,max_connections=2)
+        self.assertEqual(run['count'],2);self.assertEqual(len(run['records']),2)
+    def test_plant_opener_before_persist(self):
+        mutant=own_source_mutant('u1-network-gate',"    proof=budget.persist(budget_dir)  # Any persistence failure forbids connect.\n    upstream=opener(dst)\n","    upstream=opener(dst)\n    proof=budget.persist(budget_dir)  # Any persistence failure forbids connect.\n")
+        run=gate_serve([(0,GateConn([tls_records(client_hello_msg())],LEASED))],module=mutant)
+        self.assertEqual(run['net'].connects[0][2],0)
+    def test_plant_sni_equality_removed_admits_wrong_host(self):
+        mutant=own_source_mutant('u1-network-gate',"if host!=b'pkg.lupp.us':","if False:")
+        run=gate_serve([(0,GateConn([GATE_NEGATIVES[1][1]],LEASED))],module=mutant)
+        self.assertEqual(run['records'][0]['verdict'],'admitted');self.assertEqual(len(run['net'].connects),1)
+    def test_plant_ech_refusal_removed_admits_ech(self):
+        mutant=own_source_mutant('u1-network-gate',"if kind in (0xfe0d,42):","if kind in (42,):")
+        run=gate_serve([(0,GateConn([GATE_NEGATIVES[2][1]],LEASED))],module=mutant)
+        self.assertEqual(run['records'][0]['verdict'],'admitted');self.assertEqual(len(run['net'].connects),1)
+    def test_socket_adapter_never_built_offline(self):
+        for name in ('monotonic','time','wait','connect'):self.assertTrue(callable(getattr(g.SocketNet,name)))
+
 if __name__=='__main__':unittest.main(verbosity=2)
