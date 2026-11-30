@@ -272,6 +272,14 @@ fn proposal_of(old: db.Db, path: str) -> int {
     -1
 }
 
+/// Whether this plan places a package's file at rel. An account edit computed from
+/// the live text would be the second write there (X7 account-file-planned).
+fn planned_file(w: Work, rel: str) -> bool {
+    for o in w.puts { if o.path == rel { return true } }
+    for o in w.links { if o.path == rel { return true } }
+    false
+}
+
 fn read_live(c: Ctx, rel: str) -> List[byte] {
     let d = walk.dir(c.root, walk.parent_of(rel))
     if d.error != "" { return List[byte]() }
@@ -357,6 +365,9 @@ fn plan_accounts(c: Ctx, mut w: Work, old: db.Db, mut next: db.Db, adds: List[Pk
                 Account { name: acct.name, uid: acct.uid, gid: acct.gid, package: p.name })
         }
     }
+    if pw && planned_file(w, "etc/passwd") { w.error = "account-file-planned etc/passwd"; return }
+    if gr && planned_file(w, "etc/group") { w.error = "account-file-planned etc/group"; return }
+    if sh && planned_file(w, "etc/shadow") { w.error = "account-file-planned etc/shadow"; return }
     if pw || gr { ensure_parents(c, mut w, mut next.directories, "etc/passwd", "") }
     if w.error != "" { return }
     if pw { edit_file(c, mut w, "etc/passwd", passwd, 420) }
