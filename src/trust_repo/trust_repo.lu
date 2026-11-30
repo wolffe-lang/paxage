@@ -218,7 +218,6 @@ fn site_entries(o: options.Options, now: int) -> Sidecars {
     for _d in digests { (mut bound).push(false) }
     for path in o.site_data {
         let input = io.read(path, site_data.limit())
-        if input.error == "metadata-byte-limit" { return sidecars_refused("site-data-byte-limit") }
         if input.error != "" { return sidecars_refused(input.error) }
         let s = site_data.parse(input.bytes, now)
         if s.error != "" { return sidecars_refused(s.error) }
