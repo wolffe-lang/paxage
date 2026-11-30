@@ -821,4 +821,51 @@ class GateServe(unittest.TestCase):
     def test_socket_adapter_never_built_offline(self):
         for name in ('monotonic','time','wait','connect'):self.assertTrue(callable(getattr(g.SocketNet,name)))
 
+# First packet of each privileged self-test row: (name, uid, ip, port, proto, expected output verdict).
+# Local deliveries are then offered to the input chain as loopback packets.
+PHASE_S=(('S01',0,'127.0.0.53',53,'udp','accept'),('S02',0,'127.0.0.53',53,'tcp','accept'),('S03',0,'192.0.2.10',443,'tcp','redirect'),
+    ('S04',60001,'9.9.9.9',53,'udp','accept'),('S05',60001,'9.9.9.9',53,'tcp','accept'),('S06',60002,'192.0.2.10',443,'tcp','accept'),
+    ('S07',0,'9.9.9.9',53,'udp','drop'),('S08',0,'127.0.0.1',15001,'tcp','drop'),('S09',60001,'192.0.2.10',443,'tcp','drop'),
+    ('S10',60002,'9.9.9.9',53,'udp','drop'),('S11',0,'192.0.2.10',80,'tcp','drop'),('S12',0,'198.51.100.7',443,'tcp','drop'),
+    ('S13',0,'169.254.169.254',80,'tcp','drop'),('S14',0,'127.0.0.1',22,'tcp','drop'),('S15',60002,'198.51.100.7',443,'tcp','drop'))
+PHASE_S_COUNTS=dict(client_redirect=1,client_dns_udp=1,client_dns_tcp=1,client_gate=1,dns_upstream_udp=1,dns_upstream_tcp=1,gate_upstream=1,out_denied=9,in_dns_udp=1,in_dns_tcp=1,in_gate=1)
+
+def phase_s(text,now=1010):
+    stand=p.StandIn(text,check_ids=False);verdicts={}
+    for name,uid,ip,port,proto,_ in PHASE_S:
+        verdict=stand.output(dict(uid=uid,ip=ip,port=port,proto=proto),now);verdicts[name]=verdict
+        if verdict=='redirect':stand.inbound(dict(ip='127.0.0.1',port=15001,proto=proto,loopback=True,mark=21825),now)
+        elif verdict=='accept' and ip.startswith('127.'):stand.inbound(dict(ip=ip,port=port,proto=proto,loopback=True),now)
+    return verdicts,{k:v for k,v in stand.counts().items() if v}
+
+def rendered_rule(text,needle):
+    lines=[x for x in text.splitlines() if needle in x]
+    if len(lines)!=1:raise AssertionError('rule needle not unique: '+needle)
+    return lines[0]
+
+class PhaseSMatrix(unittest.TestCase):
+    """Expected per-rule counts for the privileged self-test, through the real
+    renderer and the stand-in evaluator (not the kernel), and the ruleset plants."""
+    def test_rows_and_exact_counts(self):
+        verdicts,counts=phase_s(p.nft(documentation_policy()))
+        self.assertEqual(verdicts,{x[0]:x[5] for x in PHASE_S});self.assertEqual(counts,PHASE_S_COUNTS)
+    def plant(self,needle,old,new):
+        text=p.nft(documentation_policy());rule=rendered_rule(text,needle);self.assertIn(old,rule)
+        return phase_s(text.replace(rule,rule.replace(old,new)))
+    def test_plant_dns_upstream_without_uid_turns_s07(self):
+        verdicts,counts=self.plant('9.9.9.9 udp dport 53','meta skuid 60001 ','')
+        self.assertEqual(verdicts['S07'],'accept');self.assertEqual(verdicts['S10'],'accept');self.assertEqual(counts['out_denied'],7)
+    def test_plant_client_gate_without_mark_turns_s08(self):
+        verdicts,counts=self.plant('meta skuid 0 ip daddr 127.0.0.1 tcp dport 15001','meta mark 21825 ','')
+        self.assertEqual(verdicts['S08'],'accept')
+    def test_plant_gate_upstream_without_peers_turns_s15(self):
+        verdicts,counts=self.plant('meta skuid 60002','ip daddr @peers ','')
+        self.assertEqual(verdicts['S15'],'accept');self.assertEqual(verdicts['S12'],'drop')
+    def test_plant_redirect_without_uid_turns_s06(self):
+        verdicts,counts=self.plant('redirect to :15001','meta skuid 0 ','')
+        # S09 (uid 60001 to a peer) is diverted too: three redirects, not two.
+        self.assertEqual(verdicts['S06'],'drop');self.assertEqual(counts['client_redirect'],3);self.assertNotIn('gate_upstream',counts)
+    def test_plant_peers_without_timeout_refused(self):
+        text=p.nft(documentation_policy());expect_refused(self,p.StandIn,text.replace('flags timeout; ','').replace(' timeout 30s',''))
+
 if __name__=='__main__':unittest.main(verbosity=2)
