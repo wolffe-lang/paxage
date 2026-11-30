@@ -3,6 +3,7 @@
 use payload
 use literal
 use schema
+use setid as setid_rule
 use std.str as text
 use std.x.crypto.sha2 as sha2
 
@@ -171,9 +172,11 @@ fn extract(fd: int, es: List[payload.Entry]) -> str {
         if e.kind == "dir" || e.kind == "file" {
             let a = ancestors(e.path, false)
             if a != "" { return a }
-            fs_set_mode(e.path, e.mode) else |_| { return "stage-mode" }
+            // F6.4: set-ID bits are logical here, as owners are.
+            let mode = setid_rule.logical(e.mode)
+            fs_set_mode(e.path, mode) else |_| { return "stage-mode" }
             let s = fs_lstat(e.path) else |_| { return "stage-stat" }
-            if s[4] != e.mode { return "stage-mode" }
+            if s[4] != mode { return "stage-mode" }
         }
     }
     ""
