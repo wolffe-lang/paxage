@@ -216,7 +216,7 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
         if !found { return refused("site-data-field") }
     }
     for key in ["name", "version", "architecture", "slot", "manifest_sha256"] {
-        if optional(d, 0, key, "string") < 0 { return refused("site-data-field") }
+        if optional(d, 0, key, "string") == -2 { return refused("site-data-field") }
     }
     var s = refused("")
     s.name = copy d.nodes[json.field(d, 0, "name")].text
