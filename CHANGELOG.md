@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Publish the independently confirmed initial trust anchor for `https://pkg.lupp.us/pax/`: `metadata/1.root.json`, version 1, 2,305 bytes, SHA-256 `c770e228533144c436ae8e5ee8d62de0a74f56c5bf9e7aade0259701b7b2b0f3`, expiry `2027-11-24T00:00:00Z`, root threshold 2 of 3. [Trust anchor](docs/TRUST-ANCHOR.md) lists all three full root-role key IDs and the stop-on-mismatch check; [First package](docs/FIRST-PACKAGE.md) covers the public TLS CA bundle, authenticated inspection, staging and a disposable root. No change to runtime trust rules or live-root support.
+- Make `repo index` read a repository the way the client does. It now requires `--state`, a trust directory bootstrapped from an independently pinned root, and `--cache`, and it never takes a repository's own newest root as its anchor. Before it writes a page it runs the client's update path (root rotation, signatures, reference bindings, rollback marks, the time floor and every role's expiry), authenticates every manifest, payload and buildinfo by hash and length, and applies the client's own manifest schema, identity and buildinfo-binding checks. Unknown target kinds stay signed but are reported as ignored and never fetched. Any failure refuses by name and writes no pages. A caller that omits the new options refuses `missing-state-directory` or `missing-cache-directory`; [the CLI](docs/CLI.md) shows the bootstrap step. The client's own verification rules are unchanged.
 
 ## 0.2.1 — 2026-11-24
 
