@@ -45,7 +45,7 @@ def build_probe():
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
-    for name in ['packing', 'payload', 'literal', 'schema', 'model', 'version']:
+    for name in ['packing', 'payload', 'literal', 'schema', 'setid', 'model', 'version']:
         shutil.copytree(ROOT / 'src' / name, directory / name, ignore=shutil.ignore_patterns('.lu-cache', '._*'))
     shutil.copyfile(ROOT / 'tests/archive-sink/probe.lu', directory / 'main.lu')
     (directory / 'wolf.pkg').write_text('pkg { name: "archive-sink-probe", version: "0.0.0", edition: "1", capabilities: [env, fs] }\n')
