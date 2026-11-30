@@ -5,17 +5,22 @@ Run --capture with the pre-refactor executable, then --expect with the new one.
 The work path must remain identical: refusals are compared byte for byte, not
 normalized. Only committed public repositories are read; no signing command or
 private fixture is created. Large cases require the existing capped Linux gate.
+The pinned signed index fixtures add real manifests, so their name, version,
+architecture, syntax, schema and buildinfo cases reach the shared predicates
+through staged fetch, install and upgrade.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / 'tests/trust/independent'
+INDEX = ROOT / 'tests/trust/index'
 
 
 def main():
@@ -90,6 +95,41 @@ def main():
                                               '--now', case['now']]))
             for verb, command in commands:
                 row = f'package-refactor-{consumer}-{verb}-{case["name"]}'
+                results[row] = invoke(*command)
+                print(f'CAPTURE {row} exit={results[row]["exit"]}', flush=True)
+    # Signed public index fixtures, checked against their pinned inventory first.
+    index_cases = runpy.run_path(str(ROOT / 'tools/index-fixture'))['validate']()
+    for case in index_cases['cases']:
+        for consumer in ('fetch', 'root'):
+            if work.exists():
+                shutil.rmtree(work)
+            work.mkdir(parents=True, mode=0o700)
+            (work / 'home').mkdir(mode=0o700)
+            repo, state, cache, root, stage = (work / name for name in
+                                               ('repository', 'state', 'cache', 'root', 'stage'))
+            shutil.copytree(INDEX / 'baseline', repo)
+            pinned = INDEX / 'pinned-root.json'
+            common = ['--repo', repo.as_uri(), '--state', state]
+            if consumer == 'fetch':
+                setup('bootstrap', *common, '--root', pinned, '--now', index_cases['now'])
+                setup('update', *common, '--now', index_cases['now'])
+            else:
+                root.mkdir(mode=0o700)
+                setup('init', '--root', root, '--repo', repo.as_uri(), '--pinned-root', pinned,
+                      '--arch', 'x86_64', '--slot', 'default', '--now', index_cases['now'])
+            shutil.rmtree(repo)
+            shutil.copytree(INDEX / case['repository'], repo)
+            if consumer == 'fetch':
+                stage.mkdir(mode=0o700)
+                payload = ['--cache', cache, '--target', 'alpha-1-1.payload.tar']
+                commands = [('update', ['update', *common, '--now', case['now']]),
+                            ('fetch', ['fetch', *common, *payload, '--now', case['now']]),
+                            ('stage', ['fetch', *common, *payload, '--stage', stage, '--now', case['now']])]
+            else:
+                commands = [('install', ['install', '--root', root, 'alpha', '--now', case['now']]),
+                            ('upgrade', ['upgrade', '--root', root, '--now', case['now']])]
+            for verb, command in commands:
+                row = f'package-refactor-index-{consumer}-{verb}-{case["name"]}'
                 results[row] = invoke(*command)
                 print(f'CAPTURE {row} exit={results[row]["exit"]}', flush=True)
     if args.capture:
