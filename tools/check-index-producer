@@ -41,7 +41,8 @@ import sys
 args = sys.argv[1:]
 log = Path(os.environ['FAKE_LOG'])
 previous = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-record = {'args': args, 'launch_mask': os.environ.get('FAKE_LAUNCH_MASK'), 'checked': False, 'delegated': False}
+record = {'args': args, 'launch_mask': os.environ.get('FAKE_LAUNCH_MASK'), 'checked': False,
+          'delegated': False, 'set_mask': None}
 def save():
     log.write_text(''.join(json.dumps(row) + '\n' for row in previous + [record]))
 if args[:2] == ['image', 'exists']:
@@ -59,9 +60,23 @@ except ValueError:
     sys.exit(0)  # The old wrapper has no affinity proof; rows must detect that.
 code = args[offset + 1]
 mask = os.environ.get('FAKE_ALLOWED', '0,1')
-if os.environ.get('FAKE_MISMATCH_AFTER_PROBE') and any(row['args'][:1] == ['run'] for row in previous):
-    mask = '2'
-os.sched_getaffinity = lambda pid: {int(cpu) for cpu in mask.split(',')}
+if os.environ.get('FAKE_IGNORE_CLIENT_AFFINITY'):
+    mask = ','.join(str(cpu) for cpu in range(20))
+current = {int(cpu) for cpu in mask.split(',')}
+record['initial_mask'] = sorted(current)
+def set_affinity(pid, expected):
+    if os.environ.get('FAKE_SET_FAILURE'):
+        raise OSError('affinity change refused')
+    record['set_mask'] = sorted(expected)
+    if not os.environ.get('FAKE_IGNORE_SETTER'):
+        current.clear()
+        current.update(expected)
+def get_affinity(pid):
+    if os.environ.get('FAKE_MISMATCH_AFTER_PROBE') and any(row['args'][:1] == ['run'] for row in previous):
+        return {2}
+    return current.copy()
+os.sched_setaffinity = set_affinity
+os.sched_getaffinity = get_affinity
 def intercepted_exec(program, command):
     record['delegated'] = True
     record['command'] = command
@@ -132,24 +147,37 @@ def wrapper_rows():
         rows['index-wrapper-default-cpuset'] = (result.returncode == 0 and len(calls) == 2
             and all('--cpuset-cpus' in row['args'] and row['checked'] for row in calls)
             and calls[-1]['delegated'])
-        result, work, calls = run('taskset', pin='taskset', taskset_available=True,
-                                  extra={'FAKE_REQUIRE_NO_CPUSET': '1'})
-        rows['index-wrapper-taskset-readback'] = (result.returncode == 0 and len(calls) == 2
-            and all('--cpuset-cpus' not in row['args'] and row['launch_mask'] == '0-1'
-                    and row['checked'] for row in calls) and calls[-1]['delegated'])
+        result, work, calls = run('inside', pin='inside',
+                                  extra={'FAKE_REQUIRE_NO_CPUSET': '1', 'FAKE_IGNORE_CLIENT_AFFINITY': '1'})
+        rows['index-wrapper-inside-readback'] = (result.returncode == 0 and len(calls) == 2
+            and all('--cpuset-cpus' not in row['args'] and row['launch_mask'] is None
+                    and row['set_mask'] == [0, 1] and row['checked'] for row in calls)
+            and calls[-1]['delegated'])
         flags = {'--network': 'none', '--memory': '2g', '--memory-swap': '2g', '--pids-limit': '256',
                  '--cap-drop': 'ALL', '--security-opt': 'no-new-privileges'}
         rows['index-wrapper-isolation-preserved'] = bool(calls) and all(
             '--read-only' in row['args'] and '--init' in row['args']
             and all(flag in row['args'] and row['args'][row['args'].index(flag) + 1] == value
                     for flag, value in flags.items()) for row in calls)
+        result, work, calls = run('runtime-ignores-client', pin='inside',
+                                  extra={'PAXAGE_CONTAINER_CPUS': '12-15', 'FAKE_IGNORE_CLIENT_AFFINITY': '1',
+                                         'FAKE_REQUIRE_NO_CPUSET': '1'})
+        rows['index-wrapper-runtime-ignores-client-affinity'] = (result.returncode == 0 and len(calls) == 2
+            and all(row['initial_mask'] == list(range(20)) and row['set_mask'] == [12, 13, 14, 15]
+                    and row['launch_mask'] is None and row['checked'] for row in calls)
+            and calls[-1]['delegated'])
+        rows['index-wrapper-affinity-not-cgroup-documented'] = (
+            'not a cgroup limit' in wrapper and 'inherit' in wrapper)
         for label, pin, available, extra, refusal in [
-                ('missing-taskset', 'taskset', False, {}, 'generator-taskset-missing'),
-                ('wrong-mask', 'taskset', True, {'FAKE_ALLOWED': '2'}, 'generator-pin-mask'),
+                ('legacy-taskset-refused', 'taskset', True, {}, 'generator-pin-mode'),
+                ('wrong-mask', None, False, {'FAKE_ALLOWED': '2'}, 'generator-pin-mask'),
+                ('setter-refused', 'inside', False, {'FAKE_SET_FAILURE': '1'}, 'generator-pin-mask'),
+                ('setter-ignored', 'inside', False, {'FAKE_ALLOWED': '2', 'FAKE_IGNORE_SETTER': '1'},
+                 'generator-pin-mask'),
                 ('missing-image', None, False, {'FAKE_IMAGE_MISSING': '1'}, 'generator-image-missing'),
                 ('no-unpinned', 'none', False, {}, 'generator-pin-mode'),
-                ('engine-refused', 'taskset', True, {'FAKE_ENGINE_REFUSE': '1'}, ''),
-                ('mask-changed', 'taskset', True, {'FAKE_MISMATCH_AFTER_PROBE': '1'}, 'generator-pin-mask'),
+                ('engine-refused', 'inside', False, {'FAKE_ENGINE_REFUSE': '1'}, ''),
+                ('mask-changed', 'inside', False, {'FAKE_MISMATCH_AFTER_PROBE': '1'}, 'generator-pin-mask'),
                 ('bad-vector-set', None, False, {'PAXAGE_VECTOR_SET': 'bad'}, 'generator-vector-set')]:
             result, work, calls = run(label, pin=pin, taskset_available=available, extra=extra)
             rows['index-wrapper-' + label] = (result.returncode != 0 and not work.exists()
