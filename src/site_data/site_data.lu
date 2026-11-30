@@ -57,7 +57,6 @@ fn refused(error: str) -> Sidecar {
 
 /// At most 512 nodes and four levels of nested objects or arrays.
 fn shape_error(d: json.Data) -> str {
-    if d.nodes.len > 512 { return "site-data-limit" }
     var depth = List[int]()
     for i in 0..d.nodes.len {
         var level = 1
