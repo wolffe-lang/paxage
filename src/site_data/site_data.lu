@@ -122,7 +122,6 @@ fn url_error(url: str) -> str {
     if end == 8 { return "site-data-url" }
     for j in 8..end {
         let v = b[j] as int
-        if v == 64 { return "site-data-url" }
     }
     ""
 }
