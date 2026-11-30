@@ -290,8 +290,7 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
 pub fn identity(s: Sidecar, manifest: literal.Data) -> str {
     if s.name != schema.string(manifest, 0, "name") ||
         s.version != schema.string(manifest, 0, "version") ||
-        s.architecture != schema.string(manifest, 0, "arch") ||
-        s.slot != schema.string(manifest, 0, "slot") {
+        s.architecture != schema.string(manifest, 0, "arch") {
         return "site-data-identity"
     }
     ""
