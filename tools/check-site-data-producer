@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Static checks of the site-data fixture producer. It never runs the producer, its wrapper or a signer.
+
+The producer and its container wrapper are read as text and syntax. When the producer's top level holds only
+imports, definitions, constants and a guarded main, its pure builders (no key, signature, file write or
+subprocess) are imported without running main: the package bytes they make must equal the pinned public index
+fixtures, and each sidecar the producer would sign is drafted through `repo draft-targets --site-data` with the
+verdict its case expects, so a producer defect shows before the owner's run.
+"""
+import argparse
+import ast
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+PRODUCER = ROOT / 'tools/generate-trust-vectors'
+WRAPPER = ROOT / 'tools/generate-independent-container'
+OBJECTS = ROOT / 'tests/trust/index/baseline/targets'
+NOW = '2026-11-03T00:00:00Z'
+CASES = ['site-data-ok', 'site-data-escaped', 'site-data-tampered', 'site-data-short', 'site-data-missing',
+         'site-data-name', 'site-data-orphan', 'site-data-identity-name', 'site-data-identity-version',
+         'site-data-identity-architecture', 'site-data-identity-slot', 'site-data-binding', 'site-data-schema',
+         'site-data-url', 'site-data-other-kind']
+# The verdict `repo draft-targets` must give each sidecar the producer signs ('' = accepted).
+DRAFT = {'site-data-ok': '', 'site-data-escaped': '', 'site-data-name': '', 'site-data-orphan': 'site-data-orphan',
+         'site-data-identity-name': 'site-data-identity', 'site-data-identity-version': 'site-data-identity',
+         'site-data-identity-architecture': 'site-data-identity', 'site-data-identity-slot': 'site-data-identity',
+         'site-data-binding': 'site-data-binding', 'site-data-schema': 'site-data-schema',
+         'site-data-url': 'site-data-url'}
+IMPURE = {'command', 'open', 'eval', 'exec', 'compile', 'run', 'Popen', 'system', 'write_bytes', 'write_text',
+          'mkdir', 'sign', 'key', 'unlink', 'copytree', 'chain', 'root', 'reference'}
+
+
+def callee(node):
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    return ''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/bin/paxage')
+    parser.add_argument('--work', type=Path, default=ROOT / 'target/site-data-producer')
+    args = parser.parse_args()
+    binary, work = args.binary.resolve(), args.work.resolve()
+    source = PRODUCER.read_text()
+    tree = ast.parse(source)
+    wrapper = WRAPPER.read_text()
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    rows = {}
+    rows['site-data-producer-mode'] = "'--site-data-only'" in source and 'emit_site_data' in functions
+    rows['site-data-producer-public-output'] = 'site-data) public=/work/site-data-public;' in wrapper
+    rows['site-data-producer-private-output'] = 'private=/work/site-data-test-only-keys' in wrapper
+    rows['site-data-producer-flag'] = (
+        'if [ "$vector_set" = site-data ]; then producer+=(--site-data-only); fi' in wrapper)
+    emit = functions.get('emit_site_data')
+    constants = set()
+    if emit is not None:
+        constants = {node.value for node in ast.walk(emit)
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    rows['site-data-producer-inventory'] = 'PUBLIC-INVENTORY.json' in constants
+    content_cases = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'SITE_DATA_CONTENT'
+                                                for t in node.targets):
+            content_cases = {n.value for n in ast.walk(node.value)
+                             if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    for case in CASES:
+        rows[f'site-data-producer-case-{case}'] = case in constants or case in content_cases
+    calls = [node for node in ast.walk(emit) if isinstance(node, ast.Call)] if emit is not None else []
+    rows['site-data-producer-no-new-signing-route'] = emit is not None and not any(
+        callee(node) in ('eval', 'exec', 'compile', 'open') for node in calls)
+
+    def pure(name):
+        function = functions.get(name)
+        return function is not None and not any(
+            isinstance(node, ast.Call) and callee(node) in IMPURE for node in ast.walk(function))
+
+    rows['site-data-producer-pure-builders'] = pure('site_data_bytes') and pure('package_objects')
+    guarded = (isinstance(tree.body[-1], ast.If) and ast.unparse(tree.body[-1].test) == "__name__ == '__main__'")
+    plain = all(isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.ClassDef, ast.Assign))
+                or (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
+                for node in tree.body[:-1])
+    rows['site-data-producer-import-safe'] = guarded and plain
+    producer = {}
+    if rows['site-data-producer-import-safe'] and rows['site-data-producer-pure-builders']:
+        producer = runpy.run_path(str(PRODUCER))  # definitions only; main is not called
+    pinned = {path.name.split('.', 1)[1]: path.read_bytes() for path in OBJECTS.iterdir()}
+    made = {}
+    if producer:
+        for name in ('alpha', 'beta'):
+            for _kind, suffix, data in producer['package_objects'](name):
+                made[f'{name}-1-1.{suffix}'] = data
+    rows['site-data-producer-package-bytes'] = bool(made) and made == pinned
+    digests = {}
+    if made:
+        digests = {name: hashlib.sha256(made[f'{name}-1-1.manifest']).hexdigest() for name in ('alpha', 'beta')}
+    content = {}
+    if producer and digests:
+        for case, name, named, changes in producer.get('SITE_DATA_CONTENT', []):
+            content[case] = producer['site_data_bytes'](name, digests.get(named, '0' * 64), **changes)
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, mode=0o700)
+    for case, verdict in DRAFT.items():
+        row = f'site-data-producer-draft-{case}'
+        if case not in content:
+            rows[row] = False
+            continue
+        base = work / case
+        inputs, stage = base / 'in', base / 'stage'
+        for directory in (inputs, stage / 'metadata', stage / 'targets', base / 'home'):
+            directory.mkdir(parents=True, mode=0o700)
+        for suffix in ('manifest', 'payload.tar', 'buildinfo'):
+            (inputs / f'alpha-1-1.{suffix}').write_bytes(made[f'alpha-1-1.{suffix}'])
+        (inputs / 'sidecar.json').write_bytes(content[case])
+        p = subprocess.run([str(binary), 'repo', 'draft-targets', '--repo', stage.as_uri(), '--version', '1',
+                            '--expires', '2030-01-01T00:00:00Z', '--now', NOW,
+                            '--manifest', str(inputs / 'alpha-1-1.manifest'),
+                            '--buildinfo', str(inputs / 'alpha-1-1.buildinfo'),
+                            '--site-data', str(inputs / 'sidecar.json'), '--out', str(base / 'targets.signed')],
+                           capture_output=True, timeout=90,
+                           env={**os.environ, 'SHELL': '/bin/sh', 'HOME': str(base / 'home')})
+        if verdict:
+            rows[row] = p.returncode == 1 and p.stderr == f'paxage: {verdict}\n'.encode()
+        else:
+            rows[row] = p.returncode == 0 and p.stdout.splitlines()[-1:] == [b'repo draft-targets ok']
+    for name, good in rows.items():
+        print(('PASS ' if good else 'FAIL ') + name, flush=True)
+    return 0 if all(rows.values()) else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, SyntaxError, subprocess.TimeoutExpired) as error:
+        print(f'FAIL site-data-producer-setup {error}', flush=True)
+        sys.exit(1)
