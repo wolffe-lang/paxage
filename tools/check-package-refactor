@@ -8,8 +8,11 @@ private fixture is created. Large cases require the existing capped Linux gate.
 The pinned signed index fixtures add real manifests, so their name, version,
 architecture, syntax, schema and buildinfo cases reach the shared predicates
 through staged fetch, install and upgrade.
+Publisher drafting without site data, and a reader's listing of a targets list that carries a
+site-data entry, are compared the same way.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -132,6 +135,50 @@ def main():
                 row = f'package-refactor-index-{consumer}-{verb}-{case["name"]}'
                 results[row] = invoke(*command)
                 print(f'CAPTURE {row} exit={results[row]["exit"]}', flush=True)
+    # Publisher drafting without site data, and a reader listing a site-data entry, must not change.
+    objects = {path.name.split('.', 1)[1]: path for path in (INDEX / 'baseline/targets').iterdir()}
+    drafts = [('draft-alpha', ('alpha',), True), ('draft-alpha-beta', ('alpha', 'beta'), True),
+              ('draft-without-buildinfo', ('alpha',), False)]
+    for label, names, paired in drafts:
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True, mode=0o700)
+        (work / 'home').mkdir(mode=0o700)
+        stage, inputs = work / 'stage', work / 'in'
+        for directory in (stage / 'metadata', stage / 'targets', inputs):
+            directory.mkdir(parents=True, mode=0o700)
+        command = ['repo', 'draft-targets', '--repo', stage.as_uri(), '--version', '1',
+                   '--expires', '2030-01-01T00:00:00Z', '--now', index_cases['now']]
+        for name in names:
+            for suffix in ('manifest', 'payload.tar', 'buildinfo'):
+                shutil.copyfile(objects[f'{name}-1-1.{suffix}'], inputs / f'{name}-1-1.{suffix}')
+            command += ['--manifest', inputs / f'{name}-1-1.manifest']
+            if paired:
+                command += ['--buildinfo', inputs / f'{name}-1-1.buildinfo']
+        out = work / 'targets.signed'
+        command += ['--out', out]
+        row = f'package-refactor-{label}'
+        results[row] = invoke(*command)
+        results[row]['out'] = out.read_bytes().hex() if out.exists() else ''
+        print(f'CAPTURE {row} exit={results[row]["exit"]}', flush=True)
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, mode=0o700)
+    (work / 'home').mkdir(mode=0o700)
+    sidecar = b'{"schema":1}'
+    listed = {}
+    for logical, kind in (('alpha-1-1.manifest', 'manifest'), ('alpha-1-1.payload.tar', 'payload'),
+                          ('alpha-1-1.buildinfo', 'buildinfo'), ('alpha-1-1.site-data', 'site-data')):
+        data = sidecar if kind == 'site-data' else objects[logical].read_bytes()
+        listed[logical] = {'custom': {'architecture': 'x86_64', 'kind': kind, 'name': 'alpha', 'version': '1-1'},
+                           'hashes': {'sha256': hashlib.sha256(data).hexdigest()}, 'length': len(data)}
+    signed = {'_type': 'targets', 'expires': '2030-01-01T00:00:00Z', 'spec_version': '1.0.37',
+              'targets': listed, 'version': 1}
+    unsigned = work / 'site-data.targets.signed'
+    unsigned.write_bytes(json.dumps(signed, sort_keys=True, separators=(',', ':')).encode())
+    row = 'package-refactor-inspect-site-data'
+    results[row] = invoke('repo', 'inspect', '--file', unsigned, '--now', index_cases['now'])
+    print(f'CAPTURE {row} exit={results[row]["exit"]}', flush=True)
     if args.capture:
         args.capture.write_text(json.dumps(results, indent=2, sort_keys=True) + '\n')
     else:
