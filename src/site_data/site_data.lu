@@ -236,7 +236,7 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
         if s.summary.bytes().len > 1024 || scalars(s.summary) > 240 {
             return refused("site-data-limit")
         }
-        if text_error(s.summary, false) != "" { return refused("site-data-text") }
+        if text_error(s.summary, true) != "" { return refused("site-data-text") }
     }
     let description = optional(d, 0, "description", "string")
     if description == -2 { return refused("site-data-field") }
