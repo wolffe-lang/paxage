@@ -1,0 +1,134 @@
+//! FORMAT F5.1 rows: set-ID programs, allowed only as a declared manifest feature on
+//! the compiled list of paths. These rows use only the manifest schema.
+
+use literal
+use schema
+
+const ZERO: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+fn check_row(ok: bool, row: str) -> bool {
+    if !ok { fs_write(2, "FAIL {row}\n") else |_| {} }
+    ok
+}
+
+fn manifest(features: str, files: str) -> str {
+    r#"manifest { schema: 1, features: "# +
+        features +
+        r#", name: "auth", version: "1-1", arch: "x86_64", slot: "default", license: "GPL-3.0-or-later", sources: [source { name: "source", sha256: "0000000000000000000000000000000000000000000000000000000000000000", length: 0 }], buildinfo: "0000000000000000000000000000000000000000000000000000000000000000", installed_bytes: 0, installed_inodes: 0, requires: [], optional: [], provides: [], conflicts: [], replaces: [], files: "# +
+        files +
+        r#", configs: [], actions: [] }"#
+}
+
+fn file(path: str, mode: int, owner: int, group: int) -> str {
+    "file {{ path: \"{path}\", type: \"file\", mode: {mode}, owner: {owner}, group: {group}, length: 0, sha256: \"{ZERO}\", target: \"\" }}"
+}
+
+fn hardlink(path: str, mode: int, target: str) -> str {
+    "file {{ path: \"{path}\", type: \"hardlink\", mode: {mode}, owner: 0, group: 0, length: 0, sha256: \"\", target: \"{target}\" }}"
+}
+
+fn verdict(text: str) -> str {
+    let d = literal.parse(text.bytes())
+    if d.error != "" { return d.error }
+    schema.manifest(d, 0)
+}
+
+fn expect(text: str, want: str, row: str) -> bool {
+    let got = verdict(text)
+    check_row(got == want, "{row}: want '{want}', got '{got}'")
+}
+
+fn main() -> int {
+    let setid = r#"["setid"]"#
+    // Guards that hold before and after F5.1.
+    if !expect(manifest("[]", "[]"), "", "F2-empty-features") { return 1 }
+    if !expect(manifest(r#"["future"]"#, "[]"), "unsupported-feature", "F2-unknown-feature") {
+        return 1
+    }
+    if !expect(
+        manifest("[]", "[" + file("bin/su", 2541, 0, 0) + "]"),
+        "bad-file",
+        "F5.1-setid-needs-feature",
+    ) {
+        return 1
+    }
+    // F5.1: the declared feature on the compiled list.
+    if !expect(
+        manifest(setid, "[" + file("bin/su", 2541, 0, 0) + "]"),
+        "",
+        "F5.1-setid-manifest-accepted",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(
+            setid,
+            "[" + file("bin/sudo", 2541, 0, 0) + ", " + file("bin/passwd", 1517, 0, 0) + "]",
+        ),
+        "",
+        "F5.1-setid-and-setgid-listed",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(setid, "[" + file("bin/env", 2541, 0, 0) + "]"),
+        "set-id-mode",
+        "F5.1-setid-unlisted-refused",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(setid, "[" + file("bin/su", 2541, 1000, 0) + "]"),
+        "set-id-mode",
+        "F5.1-setid-other-owner-refused",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(setid, "[" + file("bin/su", 2541, 0, 27) + "]"),
+        "set-id-mode",
+        "F5.1-setid-other-group-refused",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(setid, "[" + file("bin/su", 1005, 0, 0) + "]"),
+        "set-id-mode",
+        "F5.1-sticky-refused",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(setid, "[" + file("bin/su", 3565, 0, 0) + "]"),
+        "set-id-mode",
+        "F5.1-both-set-id-bits-refused",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(
+            setid,
+            "[" + file("bin/su", 2541, 0, 0) + ", " + hardlink("bin/su2", 2541, "bin/su") + "]",
+        ),
+        "set-id-mode",
+        "F5.1-setid-hardlink-refused",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(setid, "[" + file("bin/su", 493, 0, 0) + "]"),
+        "feature-unused",
+        "F5.1-setid-unused-refused",
+    ) {
+        return 1
+    }
+    if !expect(
+        manifest(r#"["setid", "setid"]"#, "[" + file("bin/su", 2541, 0, 0) + "]"),
+        "unsupported-feature",
+        "F5.1-setid-declared-twice-refused",
+    ) {
+        return 1
+    }
+    print("PASS setid-unit exit=0")
+    0
+}
