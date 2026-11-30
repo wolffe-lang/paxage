@@ -127,7 +127,7 @@ pub fn run(args: List[str]) -> int {
         if epoch < 0 { return fail("pack-epoch") }
         let d = data(args[2])
         if d.error != "" { return fail(d.error) }
-        let v = schema.manifest(d, 0)
+        let v = schema.template(d, 0)
         if v != "" { return fail(v) }
         let e = packing.pack(args[1], d, args[3], epoch)
         if e != "" { return fail(e) }

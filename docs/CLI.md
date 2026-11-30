@@ -64,7 +64,9 @@ Headers use ustar name/prefix when representable; needed `path`, `linkpath`,
 `size`, `mtime` extensions only, fixed epoch, zero padding, exactly two end blocks.
 Source devices/FIFOs/sockets, reserved/unsafe paths, escaping links and permission
 bits above 0777 refuse before output creation; the one exception is a set-ID file
-FORMAT F5.1 allows, packed only when TEMPLATE declares `features: ["setid"]`. Failures after output creation leave
+FORMAT F5.1 allows, packed only when TEMPLATE declares `features: ["setid"]`.
+TEMPLATE's files are placeholders, so it may declare the feature without a set-ID
+record of its own; the packed manifest must carry one, or pack refuses `feature-unused`. Failures after output creation leave
 partial files; a successful exit is required before using either output.
 
 ## C5 — verify-payload
