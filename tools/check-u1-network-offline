@@ -807,6 +807,17 @@ class GateServe(unittest.TestCase):
         mutant=own_source_mutant('u1-network-gate',"if kind in (0xfe0d,42):","if kind in (42,):")
         run=gate_serve([(0,GateConn([GATE_NEGATIVES[2][1]],LEASED))],module=mutant)
         self.assertEqual(run['records'][0]['verdict'],'admitted');self.assertEqual(len(run['net'].connects),1)
+    def test_spurious_wake_keeps_serving(self):
+        class Spurious(GateNet):
+            woke=False
+            def wait(self,socks,timeout):
+                if not self.woke:self.woke=True;return []
+                return super().wait(socks,timeout)
+        conn=GateConn([tls_records(client_hello_msg())],LEASED)
+        with temporary_evidence() as folder:
+            net=Spurious(folder);records=[]
+            self.assertEqual(g.serve(FakeListener([conn]),net,documentation_policy(),p.Budget('a'*64),folder,records.append,net.monotonic()+10),1)
+        self.assertEqual(records[0]['outcome'],'upstream-unreachable')
     def test_socket_adapter_never_built_offline(self):
         for name in ('monotonic','time','wait','connect'):self.assertTrue(callable(getattr(g.SocketNet,name)))
 
