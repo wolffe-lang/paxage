@@ -53,7 +53,7 @@ for binary in [BINARY,LINK]:
         if not line or line.startswith('#'): continue
         a,b,result=line.split('\t')
         run(['compare',a,b],out=result+'\n',err='',binary=binary)
-    for name in ['valid','inventory']:
+    for name in ['valid','inventory','setid']:
         path=ROOT/'tests/manifests'/f'{name}.manifest'
         raw=path.read_bytes()
         run(['check-manifest',path],out=f'manifest ok sha256={hashlib.sha256(raw).hexdigest()} bytes={len(raw)}\n',err='',binary=binary)

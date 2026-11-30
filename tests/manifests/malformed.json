@@ -138,5 +138,25 @@
   {
     "file": "hardlink-metadata.manifest",
     "error": "bad-link"
+  },
+  {
+    "file": "setid-unlisted.manifest",
+    "error": "set-id-mode"
+  },
+  {
+    "file": "setid-unused.manifest",
+    "error": "feature-unused"
+  },
+  {
+    "file": "setid-hardlink.manifest",
+    "error": "set-id-mode"
+  },
+  {
+    "file": "setid-owner.manifest",
+    "error": "set-id-mode"
+  },
+  {
+    "file": "setid-twice.manifest",
+    "error": "unsupported-feature"
   }
 ]
