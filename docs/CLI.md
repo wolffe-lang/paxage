@@ -63,7 +63,8 @@ The first encountered name for an inode supplies within-package hard links.
 Headers use ustar name/prefix when representable; needed `path`, `linkpath`,
 `size`, `mtime` extensions only, fixed epoch, zero padding, exactly two end blocks.
 Source devices/FIFOs/sockets, reserved/unsafe paths, escaping links and permission
-bits above 0777 refuse before output creation. Failures after output creation leave
+bits above 0777 refuse before output creation; the one exception is a set-ID file
+FORMAT F5.1 allows, packed only when TEMPLATE declares `features: ["setid"]`. Failures after output creation leave
 partial files; a successful exit is required before using either output.
 
 ## C5 — verify-payload
@@ -94,6 +95,7 @@ parent inode); same-device bind mounts cannot be detected with this surface.
 Euid 0 always refuses `privileged-staging-refused`. This is not an installer.
 Numeric archive ownership is logical metadata; on disk, staged entries belong to
 the unprivileged caller. Privileged ownership application belongs to the root transactions, not to staging.
+Set-ID bits are logical in the same way (FORMAT F6.4): a staged file is written and verified without them.
 
 The cwd pins the staging root after fd/path identity rechecks. Ancestors are
 checked as directories, files created exclusively/no-follow, hard links made
@@ -339,7 +341,8 @@ installed packages with reasons, residuals, proposals, accounts, pending actions
 and the pending transaction (`recovery-needed t<N>`). JSON keys: `generation`,
 `pending`, `ownership`, `packages`, `residuals`, `proposals`, `accounts`,
 `pending_actions`. `verify --root DIR` takes the lock and compares every owned
-non-config path with its manifest record; drift prints `drift PATH (NAME)` and
+non-config path with its manifest record (on a logical root, owners and set-ID bits
+excluded, since they are recorded and never applied); drift prints `drift PATH (NAME)` and
 exits 1. Success: `verify ok`.
 
 ## C15 — rescue

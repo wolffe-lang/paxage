@@ -28,14 +28,16 @@ Rejections: `bad-utf8`, `byte-limit` (1,048,576), `depth-limit` (32 containers),
 `expression`, `interpolation`, `comment`, `bad-escape`, `control-byte`, `syntax`,
 `trailing-data`. Unknown fields, not merely unknown mandatory ones, reject;
 there is no optional extension namespace in v1. `features` must be empty,
-otherwise `unsupported-feature`. Hash the original input bytes, never a reprint.
+otherwise `unsupported-feature`; the one exception is a manifest's `["setid"]`
+(F5.1). Hash the original input bytes, never a reprint.
 The file reader stops at byte-limit+1 before parsing or allocation of more input.
 
 ## F3 — Manifest
 
 A `manifest` has every field below, no others:
 
-- `schema: 1`, `features: []`;
+- `schema: 1`, `features: []`, or `features: ["setid"]` for a package that ships a
+  set-ID program (F5.1);
 - `name`, `version`, `arch`, `slot`, `license`: nonempty strings;
 - `sources`: nonempty list of `source { name, sha256, length }` (strings, lowercase
   64-hex SHA-256, nonnegative integer length); source names are logical references,
@@ -94,6 +96,16 @@ Config paths identify regular files
 under `etc/` only. Errors: `bad-path`, `duplicate-path`, `path-conflict`,
 `bad-file`, `bad-link`, `bad-config`, `bad-action`.
 
+**F5.1 — Set-ID programs:** a manifest whose `features` is `["setid"]` may give a
+record a set-ID mode, and only these records: a regular file (`type: "file"`) at
+`bin/passwd`, `bin/su` or `bin/sudo`, owner 0 and group 0, mode 04755 (decimal 2541)
+or 02755 (decimal 1517). The list is compiled into paxage; no package or repository
+extends it. Without the feature, any mode above 0777 is `bad-file`, as before. With
+it, any other record carrying a set-ID or sticky bit (another path, a hard link, a
+directory, another owner, group or mode) is `set-id-mode`, and a manifest that
+declares the feature but carries no set-ID record is `feature-unused`. A client
+that predates F5.1 refuses such a manifest `unsupported-feature`, by name.
+
 ## F6 — Restricted POSIX pax payload profile (packing and staging)
 
 512-byte ustar headers plus per-entry pax `path`, `linkpath`, `size`, `mtime`,
@@ -105,7 +117,8 @@ base-256 headers. Required bounds: 1 MiB cumulative extension header bytes,
 check before allocation and fail on arithmetic overflow. One local extension
 header per following file; unused/duplicate keywords reject. Paths and link
 semantics are F5. No global pax, GNU headers, devices, sockets, FIFOs, sparse
-maps, xattrs, ACLs, set-ID bits or unknown features. Reject checksum/length mismatch,
+maps, xattrs, ACLs, set-ID bits or unknown features; the package verbs alone accept
+the F5.1 set-ID records (F6.4). Reject checksum/length mismatch,
 duplicate paths, malformed text, unknown type, escaping or absent hardlink target,
 nonzero padding, overlapping types and inconsistent manifest inventory. Authenticate
 the full blob before even staging; verify installed lengths/digests/metadata before
@@ -126,6 +139,17 @@ permits numeric termination by one or more spaces or NULs; the reader continues
 to accept both. The borrowed-handle writer retains this exact package encoding,
 not a different valid NUL-space spelling. Checksum calculation treats all eight
 checksum octets as spaces.
+
+**F6.4 — Set-ID entries:** the package profile used by `pack` (when its template
+declares `setid`), `verify-payload`, `list-payload`, `stage` and transaction staging
+accepts a header mode of 04755 or 02755 only on an entry F5.1 allows: a regular file
+at a listed path, uid and gid 0. Every other mode above 0777 is `set-id-mode`, in
+any profile. The payload alone cannot declare the feature, so with a manifest the
+inventory comparison requires the manifest's F5.1 record, and an archive whose
+manifest lacks it is `inventory-mismatch`. The archive sink's profiles keep refusing
+every set-ID mode. Staging treats set-ID bits as it treats owners: logical. A staged
+file is written and verified without them (its mode modulo 0o1000); only a
+privileged root transaction applies them (TRANSACTIONS X5).
 
 ## F7 — Reusable bounded framing
 
