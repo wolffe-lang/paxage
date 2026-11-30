@@ -1,0 +1,160 @@
+//! X7 rows: PAX's registry entries against PAX's own texts. The fixtures are the
+//! base archive's etc/passwd and etc/group; the composed digests are those of the
+//! texts PAX images ship (the base text with burrowd's two lines appended).
+
+use registry
+use account_text
+use std.x.crypto.sha2 as sha2
+
+const BASE_PASSWD: str = "402d247f4a34d5a6bd9f203da19f3bea2e2d40a9c047637c42a498dbc51cec3f"
+
+const BASE_GROUP: str = "a9e5423566c2a1ab81be0b0366276ae182ed17a98df91213bc67cecd707a1eff"
+
+const IMAGE_PASSWD: str = "cd19e47dc3604218461175850cbdb2b7bd7d021a4d5046554615cec862b24e55"
+
+const IMAGE_GROUP: str = "70d8f72592f813ca7fd8f36facf6b16a34dfdb23b472f8833ab88271e31d2714"
+
+fn check_row(ok: bool, row: str) -> bool {
+    if !ok { fs_write(2, "FAIL {row}\n") else |_| {} }
+    ok
+}
+
+fn expect(got: str, want: str, row: str) -> bool {
+    check_row(got == want, "{row}: want '{want}', got '{got}'")
+}
+
+fn read_fixture(path: str) -> List[byte] {
+    var data = List[byte]()
+    let fd = fs_open_mode(path, 21) else |_| { return data }
+    loop {
+        let chunk = fs_read_chunk(fd, 4096) else |_| { break }
+        if chunk.len == 0 { break }
+        for x in chunk { (mut data).push(x) }
+    }
+    fs_close(fd) else |_| {}
+    data
+}
+
+fn digest(b: List[byte]) -> str { sha2.to_hex(sha2.sum256(b)) }
+
+/// Apply one registry account to a passwd text and a group text, as X7 does.
+struct Applied { passwd: account_text.Edited, group: account_text.Edited, error: str }
+
+fn apply(name: str, passwd: List[byte], group: List[byte]) -> Applied {
+    let a = registry.account(name)
+    var out = Applied {
+        passwd: account_text.Edited { bytes: copy passwd, changed: false, error: "" },
+        group: account_text.Edited { bytes: copy group, changed: false, error: "" },
+        error: a.error,
+    }
+    if a.error != "" { return out }
+    out.passwd = account_text.edit(passwd, account_text.passwd_line(a), a.name, a.uid, 2, "account")
+    if out.passwd.error != "" { out.error = out.passwd.error; return out }
+    out.group = account_text.edit(group, account_text.group_line(a), a.name, a.gid, 2, "group")
+    out.error = out.group.error
+    out
+}
+
+fn main() -> int {
+    let passwd = read_fixture("tests/accounts/base-passwd")
+    let group = read_fixture("tests/accounts/base-group")
+    if !expect(digest(passwd), BASE_PASSWD, "X7-base-passwd-fixture") { return 1 }
+    if !expect(digest(group), BASE_GROUP, "X7-base-group-fixture") { return 1 }
+
+    // burrowd: the account PAX images append to the base text.
+    if !expect(registry.account("burrowd").error, "", "X7-registry-burrowd") { return 1 }
+    let b = apply("burrowd", passwd, group)
+    if !expect(b.error, "", "X7-base-text-burrowd") { return 1 }
+    if !check_row(b.passwd.changed && b.group.changed, "X7-base-text-burrowd-appends") { return 1 }
+    if !expect(digest(b.passwd.bytes), IMAGE_PASSWD, "X7-base-text-burrowd-passwd") { return 1 }
+    if !expect(digest(b.group.bytes), IMAGE_GROUP, "X7-base-text-burrowd-group") { return 1 }
+    if !check_row(
+        b.passwd.bytes.len == 159 && b.group.bytes.len == 49,
+        "X7-base-text-burrowd-lengths",
+    ) {
+        return 1
+    }
+
+    // root and lobo: already in the base text, so adopted unchanged.
+    for name in ["root", "lobo"] {
+        if !expect(registry.account(name).error, "", "X7-registry-{name}") { return 1 }
+        let r = apply(name, passwd, group)
+        if !expect(r.error, "", "X7-base-text-adopts-{name}") { return 1 }
+        if !check_row(
+            !r.passwd.changed && !r.group.changed,
+            "X7-base-text-adopts-{name}-unchanged",
+        ) {
+            return 1
+        }
+    }
+
+    // The exact lines, so the table in TRANSACTIONS X7 and the registry agree.
+    let lines = [
+        ["root", "root:x:0:0:root:/:/bin/pelt", "root:x:0:"],
+        ["lobo", "lobo:x:990:990:lobo:/srv/lobo:/bin/false", "lobo:x:990:"],
+        ["burrowd", "burrowd:x:989:989:burrowd:/nonexistent:/bin/false", "burrowd:x:989:"],
+    ]
+    for l in lines {
+        let a = registry.account(l[0])
+        if !expect(account_text.passwd_line(a), l[1], "X7-registry-line-{l[0]}") { return 1 }
+        if !expect(account_text.group_line(a), l[2], "X7-registry-group-line-{l[0]}") { return 1 }
+    }
+    if !expect(
+        account_text.shadow_line(registry.account("burrowd")),
+        "burrowd:!:::::::",
+        "X7-registry-shadow-line",
+    ) {
+        return 1
+    }
+
+    // Directories the image ships, now registry entries.
+    let dirs = [["var-log", "var/log"], ["var-run", "var/run"]]
+    for d in dirs {
+        let r = registry.directory(d[0])
+        if !expect(r.error, "", "X7-registry-{d[0]}") { return 1 }
+        if !check_row(
+            r.path == d[1] && r.mode == 493 && r.uid == 0 && r.gid == 0,
+            "X7-registry-{d[0]}-entry",
+        ) {
+            return 1
+        }
+    }
+
+    // Ids are allocated once: no two entries share a uid or a gid, and 1000 is the
+    // installer's first user, never the registry's.
+    let names = ["test-daemon", "root", "lobo", "burrowd"]
+    for i in 0..names.len {
+        let a = registry.account(names[i])
+        if !check_row(a.uid != 1000 && a.gid != 1000, "X7-registry-ids-not-1000-{names[i]}") {
+            return 1
+        }
+        for j in 0..names.len {
+            if i == j { continue }
+            let o = registry.account(names[j])
+            if !check_row(
+                a.uid != o.uid && a.gid != o.gid,
+                "X7-registry-ids-distinct-{names[i]}-{names[j]}",
+            ) {
+                return 1
+            }
+        }
+    }
+
+    // Anything else is still unknown.
+    if !expect(
+        registry.account("nobody").error,
+        "unknown-action account nobody",
+        "X7-registry-unknown-account",
+    ) {
+        return 1
+    }
+    if !expect(
+        registry.directory("nowhere").error,
+        "unknown-action directory nowhere",
+        "X7-registry-unknown-directory",
+    ) {
+        return 1
+    }
+    print("PASS registry-unit exit=0")
+    0
+}
