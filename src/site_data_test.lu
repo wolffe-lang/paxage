@@ -1,0 +1,124 @@
+use std.str as text
+use site_data
+
+/// A verification time after every publication assertion below.
+fn now() -> int { 1798761600 }
+
+fn zero() -> str { "0000000000000000000000000000000000000000000000000000000000000000" }
+
+/// A schema-1 sidecar with the required fields and the given extra members.
+fn doc(extra: str) -> str {
+    let digest = zero()
+    var out = "{{\"schema\":1,\"name\":\"alpha\",\"version\":\"1-1\",\"architecture\":\"x86_64\","
+    out += "\"slot\":\"default\",\"manifest_sha256\":\"{digest}\"{extra}}}"
+    out
+}
+
+fn verified(extra: str) -> site_data.Sidecar { site_data.parse(doc(extra).bytes(), now()) }
+
+fn source(name: str, repository: str) -> str {
+    let digest = zero()
+    var out = "{{\"name\":\"{name}\",\"sha256\":\"{digest}\",\"repository\":\"{repository}\","
+    out += "\"commit\":{{\"algorithm\":\"sha1\",\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}}"
+    out
+}
+
+/// Every field without signed data reads the fixed template text, and nothing else is shown.
+fn expected_absent() -> str {
+    var out = "<dl>\n"
+    out += "<dt>Summary</dt><dd>Not supplied</dd>\n"
+    out += "<dt>Description</dt><dd>Not supplied</dd>\n"
+    out += "<dt>Upstream</dt><dd>Not supplied</dd>\n"
+    out += "<dt>Publisher-recorded publication time (not a signature time)</dt><dd>Not supplied</dd>\n"
+    out += "<dt>Sources</dt><dd>Not supplied</dd>\n"
+    out += "<dt>Changes</dt><dd>Not supplied</dd>\n"
+    out += "</dl>\n"
+    out
+}
+
+fn row(name: str, ok: bool) -> int {
+    if ok {
+        print("PASS {name}")
+        return 0
+    }
+    fs_write(2, "FAIL {name}\n") else |_| {}
+    1
+}
+
+fn escape_text() -> bool {
+    var extra = ",\"summary\":\"<b>bold</b> & \\\"q\\\" 'a'\""
+    extra += ",\"description\":\"<script>x</script>\\n<a href=\\\"javascript:x\\\">x</a>\""
+    extra += ",\"changes\":\"</td><td onclick='x'>\""
+    extra += ",\"published_at\":\"2026-11-01T00:00:00Z\""
+    let record = source("<i>src</i>", "https://example.org/alpha.git")
+    extra += ",\"sources\":[{record}]"
+    let s = verified(extra)
+    let out = site_data.fields(s)
+    let summary = "&lt;b&gt;bold&lt;/b&gt; &amp; &quot;q&quot; &#39;a&#39;"
+    s.error == "" &&
+        text.contains(out, "<dt>Summary</dt><dd>{summary}</dd>\n") &&
+        site_data.summary(s) == summary &&
+        text.contains(
+            out,
+            "<dd><pre>&lt;script&gt;x&lt;/script&gt;\n&lt;a href=&quot;javascript:x&quot;&gt;x&lt;/a&gt;</pre></dd>",
+        ) &&
+        text.contains(
+            out,
+            "<dt>Changes</dt><dd><pre>&lt;/td&gt;&lt;td onclick=&#39;x&#39;&gt;</pre></dd>",
+        ) &&
+        text.contains(out, "time)</dt><dd>2026-11-01T00:00:00Z</dd>") &&
+        text.contains(out, "<li>&lt;i&gt;src&lt;/i&gt;, SHA-256 ") &&
+        !text.contains(out, "<b>") &&
+        !text.contains(out, "<script") &&
+        !text.contains(out, "<i>") &&
+        !text.contains(out, "<td") &&
+        !text.contains(out, "onclick='")
+}
+
+fn escape_href() -> bool {
+    var extra = ",\"upstream_url\":\"https://example.org/a\\\"b<c>d'e&f\""
+    let record = source("src", "https://example.org/r'<>&\\\".git")
+    extra += ",\"sources\":[{record}]"
+    let s = verified(extra)
+    let out = site_data.fields(s)
+    let url = "https://example.org/a&quot;b&lt;c&gt;d&#39;e&amp;f"
+    var guarded = verified(",\"upstream_url\":\"https://example.org/alpha\"")
+    guarded.upstream_url = "javascript:alert(1)"
+    let plain = site_data.fields(guarded)
+    s.error == "" &&
+        guarded.error == "" &&
+        text.contains(out, "<dt>Upstream</dt><dd><a href=\"{url}\">{url}</a></dd>\n") &&
+        text.contains(out, "<a href=\"https://example.org/r&#39;&lt;&gt;&amp;&quot;.git\">") &&
+        text.contains(plain, "<dt>Upstream</dt><dd>javascript:alert(1)</dd>\n") &&
+        !text.contains(plain, "href=\"javascript")
+}
+
+fn optional_absent() -> bool {
+    let bare = verified("")
+    let empty = verified(",\"summary\":\"\",\"description\":\"\",\"changes\":\"\",\"sources\":[]")
+    bare.error == "" &&
+        empty.error == "" &&
+        site_data.fields(bare) == expected_absent() &&
+        site_data.fields(empty) == expected_absent() &&
+        site_data.summary(bare) == site_data.not_supplied()
+}
+
+fn newline() -> bool {
+    let s = verified(",\"description\":\"one\\ntwo\",\"changes\":\"three\\nfour\"")
+    let out = site_data.fields(s)
+    s.error == "" &&
+        text.contains(out, "<dt>Description</dt><dd><pre>one\ntwo</pre></dd>\n") &&
+        text.contains(out, "<dt>Changes</dt><dd><pre>three\nfour</pre></dd>\n") &&
+        text.find_all(out, "<pre>").len == 2
+}
+
+fn main() -> int {
+    var failed = 0
+    failed += row("render-escape-text", escape_text())
+    failed += row("render-escape-href", escape_href())
+    failed += row("render-absent", site_data.absent() == expected_absent())
+    failed += row("render-optional-absent", optional_absent())
+    failed += row("render-newline", newline())
+    if failed > 0 { return 1 }
+    0
+}
