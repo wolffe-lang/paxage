@@ -1,6 +1,9 @@
 //! The compiled action registry (X7). Account ids are allocated here
 //! centrally and never reused; a package names an entry, never an id or a path.
-//! Test entries only until a signed registry target exists.
+//! PAX's entries, plus the transaction tests' entries, until a signed registry
+//! target exists. root and lobo are byte-equal to PAX's base passwd and group;
+//! burrowd is the account PAX images append. Id 1000 is an installer's first
+//! user and is never allocated here.
 
 /// A declared system account and its primary group.
 pub struct Account { name: str, uid: int, gid: int, gecos: str, home: str, shell: str, error: str }
@@ -8,8 +11,15 @@ pub struct Account { name: str, uid: int, gid: int, gecos: str, home: str, shell
 /// An owned directory an action creates.
 pub struct Directory { name: str, path: str, mode: int, uid: int, gid: int, error: str }
 
+fn pax_account(name: str, id: int, gecos: str, home: str, shell: str) -> Account {
+    Account { name, uid: id, gid: id, gecos, home, shell, error: "" }
+}
+
 /// The account registered under name, or error unknown-action.
 pub fn account(name: str) -> Account {
+    if name == "root" { return pax_account(name, 0, "root", "/", "/bin/pelt") }
+    if name == "lobo" { return pax_account(name, 990, "lobo", "/srv/lobo", "/bin/false") }
+    if name == "burrowd" { return pax_account(name, 989, "burrowd", "/nonexistent", "/bin/false") }
     if name == "test-daemon" {
         return Account {
             name,
@@ -34,6 +44,12 @@ pub fn account(name: str) -> Account {
 
 /// The directory registered under name, or error unknown-action.
 pub fn directory(name: str) -> Directory {
+    if name == "var-log" {
+        return Directory { name, path: "var/log", mode: 493, uid: 0, gid: 0, error: "" }
+    }
+    if name == "var-run" {
+        return Directory { name, path: "var/run", mode: 493, uid: 0, gid: 0, error: "" }
+    }
     if name == "test-spool" {
         return Directory {
             name,
