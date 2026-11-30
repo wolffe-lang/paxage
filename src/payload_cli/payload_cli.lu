@@ -89,7 +89,9 @@ fn reader(
     let offset = fs_seek(fd, 0, 0) else |_| { return fail("payload-seek") }
     if offset != 0 { return fail("payload-seek") }
     var s = payload.Stream { fd, pos: 0, length, error: "" }
-    let result = payload.inspect(mut s)
+    // F6.4: the package verbs admit F5.1's set-ID entries; a manifest, when given,
+    // must then carry the same records, which only a manifest declaring setid can.
+    let result = payload.inspect_with_profile(mut s, payload.setid_profile())
     if result.error != "" { return fail(result.error) }
     if manifest_path != "" {
         let m = use_manifest(manifest_path, result.entries, manifest_hash, manifest_length)
