@@ -215,10 +215,11 @@ def dep(name, op='any', version=''):
 
 
 class Package:
-    def __init__(self, name, version, files, requires=(), configs=(), actions=(), provides=()):
+    def __init__(self, name, version, files, requires=(), configs=(), actions=(), provides=(), features=()):
         self.name, self.version = name, version
         self.files = files            # path -> ('file', mode, bytes) | ('dir', mode) | ('symlink', target) | ('hardlink', path)
         self.requires, self.configs, self.actions, self.provides = requires, configs, actions, provides
+        self.features = features
 
     def build(self, work):
         src = work / f'src-{self.name}-{self.version}'
@@ -249,8 +250,9 @@ class Package:
         provides = ', '.join(f'provide {{ name: "{n}", version: "{v}" }}' for n, v in self.provides)
         actions = ', '.join(f'action {{ kind: "{k}", name: "{n}", version: 1 }}' for k, n in self.actions)
         configs = ', '.join(f'"{c}"' for c in self.configs)
+        features = ', '.join(f'"{f}"' for f in self.features)
         template = (
-            f'manifest {{ schema: 1, features: [], name: "{self.name}", version: "{self.version}", '
+            f'manifest {{ schema: 1, features: [{features}], name: "{self.name}", version: "{self.version}", '
             f'arch: "{ARCH}", slot: "{SLOT}", license: "GPL-3.0-or-later", '
             f'sources: [source {{ name: "source", sha256: "{ZERO}", length: 0 }}], '
             f'buildinfo: "{hashlib.sha256(buildinfo.read_bytes()).hexdigest()}", installed_bytes: 0, '
@@ -265,6 +267,10 @@ class Package:
                 for dirpath, dirnames, filenames in os.walk(top):
                     for n in dirnames + filenames:
                         os.lchown(os.path.join(dirpath, n), FIXTURE_UID, FIXTURE_GID)
+            # chown clears set-ID bits on Linux; the fixture's set-ID files get theirs back.
+            for p, v in self.files.items():
+                if v[0] == 'file' and v[1] > 0o777:
+                    os.chmod(src / p, v[1])
         p = pxg('pack', src, tpath, out, '--epoch', '100', fixture=True)
         if p.returncode != 0:
             raise SystemExit(f'FAIL fixture-pack-{self.name}-{self.version} {describe(p)}')
@@ -337,6 +343,12 @@ class Repo:
                 *args, '--now', NOW, fixture=True)
         if p.returncode != 0:
             raise SystemExit(f'FAIL fixture-publish-{self.version} {describe(p)}')
+
+
+def setid_package(version='1-1'):
+    # FORMAT F5.1: a set-ID program on the compiled list, under the declared feature.
+    files = {'bin': ('dir', 0o755), 'bin/su': ('file', 0o4755, f'su {version}\n'.encode())}
+    return Package('auth', version, files, features=('setid',))
 
 
 def universe(upgraded=False, alphas=None):
@@ -617,6 +629,32 @@ def upgrade_directory_conflict(r):
         refused(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-directory-conflict', 1,
                 'directory-conflict usr/share/dirs/extra')
         check(tree_digest(root) == before, 'upgrade-directory-conflict-no-writes')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('install-setid')
+def install_setid(r):
+    # A privileged root applies the set-ID bit after the owner; a logical root records it and applies
+    # neither, as it does owners. verify holds each to its own rule, and remove takes the file away.
+    r.repo.publish(universe() + [setid_package()])
+    try:
+        root = r.ready('install-setid')
+        ok(pxg('install', '--root', root, 'auth', '--now', NOW), 'install-setid', last='install ok generation=1')
+        st = os.lstat(root / 'bin/su')
+        mode = stat.S_IMODE(st.st_mode)
+        if PRIVILEGED:
+            check(mode == 0o4755 and st.st_uid == 0 and st.st_gid == 0, 'install-setid-applied',
+                  f'mode={oct(mode)} uid={st.st_uid} gid={st.st_gid}')
+        else:
+            check(mode == 0o755, 'install-setid-logical', f'mode={oct(mode)}')
+        ok(pxg('verify', '--root', root), 'install-setid-verify', last='verify ok')
+        if PRIVILEGED:
+            os.chmod(root / 'bin/su', 0o755)
+            refused(pxg('verify', '--root', root), 'verify-setid-drift', 1, 'drift bin/su (auth)')
+            os.chmod(root / 'bin/su', 0o4755)
+        ok(pxg('remove', '--root', root, 'auth'), 'remove-setid', last='remove ok generation=2')
+        check(not (root / 'bin/su').exists(), 'remove-setid-gone')
     finally:
         r.repo.publish(universe())
 
