@@ -226,4 +226,9 @@ class SocketNet:
         return sock
     def tcp_upstream(self,address,timeout):
         if address!=RESOLVER:raise Refused('DNS upstream is the fixed resolver only')
-        return self.socket.create_connection(address,timeout=timeout)
+        sock=self.socket.socket(self.socket.AF_INET,self.socket.SOCK_STREAM)
+        try:
+            sock.settimeout(timeout);sock.connect(address)
+        except BaseException:
+            sock.close();raise
+        return sock
