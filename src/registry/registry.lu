@@ -19,7 +19,7 @@ fn pax_account(name: str, id: int, gecos: str, home: str, shell: str) -> Account
 pub fn account(name: str) -> Account {
     if name == "root" { return pax_account(name, 0, "root", "/", "/bin/pelt") }
     if name == "lobo" { return pax_account(name, 990, "lobo", "/srv/lobo", "/bin/false") }
-    if name == "burrowd" { return pax_account(name, 989, "burrowd", "/nonexistent", "/bin/false") }
+    if name == "burrowd" { return pax_account(name, 990, "burrowd", "/nonexistent", "/bin/false") }
     if name == "test-daemon" {
         return Account {
             name,
