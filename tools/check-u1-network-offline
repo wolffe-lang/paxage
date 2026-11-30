@@ -105,6 +105,9 @@ class Rules(unittest.TestCase):
         packet=dict(uid=0,ip='1.1.1.1',port=80,proto='tcp')
         self.assertEqual(p.StandIn(rules).output(packet,1010),'drop')
         self.assertEqual(p.StandIn(mutant).output(packet,1010),'accept')
+    def test_stand_in_refuses_stray_lines_and_verdictless_rules(self):
+        text=p.nft(policy());expect_refused(self,p.StandIn,text.replace(' chain forwarding',' meta skuid 0 counter accept;\n chain forwarding'))
+        expect_refused(self,p.StandIn,text.replace('counter drop;','counter;',1))
     def test_unknown_rule_not_silently_ignored(self):expect_refused(self,p.StandIn,p.nft(policy()).replace('counter drop;','counter magic accept;',1))
     def test_non_public_input(self):
         for ip in ('127.0.0.1','10.0.0.1','169.254.169.254','100.64.0.1','192.0.2.1','224.0.0.1','::1','93.184.216.34; accept'):
@@ -581,5 +584,24 @@ class DNSBroker(unittest.TestCase):
         self.assertEqual(run['records'][0]['upstream_sends'],1)
     def test_socket_adapter_never_built_offline(self):
         for name in ('monotonic','wait','udp_upstream','tcp_upstream'):self.assertTrue(callable(getattr(d.SocketNet,name)))
+    def test_tcp_upstream_failures_are_servfail(self):
+        class Net(FakeNet):
+            def __init__(self,mode):super().__init__(answering());self.mode=mode
+            def tcp_upstream(self,address,timeout):
+                if self.mode=='refused':raise ConnectionRefusedError(111,'stand-in refused')
+                sock=super().tcp_upstream(address,timeout)
+                if self.mode=='eof':sock.ready=lambda:True;sock.recv=lambda n:b''
+                if self.mode=='size':sock.respond=lambda q:b'X'*5
+                if self.mode=='silent':sock.respond=lambda q:b'';sock.ready=lambda:False
+                return sock
+        for mode,reason in (('refused','upstream-error errno 111'),('eof','upstream closed'),('size','upstream answer refused: DNS response cap'),('silent','upstream-silent')):
+            q=raw_query(60);conn=FakeConn([framed(q)]);net=Net(mode);records=[]
+            d.serve(FakeUDPServer(),FakeListener([conn]),net,records.append,net.monotonic()+10)
+            self.assertEqual([unframe(x) for x in conn.sent],[servfail(q)],mode);self.assertEqual(records[0]['reason'],reason,mode)
+    def test_tcp_client_reply_failure_recorded(self):
+        class Broken(FakeConn):
+            def sendall(self,data):raise BrokenPipeError(32,'stand-in pipe')
+        conn=Broken([framed(raw_query(61,qtype=28))]);run=dns_serve(tcp=[conn])
+        self.assertTrue(conn.closed);self.assertEqual((run['records'][0]['verdict'],run['records'][0]['reason']),('reply-failed','client reply errno 32'))
 
 if __name__=='__main__':unittest.main(verbosity=2)

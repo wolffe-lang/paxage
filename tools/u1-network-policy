@@ -179,7 +179,6 @@ class StandIn:
             elif tokens[i:i+3]==['ct','state','established']:
                 if packet.get('state','new')!='established':return None
                 i+=3
-        return None
     def first(self,chain,packet,now):
         for index,tokens in enumerate(self.chains[chain]):
             verdict=self.match(tokens,packet,now)
