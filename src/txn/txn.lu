@@ -12,6 +12,7 @@ use literal
 use schema
 use model
 use payload
+use setid as setid_rule
 use staging
 use version
 use std.str as text
@@ -191,9 +192,11 @@ pub fn want_of_live(l: walk.Ident) -> intent.Want {
 pub fn matches(l: walk.Ident, w: intent.Want, logical: bool) -> bool {
     if w.kind == "absent" { return l.kind == "absent" }
     let owners = logical || l.uid == w.uid && l.gid == w.gid
-    if w.kind == "dir" { return l.kind == "dir" && l.mode == w.mode && owners }
+    var mode = w.mode
+    if logical { mode = setid_rule.logical(w.mode) }
+    if w.kind == "dir" { return l.kind == "dir" && l.mode == mode && owners }
     if w.kind == "symlink" { return l.kind == "symlink" && l.target == w.target && owners }
-    l.kind == "file" && l.mode == w.mode && l.length == w.length && l.sha256 == w.sha256 && owners
+    l.kind == "file" && l.mode == mode && l.length == w.length && l.sha256 == w.sha256 && owners
 }
 
 fn same_inode(r: walk.Root, a: str, b: str) -> bool {
@@ -965,8 +968,12 @@ fn str_less(a: str, b: str) -> bool { version.lexical(a, b) < 0 }
 // ------------------------------------------------------------------ apply
 
 fn set_meta(c: Ctx, fd: int, w: intent.Want) -> str {
+    // The owner first: a set-ID bit is never on a file that is not yet the owner's.
+    // A logical root records set-ID bits as it records owners, and applies neither.
     if c.privileged { fs_set_owner_fd(fd, w.uid, w.gid) else |_| { return "owner" } }
-    fs_set_mode_fd(fd, w.mode) else |_| { return "mode" }
+    var mode = w.mode
+    if !c.privileged { mode = setid_rule.logical(w.mode) }
+    fs_set_mode_fd(fd, mode) else |_| { return "mode" }
     ""
 }
 
@@ -1146,7 +1153,7 @@ fn stage_one(c: Ctx, t: str, p: Pkg) -> str {
     let pos = fs_seek(fd, 0, 0) else |_| { -1 }
     if pos != 0 { fs_close(fd) else |_| {}; return "payload-seek {p.name}" }
     var stream = payload.Stream { fd, pos: 0, length: p.payload_length, error: "" }
-    let inv = payload.inspect(mut stream)
+    let inv = payload.inspect_with_profile(mut stream, payload.setid_profile())
     if inv.error != "" { fs_close(fd) else |_| {}; return "{p.name}: {inv.error}" }
     let d = literal.parse(p.bytes)
     let m = staging.manifest(inv.entries, d)
