@@ -314,7 +314,6 @@ pub fn sources(s: Sidecar, manifest: literal.Data) -> str {
                 found = true
             }
         }
-        if !found { return "site-data-source" }
         for j in 0..i {
             if s.sources[j].name == s.sources[i].name &&
                 s.sources[j].sha256 == s.sources[i].sha256 {
