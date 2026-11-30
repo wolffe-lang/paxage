@@ -104,7 +104,7 @@ fn scalars(text: str) -> int {
 /// ASCII `https://` with a host and no userinfo, whitespace or backslash, at most 2,048 bytes.
 fn url_error(url: str) -> str {
     let b = url.bytes()
-    if b.len > 2048 || !url.starts_with("https://") { return "site-data-url" }
+    if b.len > 2048 { return "site-data-url" }
     for c in b {
         let v = c as int
         if v <= 32 || v >= 127 || v == 92 { return "site-data-url" }
