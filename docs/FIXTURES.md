@@ -62,3 +62,9 @@ pxg repo verify --repo file:///ABSOLUTE/NEW_PUBLIC_REPOSITORY \
 Run that reader unprivileged, with the fixture clock explicitly supplied. It must report six verified targets and success. No publisher command or signing material is involved. Guest tests use this same pinned public input on a non-live synthetic root; filesystem qualification, installed execution and crash recovery still require their own actual guest records. Retain the approved public bytes in durable storage before the service artifact expires.
 
 Until guest records exist, a successful producer dispatch and these public checks do not establish that installation or power-cut recovery worked on PAX.
+
+# Signed index fixtures
+
+`tests/trust/index/` holds the public output of one run of `tools/generate-trust-vectors --index-only` through `tools/generate-independent-container` with `PAXAGE_VECTOR_SET=index`, made by the repository owner in the pinned offline, unprivileged container. It has a baseline repository, one repository per case in `cases.json` (expired roles, a snapshot rollback, a self-selected later root, an unbound buildinfo, a tampered manifest, manifests whose name, version, architecture, syntax or schema is wrong, and an unknown target kind), the pinned public root, the public role keys and `PUBLIC-INVENTORY.json`. Only these public files are committed; the producer's private output is never part of the repository.
+
+The producer makes fresh keys on every run, so a second run gives different bytes: the set is pinned, not regenerated. `tests/trust/index-pin.json` records the inventory and archive digests, the case and file counts and the SHA-256 of the producer and wrapper that made it. `tools/index-fixture` refuses an unlisted, missing or altered file before any row runs. `tools/check-index` and `tools/check-package-refactor` read these fixtures; neither generates nor loads a key.
