@@ -1,0 +1,326 @@
+//! Site-data sidecar, schema 1 (docs/SITE-DATA.md): strict JSON, plain text, bound to one manifest.
+//! Nothing in a sidecar is evaluated. Callers keep their own I/O, ordering and diagnostics.
+
+use literal
+use schema
+use trust_json as json
+use trust_metadata as meta
+
+/// Byte ceiling for one whole sidecar.
+pub fn limit() -> int { 65536 }
+
+/// The target kind a sidecar is listed under.
+pub fn kind() -> str { "site-data" }
+
+/// One publisher-recorded source reference.
+pub struct Source {
+    name: str,
+    sha256: str,
+    repository: str,
+    algorithm: str,
+    commit: str,
+    error: str,
+}
+
+/// A sidecar that passed schema 1, or the refusal that stopped it.
+pub struct Sidecar {
+    name: str,
+    version: str,
+    architecture: str,
+    slot: str,
+    manifest_sha256: str,
+    summary: str,
+    description: str,
+    upstream_url: str,
+    published_at: int,
+    changes: str,
+    sources: List[Source],
+    error: str,
+}
+
+fn refused(error: str) -> Sidecar {
+    Sidecar {
+        name: "",
+        version: "",
+        architecture: "",
+        slot: "",
+        manifest_sha256: "",
+        summary: "",
+        description: "",
+        upstream_url: "",
+        published_at: -1,
+        changes: "",
+        sources: List[Source](),
+        error,
+    }
+}
+
+/// At most 512 nodes and four levels of nested objects or arrays.
+fn shape_error(d: json.Data) -> str {
+    if d.nodes.len > 512 { return "site-data-limit" }
+    var depth = List[int]()
+    for i in 0..d.nodes.len {
+        var level = 1
+        if d.nodes[i].parent >= 0 { level = depth[d.nodes[i].parent] + 1 }
+        (mut depth).push(level)
+        if (d.nodes[i].kind == "object" || d.nodes[i].kind == "array") && level > 4 {
+            return "site-data-limit"
+        }
+    }
+    ""
+}
+
+/// Plain text: no C0 control other than an allowed LF, no DEL, no C1 control and no bidirectional
+/// embedding, override or isolate control. The reader has already checked shortest-form UTF-8.
+fn text_error(text: str, newline: bool) -> str {
+    let b = text.bytes()
+    for i in 0..b.len {
+        let c = b[i] as int
+        if c < 32 && !(newline && c == 10) { return "site-data-text" }
+        if c == 127 { return "site-data-text" }
+        if c == 194 && i + 1 < b.len {
+            let next = b[i + 1] as int
+            if next >= 128 && next <= 159 { return "site-data-text" }
+        }
+        if c == 226 && i + 2 < b.len {
+            let second = b[i + 1] as int
+            let third = b[i + 2] as int
+            if second == 128 && third >= 170 && third <= 174 { return "site-data-text" }
+            if second == 129 && third >= 166 && third <= 169 { return "site-data-text" }
+        }
+    }
+    ""
+}
+
+fn scalars(text: str) -> int {
+    var count = 0
+    for c in text.bytes() {
+        let v = c as int
+        if v < 128 || v >= 192 { count += 1 }
+    }
+    count
+}
+
+/// ASCII `https://` with a host and no userinfo, whitespace or backslash, at most 2,048 bytes.
+fn url_error(url: str) -> str {
+    let b = url.bytes()
+    if b.len > 2048 || !url.starts_with("https://") { return "site-data-url" }
+    for c in b {
+        let v = c as int
+        if v <= 32 || v >= 127 || v == 92 { return "site-data-url" }
+    }
+    var end = b.len
+    var i = 8
+    while i < b.len {
+        let v = b[i] as int
+        if v == 47 || v == 63 || v == 35 {
+            end = i
+            break
+        }
+        i += 1
+    }
+    if end == 8 { return "site-data-url" }
+    for j in 8..end {
+        let v = b[j] as int
+        if v == 64 { return "site-data-url" }
+    }
+    ""
+}
+
+fn hex(text: str, length: int) -> bool {
+    let b = text.bytes()
+    if b.len != length { return false }
+    for c in b {
+        let v = c as int
+        if !(v >= 48 && v <= 57 || v >= 97 && v <= 102) { return false }
+    }
+    true
+}
+
+/// The node of an optional field: -1 when absent, -2 when present with another kind.
+fn optional(d: json.Data, parent: int, key: str, wanted: str) -> int {
+    let id = json.field(d, parent, key)
+    if id < 0 { return -1 }
+    if d.nodes[id].kind != wanted { return -2 }
+    id
+}
+
+fn keys_exactly(d: json.Data, parent: int, keys: List[str]) -> bool {
+    let present = json.children(d, parent)
+    if present.len != keys.len { return false }
+    for i in present {
+        var found = false
+        for key in keys { if d.nodes[i].key == key { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+fn source(d: json.Data, id: int) -> Source {
+    var out = Source { name: "", sha256: "", repository: "", algorithm: "", commit: "", error: "" }
+    if d.nodes[id].kind != "object" ||
+        !keys_exactly(d, id, ["name", "sha256", "repository", "commit"]) {
+        out.error = "site-data-field"
+        return out
+    }
+    for key in ["name", "sha256", "repository"] {
+        if optional(d, id, key, "string") < 0 {
+            out.error = "site-data-field"
+            return out
+        }
+    }
+    let commit = optional(d, id, "commit", "object")
+    if commit < 0 ||
+        !keys_exactly(d, commit, ["algorithm", "id"]) ||
+        optional(d, commit, "algorithm", "string") < 0 ||
+        optional(d, commit, "id", "string") < 0 {
+        out.error = "site-data-field"
+        return out
+    }
+    out.name = copy d.nodes[json.field(d, id, "name")].text
+    out.sha256 = copy d.nodes[json.field(d, id, "sha256")].text
+    out.repository = copy d.nodes[json.field(d, id, "repository")].text
+    out.algorithm = copy d.nodes[json.field(d, commit, "algorithm")].text
+    out.commit = copy d.nodes[json.field(d, commit, "id")].text
+    out
+}
+
+/// Read one sidecar's exact bytes under schema 1; `now` bounds the publication assertion.
+pub fn parse(bytes: List[byte], now: int) -> Sidecar {
+    if bytes.len > limit() { return refused("site-data-byte-limit") }
+    let d = json.parse(bytes)
+    if d.error != "" { return refused(d.error) }
+    let shape = shape_error(d)
+    if shape != "" { return refused(shape) }
+    if d.nodes.len == 0 || d.nodes[0].kind != "object" { return refused("site-data-field") }
+    let declared = optional(d, 0, "schema", "int")
+    if declared < 0 { return refused("site-data-field") }
+    if d.nodes[declared].number != 1 { return refused("site-data-schema") }
+    let known = [
+        "schema",
+        "name",
+        "version",
+        "architecture",
+        "slot",
+        "manifest_sha256",
+        "summary",
+        "description",
+        "upstream_url",
+        "published_at",
+        "sources",
+        "changes",
+    ]
+    for i in json.children(d, 0) {
+        var found = false
+        for key in known { if d.nodes[i].key == key { found = true } }
+        if !found { return refused("site-data-field") }
+    }
+    for key in ["name", "version", "architecture", "slot", "manifest_sha256"] {
+        if optional(d, 0, key, "string") < 0 { return refused("site-data-field") }
+    }
+    var s = refused("")
+    s.name = copy d.nodes[json.field(d, 0, "name")].text
+    s.version = copy d.nodes[json.field(d, 0, "version")].text
+    s.architecture = copy d.nodes[json.field(d, 0, "architecture")].text
+    s.slot = copy d.nodes[json.field(d, 0, "slot")].text
+    s.manifest_sha256 = copy d.nodes[json.field(d, 0, "manifest_sha256")].text
+    if !schema.digest(s.manifest_sha256) { return refused("site-data-field") }
+    for key in ["name", "version", "architecture", "slot"] {
+        let value = d.nodes[json.field(d, 0, key)].text
+        if text_error(value, false) != "" { return refused("site-data-text") }
+    }
+    let summary = optional(d, 0, "summary", "string")
+    if summary == -2 { return refused("site-data-field") }
+    if summary >= 0 {
+        s.summary = copy d.nodes[summary].text
+        if s.summary.bytes().len > 1024 || scalars(s.summary) > 240 {
+            return refused("site-data-limit")
+        }
+        if text_error(s.summary, false) != "" { return refused("site-data-text") }
+    }
+    let description = optional(d, 0, "description", "string")
+    if description == -2 { return refused("site-data-field") }
+    if description >= 0 {
+        s.description = copy d.nodes[description].text
+        if s.description.bytes().len > 8192 { return refused("site-data-limit") }
+        if text_error(s.description, true) != "" { return refused("site-data-text") }
+    }
+    let changes = optional(d, 0, "changes", "string")
+    if changes == -2 { return refused("site-data-field") }
+    if changes >= 0 {
+        s.changes = copy d.nodes[changes].text
+        if s.changes.bytes().len > 16384 { return refused("site-data-limit") }
+        if text_error(s.changes, true) != "" { return refused("site-data-text") }
+    }
+    let upstream = optional(d, 0, "upstream_url", "string")
+    if upstream == -2 { return refused("site-data-field") }
+    if upstream >= 0 {
+        s.upstream_url = copy d.nodes[upstream].text
+        if url_error(s.upstream_url) != "" { return refused("site-data-url") }
+    }
+    let published = optional(d, 0, "published_at", "string")
+    if published == -2 { return refused("site-data-field") }
+    if published >= 0 {
+        s.published_at = meta.utc(d.nodes[published].text)
+        if s.published_at < 0 || s.published_at > now { return refused("site-data-time") }
+    }
+    let listed = optional(d, 0, "sources", "array")
+    if listed == -2 { return refused("site-data-field") }
+    if listed >= 0 {
+        let records = json.children(d, listed)
+        if records.len > 16 { return refused("site-data-limit") }
+        for id in records {
+            let record = source(d, id)
+            if record.error != "" { return refused(record.error) }
+            if url_error(record.repository) != "" { return refused("site-data-url") }
+            if text_error(record.name, false) != "" { return refused("site-data-text") }
+            var width = -1
+            if record.algorithm == "sha1" { width = 40 }
+            if record.algorithm == "sha256" { width = 64 }
+            if !schema.digest(record.sha256) || width < 0 || !hex(record.commit, width) {
+                return refused("site-data-source")
+            }
+            (mut s.sources).push(record)
+        }
+    }
+    s
+}
+
+/// The sidecar names the authenticated manifest's own identity, slot included.
+pub fn identity(s: Sidecar, manifest: literal.Data) -> str {
+    if s.name != schema.string(manifest, 0, "name") ||
+        s.version != schema.string(manifest, 0, "version") ||
+        s.architecture != schema.string(manifest, 0, "arch") ||
+        s.slot != schema.string(manifest, 0, "slot") {
+        return "site-data-identity"
+    }
+    ""
+}
+
+/// The sidecar names the exact signed manifest object it describes.
+pub fn binding(s: Sidecar, manifest_digest: str) -> str {
+    if s.manifest_sha256 != manifest_digest { return "site-data-binding" }
+    ""
+}
+
+/// Each source reference names one of the manifest's own source records by name and digest, once.
+pub fn sources(s: Sidecar, manifest: literal.Data) -> str {
+    let records = literal.children(manifest, literal.field(manifest, 0, "sources"))
+    for i in 0..s.sources.len {
+        var found = false
+        for r in records {
+            if schema.string(manifest, r, "name") == s.sources[i].name &&
+                schema.string(manifest, r, "sha256") == s.sources[i].sha256 {
+                found = true
+            }
+        }
+        if !found { return "site-data-source" }
+        for j in 0..i {
+            if s.sources[j].name == s.sources[i].name &&
+                s.sources[j].sha256 == s.sources[i].sha256 {
+                return "site-data-source"
+            }
+        }
+    }
+    ""
+}
