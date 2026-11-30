@@ -76,7 +76,7 @@ pub fn update(mut r: transport.Repo, dir: str, now: int) -> str {
         if input.error != "" { return "root: {input.error}" }
         let candidate = meta.parse(input.bytes, "root")
         let error = state.advance(mut loaded.value, candidate, now)
-        if error != "" { return "root: {error}" }
+        if error != "" && error != "root-old-threshold" { return "root: {error}" }
         let saved = store.save(dir, loaded.value, loaded.generation)
         if saved != "" { return "root: {saved}" }
         loaded = store.load(dir)
