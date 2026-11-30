@@ -192,10 +192,31 @@ A package names compiled registry entries (`src/registry`), never ids or paths:
   - An id used by another name refuses `account-id-conflict`.
   - An identical existing account is adopted.
   - Accounts are never deleted. They stay recorded after their package leaves.
+  - A plan that places a package's file at `etc/passwd`, `etc/group` or
+    `etc/shadow` and also changes that file for an account refuses
+    `account-file-planned PATH` before staging. A package that ships these texts
+    installs in a transaction of its own, before the packages that name accounts.
+    The accounts then append to its text, and a later version with a new text is
+    written beside the live file as a proposal (X9), never over it.
 - `directory`: an owned directory with the registry's mode and owner. Missing
   ancestors are made 0755 by root and owned with it. On removal it goes only when
   empty.
 - `cache`: recorded as pending in the next generation and never executed.
+
+The registry's entries for PAX:
+
+| Kind | Name | Entry |
+|---|---|---|
+| account | `root` | `root:x:0:0:root:/:/bin/pelt`, group `root:x:0:` |
+| account | `lobo` | `lobo:x:990:990:lobo:/srv/lobo:/bin/false`, group `lobo:x:990:` |
+| account | `burrowd` | `burrowd:x:989:989:burrowd:/nonexistent:/bin/false`, group `burrowd:x:989:` |
+| directory | `var-log` | `var/log`, 0755, owner 0, group 0 |
+| directory | `var-run` | `var/run`, 0755, owner 0, group 0 |
+
+`root` and `lobo` are byte-equal to PAX's base passwd and group texts, so a root
+holding them adopts both. Id 1000 is the first user an installer makes and is
+never allocated here. The `test-daemon`, `test-spool` and `test-index` entries
+exist for the transaction tests.
 
 ## X8 — Failpoints
 
