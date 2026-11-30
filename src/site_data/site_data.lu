@@ -63,9 +63,6 @@ fn shape_error(d: json.Data) -> str {
         var level = 1
         if d.nodes[i].parent >= 0 { level = depth[d.nodes[i].parent] + 1 }
         (mut depth).push(level)
-        if (d.nodes[i].kind == "object" || d.nodes[i].kind == "array") && level > 4 {
-            return "site-data-limit"
-        }
     }
     ""
 }
