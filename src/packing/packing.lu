@@ -3,6 +3,7 @@
 use payload
 use literal
 use schema
+use setid as setid_rule
 use version
 use std.str as text
 use std.x.crypto.sha2 as sha2
@@ -13,6 +14,7 @@ struct Walk {
     targets: List[str],
     error: str,
     limit: int,
+    setid: bool,
 }
 
 fn walk(root: str, parent: str, depth: int, mut w: Walk) {
@@ -32,7 +34,16 @@ fn walk(root: str, parent: str, depth: int, mut w: Walk) {
         if w.entries.len >= 100000 { w.error = "entry-limit"; return }
         if w.entries.len >= w.limit { w.error = "node-limit"; return }
         let s = fs_lstat("{root}/{path}") else |_| { w.error = "pack-stat"; return }
-        if s[4] > 511 { w.error = "set-id-mode"; return }
+        if setid_rule.has_bits(s[4]) {
+            // F5.1: only under a template that declares setid, and only a regular file
+            // on the compiled list; owners are normalized to 0 below.
+            var source_kind = "other"
+            if s[0] == 0 { source_kind = "file" }
+            if !w.setid || !setid_rule.allowed(path, source_kind, s[4], 0, 0) {
+                w.error = "set-id-mode"
+                return
+            }
+        }
         var kind = ""
         var target = ""
         var length = 0
@@ -270,9 +281,12 @@ fn emit_bytes(mut w: Writer, b: List[byte]) -> bool {
     true
 }
 
-fn header_error(h: Header) -> str {
+fn header_error(h: Header, setid: bool) -> str {
     if !payload.allowed_path(h.path) { return "bad-path" }
-    if h.mode < 0 || h.mode > 511 { return "set-id-mode" }
+    if h.mode < 0 { return "set-id-mode" }
+    if setid_rule.has_bits(h.mode) && !(setid && setid_rule.allowed(h.path, h.kind, h.mode, 0, 0)) {
+        return "set-id-mode"
+    }
     if h.length < 0 { return "payload-length" }
     if h.epoch < 0 { return "writer-time" }
     if !(h.kind == "file" || h.kind == "dir" || h.kind == "symlink" || h.kind == "hardlink") {
@@ -326,7 +340,7 @@ pub fn writer_begin(mut w: Writer, h: Header) -> str {
     let blocked = writer_live(mut w)
     if blocked != "" { return blocked }
     if w.open { return writer_fail(mut w, "writer-state") }
-    let invalid = header_error(h)
+    let invalid = header_error(h, w.profile.setid)
     if invalid != "" { return writer_fail(mut w, invalid) }
     if w.entries.len >= w.profile.max_entries { return writer_fail(mut w, "entry-limit") }
     if h.length > w.profile.max_data_bytes - w.data_bytes {
@@ -495,6 +509,7 @@ pub fn pack(root: str, template: literal.Data, outdir: str, epoch: int) -> str {
         targets: List[str](),
         error: "",
         limit,
+        setid: schema.declares_setid(template, 0),
     }
     walk(root, "", 0, mut w)
     if w.error != "" { return w.error }
@@ -531,7 +546,9 @@ pub fn pack(root: str, template: literal.Data, outdir: str, epoch: int) -> str {
     var error = ""
     var records = Text { bytes: List[byte](), error: "" }
     add(mut records, "[")
-    var sink = writer_start(fd, payload.package_profile())
+    var profile = payload.package_profile()
+    if w.setid { profile = payload.setid_profile() }
+    var sink = writer_start(fd, profile)
     var buffer = List[byte]()
     for i in 0..w.entries.len {
         var e = copy w.entries[i]
