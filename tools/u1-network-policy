@@ -76,7 +76,7 @@ class Policy:
         return isinstance(dst,tuple) and len(dst)==2 and type(dst[1]) is int and dst[0] in self.addresses and dst[1]==443 and self.created<=now<self.expires
 
 # Rule identities in rendered order; every rule carries exactly one anonymous counter.
-RULE_IDS={'redirect':['client_redirect'],
+RULE_IDS={'divert':['client_redirect'],
  'out':['out_lo_established','client_dns_udp','client_dns_tcp','client_gate','dns_upstream_udp','dns_upstream_tcp','gate_upstream','out_denied'],
  'inbound':['in_dns_udp','in_dns_tcp','in_gate','in_lo_established','in_gate_reply','in_dns_reply_udp','in_dns_reply_tcp','in_denied'],
  'forwarding':[]}
@@ -88,7 +88,7 @@ def nft(policy,now=None):
     return f'''# U1 N1 lease {now} {policy.expires} addresses {','.join(policy.addresses)}{marker}
 table inet u1_{policy.take[:12]} {{
  set peers {{ type ipv4_addr; flags timeout; elements = {{ {peers} }}; }}
- chain redirect {{ type nat hook output priority dstnat; policy accept;
+ chain divert {{ type nat hook output priority dstnat; policy accept;
   meta skuid 0 ip daddr @peers tcp dport 443 counter meta mark set 21825 redirect to :15001;
  }}
  chain out {{ type filter hook output priority filter; policy drop;
@@ -123,8 +123,8 @@ class StandIn:
     def __init__(self,text,check_ids=True):
         lines=text.splitlines();m=re.fullmatch(r'# U1 N1 lease ([0-9]+) ([0-9]+) addresses ([0-9.,]+)( qualification-only)?',lines[0])
         if not m:raise Refused('stand-in lease')
-        self.start,self.end=int(m[1]),int(m[2]);self.peers=set(m[3].split(','));self.chains={'redirect':[],'out':[],'inbound':[],'forwarding':[]};self.hits={};self.defaults={};section=None;seen=set()
-        expected={'redirect':('nat','output','dstnat'),'out':('filter','output','filter'),'inbound':('filter','input','filter'),'forwarding':('filter','forward','filter')}
+        self.start,self.end=int(m[1]),int(m[2]);self.peers=set(m[3].split(','));self.chains={'divert':[],'out':[],'inbound':[],'forwarding':[]};self.hits={};self.defaults={};section=None;seen=set()
+        expected={'divert':('nat','output','dstnat'),'out':('filter','output','filter'),'inbound':('filter','input','filter'),'forwarding':('filter','forward','filter')}
         for line in lines[1:]:
             line=line.strip()
             if line.startswith('table inet '):
@@ -210,7 +210,7 @@ class StandIn:
     def counts(self):return {name:self.hits.get((chain,index),0) for chain,ids in RULE_IDS.items() for index,name in enumerate(ids)}
     def output(self,packet,now):
         packet=dict(packet)
-        if self.first('redirect',packet,now)=='redirect':
+        if self.first('divert',packet,now)=='redirect':
             packet.update(ip='127.0.0.1',port=15001,loopback=True)
             return 'redirect' if (self.first('out',packet,now) or self.default)=='accept' else 'drop'
         return self.first('out',packet,now) or self.default
