@@ -1,0 +1,103 @@
+{
+  "now": "2026-11-03T00:00:00Z",
+  "cases": [
+    {
+      "name": "expired-timestamp",
+      "repository": "expired-timestamp",
+      "refusal": "expired-timestamp",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "expired-snapshot",
+      "repository": "expired-snapshot",
+      "refusal": "expired-snapshot",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "expired-targets",
+      "repository": "expired-targets",
+      "refusal": "expired-targets",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "expired-root",
+      "repository": "expired-root",
+      "refusal": "expired-root",
+      "now": "2026-11-05T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "rollback-snapshot",
+      "repository": "rollback-snapshot",
+      "refusal": "rollback-snapshot",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": true
+    },
+    {
+      "name": "self-selected-later-root",
+      "repository": "self-selected-later-root",
+      "refusal": "root-old-threshold",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "unbound-buildinfo",
+      "repository": "unbound-buildinfo",
+      "refusal": "buildinfo-hash",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "manifest-name",
+      "repository": "manifest-name",
+      "refusal": "target-identity",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "manifest-version",
+      "repository": "manifest-version",
+      "refusal": "target-identity",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "manifest-architecture",
+      "repository": "manifest-architecture",
+      "refusal": "target-identity",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "manifest-syntax",
+      "repository": "manifest-syntax",
+      "refusal": "expression",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "manifest-schema",
+      "repository": "manifest-schema",
+      "refusal": "missing-field",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "tampered-manifest",
+      "repository": "tampered-manifest",
+      "refusal": "target-hash",
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    },
+    {
+      "name": "unknown-kind",
+      "repository": "unknown-kind",
+      "refusal": null,
+      "now": "2026-11-03T00:00:00Z",
+      "seed": false
+    }
+  ]
+}
