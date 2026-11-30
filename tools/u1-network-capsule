@@ -3,6 +3,21 @@
 No namespace creation, process launch, rule application or dispatch CLI.
 LinuxCaps is NEVER instantiated by offline tests: a fake adapter exercises
 ordering/refusals. Actual use requires separately approved N1 dispatcher.
+
+Lifecycle and stop. The namespace-owning parent keeps only SETGID and SETUID
+(drop_keep_setid) until its last child has started, each child takes its uid
+with become(), and the parent then drops everything (drop_all). It keeps no
+capability afterwards, CAP_KILL included, so the kernel refuses its signal to a
+child of another uid (EPERM), and it never signals a server. Each server is
+stopped by a stop agent running under the server's own uid. The supervisor
+reads the server's pid, start time (field 22 of /proc/PID/stat) and uid (the
+four Uid values of /proc/PID/status) and sends them to the agent. The agent
+reads the same three from /proc itself and sends SIGTERM only when all three
+match and the uid is its own; otherwise it signals nothing and says so. The
+supervisor reaps each server itself and verifies exit 0 and exactly one end
+line with reason SIGTERM. On a failure, a signal the parent may not send is
+recorded, never raised, and the stop record is always written. The same-uid
+stop note in notes/ gives the kernel rule and the evidence.
 """
 import re,sys
 
@@ -27,7 +42,8 @@ def clear_bounding(adapter):
 
 def drop_all(adapter):
     """Only after listener binding + uid assignment; one call in EACH child
-    before its exec/barrier release. No parent retains a privileged updater.
+    before its exec/barrier release. No parent retains a privileged updater or
+    CAP_KILL.
     """
     clear_bounding(adapter)
     adapter.capset_zero()
@@ -41,7 +57,9 @@ def drop_keep_setid(adapter):
     bound and before any child starts. Bounding and ambient are cleared, so no
     exec can regain anything; only SETGID and SETUID stay permitted and effective,
     which is exactly what become() needs in each child. The parent calls drop_all
-    after its last child has started.
+    after its last child has started. From then on it is uid 0 with no capability,
+    and the kernel refuses its signal to a child of another uid (EPERM): it never
+    signals a server; the server's stop agent does (see the module docstring).
     """
     clear_bounding(adapter)
     adapter.capset_keep(SETID_MASK)
@@ -59,6 +77,8 @@ def become(adapter,uid,gid):
     supplementary groups, all three gids, all three uids, then nothing left.
     Leaving uid 0 clears permitted/effective in the kernel; capset_zero also
     covers a child that stays uid 0. Verified from status, never assumed.
+    A server's stop agent takes the server's uid here too, so the kernel lets it
+    signal processes of that uid and no others; it holds no capability either.
     """
     uid=check_id(uid);gid=check_id(gid)
     adapter.setgroups_empty();adapter.setresgid(gid);adapter.setresuid(uid)
