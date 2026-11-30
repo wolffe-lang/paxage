@@ -297,6 +297,37 @@ def simple(name, version='1-1', requires=(), path=None, body=None):
     return Package(name, version, files, requires=requires)
 
 
+# X7 with PAX's own texts: the base archive's passwd and group, and the digests of
+# the texts PAX images ship (the base text with burrowd's two lines appended).
+BASE_PASSWD = (ROOT / 'tests/accounts/base-passwd').read_bytes()
+BASE_GROUP = (ROOT / 'tests/accounts/base-group').read_bytes()
+IMAGE_PASSWD = 'cd19e47dc3604218461175850cbdb2b7bd7d021a4d5046554615cec862b24e55'
+IMAGE_GROUP = '70d8f72592f813ca7fd8f36facf6b16a34dfdb23b472f8833ab88271e31d2714'
+
+
+def base_files(version='1-1'):
+    # Ships the account texts as configs and names no account (X7). 1-2 adds a line to each.
+    extra = (b'games:x:5:60:games:/usr/games:/bin/false\n', b'games:x:60:\n') if version != '1-1' else (b'', b'')
+    files = {'etc': ('dir', 0o755), 'etc/passwd': ('file', 0o644, BASE_PASSWD + extra[0]),
+             'etc/group': ('file', 0o644, BASE_GROUP + extra[1])}
+    return Package('base-files', version, files, configs=['etc/passwd', 'etc/group'])
+
+
+def base_universe():
+    need = [dep('base-files')]
+    burrow = simple('burrow', requires=need)
+    burrow.actions = [('account', 'burrowd'), ('directory', 'var-run')]
+    lobo = simple('lobo', requires=need)
+    lobo.actions = [('account', 'root'), ('account', 'lobo')]
+    daemon = simple('daemon-user', requires=need)
+    daemon.actions = [('account', 'test-daemon')]
+    return [base_files(), burrow, lobo, daemon]
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 class Repo:
     def __init__(self, work):
         self.work = work
@@ -773,6 +804,88 @@ def install_account_conflict(r):
     refused(pxg('install', '--root', root, 'alpha', '--now', NOW), 'install-account-conflict', 1,
             'account-conflict test-daemon')
     check(tree_digest(root) == before, 'install-account-conflict-no-writes')
+
+
+@row('install-base-accounts')
+def install_base_accounts(r):
+    # The base texts first, in a transaction of their own; burrowd then appends to them, giving the image's text.
+    r.repo.publish(universe() + base_universe())
+    try:
+        root = r.ready('install-base-accounts', 'base-files')
+        ok(pxg('install', '--root', root, 'burrow', '--now', NOW), 'install-base-accounts',
+           last='install ok generation=2')
+        check(sha(root / 'etc/passwd') == IMAGE_PASSWD, 'install-base-accounts-passwd',
+              repr((root / 'etc/passwd').read_bytes()))
+        check(sha(root / 'etc/group') == IMAGE_GROUP, 'install-base-accounts-group',
+              repr((root / 'etc/group').read_bytes()))
+        st = os.lstat(root / 'var/run')
+        check(stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o755
+              and (not PRIVILEGED or (st.st_uid == 0 and st.st_gid == 0)), 'install-base-accounts-var-run',
+              f'mode={oct(st.st_mode)} uid={st.st_uid} gid={st.st_gid}')
+        s = status(root) or {}
+        check({'name': 'burrowd', 'uid': 989, 'gid': 989, 'package': 'burrow'} in s.get('accounts', []),
+              'install-base-accounts-recorded', json.dumps(s.get('accounts')))
+        ok(pxg('verify', '--root', root), 'install-base-accounts-verify', last='verify ok')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('upgrade-base-text-proposal')
+def upgrade_base_text_proposal(r):
+    # After accounts append, a new base text is proposed beside the live one (X9), never written over it.
+    r.repo.publish(universe() + base_universe())
+    try:
+        root = r.ready('upgrade-base-text-proposal', 'base-files', 'burrow')
+        r.repo.publish(universe() + base_universe() + [base_files('1-2')])
+        ok(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-base-text-proposal', last='upgrade ok generation=3')
+        check(sha(root / 'etc/passwd') == IMAGE_PASSWD and sha(root / 'etc/group') == IMAGE_GROUP,
+              'upgrade-base-text-proposal-live-kept')
+        new = base_files('1-2').files
+        check((root / 'etc/passwd.paxage-new').read_bytes() == new['etc/passwd'][2]
+              and (root / 'etc/group.paxage-new').read_bytes() == new['etc/group'][2],
+              'upgrade-base-text-proposal-written')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('install-base-adopts')
+def install_base_adopts(r):
+    # root and lobo are already in the base text: adopted, the text unchanged.
+    r.repo.publish(universe() + base_universe())
+    try:
+        root = r.ready('install-base-adopts', 'base-files')
+        ok(pxg('install', '--root', root, 'lobo', '--now', NOW), 'install-base-adopts',
+           last='install ok generation=2')
+        check((root / 'etc/passwd').read_bytes() == BASE_PASSWD and (root / 'etc/group').read_bytes() == BASE_GROUP,
+              'install-base-adopts-unchanged')
+        s = status(root) or {}
+        got = s.get('accounts', [])
+        check({'name': 'root', 'uid': 0, 'gid': 0, 'package': 'lobo'} in got
+              and {'name': 'lobo', 'uid': 990, 'gid': 990, 'package': 'lobo'} in got,
+              'install-base-adopts-recorded', json.dumps(got))
+    finally:
+        r.repo.publish(universe())
+
+
+@row('install-account-file-planned')
+def install_account_file_planned(r):
+    # One plan that places etc/passwd and adds an account to it refuses before staging; two transactions work.
+    r.repo.publish(universe() + base_universe())
+    try:
+        root = r.ready('install-account-file-planned')
+        before = tree_digest(root)
+        refused(pxg('install', '--root', root, 'daemon-user', '--now', NOW), 'install-account-file-planned', 1,
+                'account-file-planned etc/passwd')
+        check(tree_digest(root) == before, 'install-account-file-planned-no-writes')
+        ok(pxg('install', '--root', root, 'base-files', '--now', NOW), 'install-account-file-planned-base',
+           last='install ok generation=1')
+        ok(pxg('install', '--root', root, 'daemon-user', '--now', NOW), 'install-account-file-planned-after',
+           last='install ok generation=2')
+        passwd = (root / 'etc/passwd').read_bytes()
+        check(passwd.startswith(BASE_PASSWD) and passwd[len(BASE_PASSWD):].startswith(b'test-daemon:x:901:901:'),
+              'install-account-file-planned-appends', repr(passwd))
+    finally:
+        r.repo.publish(universe())
 
 
 @row('install-noop')
