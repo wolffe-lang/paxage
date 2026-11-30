@@ -121,7 +121,7 @@ in order, each followed by its named hook (X8):
    - mkdir shallowest-first, then directory metadata changes;
    - file and symlink puts: a same-directory temporary `.paxage-t<N>-<i>`,
      content checked against the planned SHA-256, owner then mode by handle
-     (the owner first, so a set-ID bit is never on a file that is not yet root's;
+     (the file's owner first, so a set-ID bit is never on a file that is not yet root's;
      a logical root applies the mode without set-ID bits), fsync, rename over the
      name (X3), fsync of the parent;
    - hard links, as a temporary link renamed into place;
