@@ -358,18 +358,62 @@ def edges(d):
     assert list(bytes_out.iterdir())==[],'F2-byte-preflight-no-output'
     print('PASS F6-packer-CLI-modes-auth-cumulative-edges exit=0',flush=True)
 
+def setid_rows(d):
+    # FORMAT F5.1 and F6.4: a set-ID program is packed, read and staged only as a declared
+    # feature on the compiled list; every other set-ID mode keeps its refusal.
+    plain=ROOT/'tests/manifests/valid.manifest'
+    feature=d/'setid-template.manifest'
+    feature.write_text(plain.read_text().replace('features: []','features: ["setid"]'))
+    def source_with(name,files):
+        src=d/name;(src/'bin').mkdir(parents=True)
+        for path,mode,link in files:
+            if link: os.link(src/link,src/path)
+            else:(src/path).write_bytes(path.encode()+b'\n');(src/path).chmod(mode)
+        return src
+    out=d/'setid-out';out.mkdir()
+    su=source_with('setid-source',[('bin/su',0o4755,None)])
+    invoke(['pack',su,plain,out,'--epoch',0],1,'set-id-mode')
+    assert list(out.iterdir())==[],'F5.1-pack-needs-feature-no-output'
+    for name,files in [('setid-unlisted',[('bin/env',0o4755,None)]),
+                       ('setid-mode',[('bin/su',0o4711,None)]),
+                       ('setid-link',[('bin/su',0o4755,None),('bin/su2',0,'bin/su')])]:
+        invoke(['pack',source_with(name,files),feature,out,'--epoch',0],1,'set-id-mode')
+        assert list(out.iterdir())==[],('F5.1-pack-refusal-no-output',name)
+    invoke(['pack',su,feature,out,'--epoch',0])
+    path=out/'sample-1-1.payload.tar';m=out/'sample-1-1.manifest'
+    assert 'path: "bin/su", type: "file", mode: 2541, owner: 0, group: 0,' in m.read_text(),'F5.1-pack-records-setid'
+    verify(path,manifest=m)
+    verify(path)
+    rows=json.loads(invoke(['list-payload',path,'--length',path.stat().st_size,'--json']).stdout)
+    assert [r['mode'] for r in rows if r['path']=='bin/su']==[2541],('F6.4-list-setid',rows)
+    into=d/'setid-stage';into.mkdir(mode=0o700)
+    invoke(stage_args(path,m,into))
+    assert (into/'bin/su').stat().st_mode&0o7777==0o755,'F6.4-stage-without-set-id-bits'
+    # A manifest that does not declare the feature cannot carry the record.
+    undeclared=d/'setid-undeclared.manifest'
+    undeclared.write_text(m.read_text().replace('features: ["setid"]','features: []').replace('mode: 2541','mode: 493'))
+    verify(path,'inventory-mismatch',manifest=undeclared)
+    # The reader alone: a listed root-owned set-ID entry is read; any other is refused by name.
+    listed=d/'setid-listed.tar';listed.write_bytes(archive((header(b'bin',b'5'),b''),(header(b'bin/su',b'0',2,0o4755),b'su')))
+    verify(listed)
+    for name,h in [('unlisted',header(b'bin/env',b'0',0,0o4755)),('sticky',header(b'bin/su',b'0',0,0o1755)),
+                   ('directory',header(b'bin/su',b'5',0,0o4755))]:
+        hostile=d/f'setid-{name}.tar';hostile.write_bytes(archive((header(b'bin',b'5'),b''),(h,b'')))
+        verify(hostile,'set-id-mode')
+    print('PASS F5.1-F6.4-setid-pack-read-stage exit=0',flush=True)
+
 def main():
     with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'],prefix='payload-') as temp:
         d=Path(temp)
         if '--roundtrip-only' in sys.argv:
             if '--fuzz' in sys.argv: raise SystemExit('FAIL bounded-payload-cannot-fuzz')
-            roundtrip(d)
+            roundtrip(d);setid_rows(d)
         else:
             if not sys.platform.startswith('linux'): raise SystemExit('FAIL payload-growth-requires-capped-Linux')
             import resource
             cap=resource.getrlimit(resource.RLIMIT_AS)[0]
             if cap==resource.RLIM_INFINITY or cap>2147483648: raise SystemExit('FAIL payload-growth-requires-2GiB-cap')
-            valid=vectors(d);roundtrip(d);edges(d)
+            valid=vectors(d);roundtrip(d);setid_rows(d);edges(d)
             if '--fuzz' in sys.argv:fuzz(d,valid)
     subprocess.run([sys.executable, '-I', str(ROOT/'tools/check-archive-sink')], check=True)
     print('PASS payload-cli-e2e exit=0',flush=True)
