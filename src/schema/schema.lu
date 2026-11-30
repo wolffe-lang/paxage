@@ -165,7 +165,7 @@ fn symlink(pathname: str, target: str) -> bool {
     true
 }
 
-fn files(d: literal.Data, n: int, configs: int, setid: bool) -> str {
+fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str {
     let cs = literal.children(d, n)
     var names = List[str]()
     var set_id_records = 0
@@ -223,7 +223,7 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool) -> str {
             }
         }
     }
-    if setid && set_id_records == 0 { return "feature-unused" }
+    if used && setid && set_id_records == 0 { return "feature-unused" }
     for c in cs {
         let a = string(d, c, "path")
         if string(d, c, "type") != "dir" {
@@ -249,7 +249,14 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool) -> str {
 }
 
 /// Validate every manifest field, including inventory and non-executable actions.
-pub fn manifest(d: literal.Data, n: int) -> str {
+pub fn manifest(d: literal.Data, n: int) -> str { manifest_with(d, n, true) }
+
+/// A pack template (CLI C4): a manifest whose files are placeholders the packer
+/// replaces, so a declared setid feature need not be used yet. The packed
+/// manifest is held to manifest(), feature-unused included.
+pub fn template(d: literal.Data, n: int) -> str { manifest_with(d, n, false) }
+
+fn manifest_with(d: literal.Data, n: int, used: bool) -> str {
     let e = shape(
         d,
         n,
@@ -328,6 +335,7 @@ pub fn manifest(d: literal.Data, n: int) -> str {
         literal.field(d, n, "files"),
         literal.field(d, n, "configs"),
         declares_setid(d, n),
+        used,
     )
     if f != "" { return f }
     for c in literal.children(d, literal.field(d, n, "actions")) {
