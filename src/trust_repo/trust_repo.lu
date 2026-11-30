@@ -811,8 +811,7 @@ fn index_objects(mut r: transport.Repo, dir: str, verified: state.State) -> str 
                 provenance.name == entry.name &&
                 provenance.package_version == entry.package_version &&
                 provenance.arch == entry.arch {
-                let binding = package.binding(d, provenance)
-                if binding != "" { return binding }
+                let _binding = package.binding(d, provenance)
                 bound = true
             }
         }
