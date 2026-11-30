@@ -3,10 +3,15 @@
 No socket creation at import or in parser/admit. admit's supplied opener is a
 stand-in test boundary; production admission uses durable_admit and the sealed
 network namespace/uid/rules/lease proofs (dispatcher still pending approval).
+serve() accepts on a listener the caller has already bound; only SocketNet
+connects upstream, and nothing offline instantiates it.
 Never log wire buffers: ClientHello contains random/key-share public fields.
 """
+import ipaddress, struct
 HELLO_CAP=65536
 RECORD_CAP=16384
+CHUNK=RECORD_CAP+5;READ_SECONDS=3.0;CONNECT_SECONDS=2.0;ACTIVE_SECONDS=60;MAX_CONNECTIONS=16
+SOL_IP=0;SO_ORIGINAL_DST=80;AF_INET=2
 
 class Refused(ValueError):pass
 
@@ -107,3 +112,104 @@ def relay_chunk(data,sender,budget,budget_dir):
     if type(data) is not bytes or len(data)>65536:raise Refused('bounded relay chunk')
     budget.forward(len(data));budget.persist(budget_dir);sender(data)
     return len(data)
+
+def original_dst(raw):
+    """sockaddr_in from SO_ORIGINAL_DST: host-order family, port, IPv4, zero pad."""
+    if type(raw) is not bytes or len(raw)!=16:raise Refused('original destination shape')
+    if struct.unpack('=H',raw[:2])[0]!=AF_INET or any(raw[8:]):raise Refused('original destination family')
+    return str(ipaddress.IPv4Address(raw[4:8])),struct.unpack('!H',raw[2:4])[0]
+
+def exact_opener(net,dst):
+    """The only upstream opener: the recorded original destination, nothing else."""
+    def opener(target):
+        if target!=dst:raise Refused('opener target is not the original destination')
+        return net.connect(target,CONNECT_SECONDS)
+    return opener
+
+def read_hello(net,conn,deadline):
+    parser=ClientHello();raw=b''
+    while True:
+        left=deadline-net.monotonic()
+        if left<=0 or not net.wait([conn],left):raise Refused('ClientHello read bound')
+        data=conn.recv(min(CHUNK,HELLO_CAP-len(raw)+1))
+        if not data:raise Refused('client closed before ClientHello')
+        raw+=data;value=parser.feed(data)
+        if value is not None:return raw,value
+
+def relay(net,conn,upstream,budget,budget_dir,deadline,record):
+    while True:
+        left=deadline-net.monotonic()
+        if left<=0:return 'active window end'
+        for side in net.wait([conn,upstream],left):
+            data=side.recv(CHUNK)
+            if not data:return 'client closed' if side is conn else 'upstream closed'
+            if side is conn:relay_chunk(data,upstream.sendall,budget,budget_dir);record['up_bytes']+=len(data)
+            else:relay_chunk(data,conn.sendall,budget,budget_dir);record['down_bytes']+=len(data)
+
+def handle(conn,net,policy,budget,budget_dir,until):
+    """One connection to (record, stop). A refusal closes the client with
+    nothing sent. stop is True when the ledger may be ahead of its receipts."""
+    start=net.monotonic();stage=['admit'];before=budget.attempts;stop=False;upstream=None
+    record=dict(original_dst=None,sni=None,verdict='refused',reason=None,outcome='closed',hello_bytes=0,hello_records=0,attempt=None,up_bytes=0,down_bytes=0,seconds=0.0)
+    try:
+        conn.settimeout(READ_SECONDS)
+        try:dst=original_dst(conn.getsockopt(SOL_IP,SO_ORIGINAL_DST,16))
+        except OSError:raise Refused('no original destination')
+        record['original_dst']='%s:%d'%dst
+        if not policy.permits(dst,net.time()):raise Refused('original destination/DNS lease')
+        raw,value=read_hello(net,conn,start+READ_SECONDS)
+        record.update(sni=value['sni'],hello_bytes=len(raw),hello_records=value['records'])
+        exact=exact_opener(net,dst)
+        def opener(target):
+            stage[0]='connect';sock=exact(target);stage[0]='send';return sock
+        _,upstream=durable_admit(raw,policy,dst,net.time(),int(net.monotonic()),ACTIVE_SECONDS,budget,budget_dir,opener)
+        record.update(verdict='admitted',attempt=budget.attempts,outcome='relayed')
+        record['reason']=relay(net,conn,upstream,budget,budget_dir,min(start+ACTIVE_SECONDS,until),record)
+    except ValueError as error:
+        # Every module's Refused is a ValueError; the budget's come from the policy module.
+        if record['verdict']=='admitted':record['reason']='relay stopped: '+str(error)
+        else:
+            record['reason']=str(error)
+            if stage[0]=='admit' and budget.attempts!=before:record['outcome']='reservation-unpersisted';stop=True
+    except OSError as error:
+        if record['verdict']=='admitted':record['reason']='relay error errno %s'%error.errno
+        elif stage[0]=='admit':record.update(outcome='budget-persist-failed',reason='budget persist errno %s'%error.errno);stop=True
+        elif stage[0]=='connect':record.update(verdict='admitted',attempt=budget.attempts,outcome='upstream-unreachable',reason='connect timeout' if isinstance(error,TimeoutError) else 'connect errno %s'%error.errno)
+        else:record.update(verdict='admitted',attempt=budget.attempts,outcome='send-failed',reason='upstream send errno %s'%error.errno)
+    finally:
+        try:
+            if upstream is not None:upstream.close()
+        finally:conn.close()
+    record['seconds']=round(net.monotonic()-start,3)
+    return record,stop
+
+def serve(listener,net,policy,budget,budget_dir,record,until,max_connections=MAX_CONNECTIONS):
+    """Single-threaded and bounded: stops at `until` (net.monotonic seconds),
+    after max_connections, or when a reservation could not be persisted."""
+    handled=0
+    while handled<max_connections:
+        left=until-net.monotonic()
+        if left<=0 or not net.wait([listener],left):
+            if net.monotonic()>=until:break
+            continue
+        conn,_=listener.accept();handled+=1
+        value,stop=handle(conn,net,policy,budget,budget_dir,until);record(value)
+        if stop:break
+    return handled
+
+class SocketNet:
+    """Native adapter, used only inside the owned namespace by the gate's own
+    uid. Connects by address only (no name lookup). Never instantiated offline."""
+    def __init__(self):
+        import select,socket,time
+        self.select=select;self.socket=socket;self.clock=time
+    def monotonic(self):return self.clock.monotonic()
+    def time(self):return int(self.clock.time())
+    def wait(self,socks,timeout):return self.select.select(socks,[],[],max(0.0,timeout))[0]
+    def connect(self,dst,timeout):
+        sock=self.socket.socket(self.socket.AF_INET,self.socket.SOCK_STREAM)
+        try:
+            sock.settimeout(timeout);sock.connect(dst);sock.settimeout(None)
+        except BaseException:
+            sock.close();raise
+        return sock
