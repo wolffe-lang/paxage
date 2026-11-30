@@ -379,6 +379,8 @@ def setid_rows(d):
                        ('setid-link',[('bin/su',0o4755,None),('bin/su2',0,'bin/su')])]:
         invoke(['pack',source_with(name,files),feature,out,'--epoch',0],1,'set-id-mode')
         assert list(out.iterdir())==[],('F5.1-pack-refusal-no-output',name)
+    invoke(['pack',source_with('setid-none',[('bin/su',0o755,None)]),feature,out,'--epoch',0],1,'feature-unused')
+    assert list(out.iterdir())==[],'F5.1-pack-unused-no-output'
     invoke(['pack',su,feature,out,'--epoch',0])
     path=out/'sample-1-1.payload.tar';m=out/'sample-1-1.manifest'
     assert 'path: "bin/su", type: "file", mode: 2541, owner: 0, group: 0,' in m.read_text(),'F5.1-pack-records-setid'
