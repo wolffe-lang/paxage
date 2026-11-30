@@ -11,12 +11,12 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / 'tests/trust/independent'
 CASES = [
-    ('root-new-only', 'root-old-threshold', 'index-pinned-root-chain'),
-    ('rollback-snapshot', 'rollback-snapshot', 'index-rollback-snapshot'),
-    ('root-expired', 'expired-root', 'index-expired-root'),
-    ('freeze-timestamp', 'expired-timestamp', 'index-expired-timestamp'),
-    ('freeze-snapshot', 'expired-snapshot', 'index-expired-snapshot'),
-    ('freeze-targets', 'expired-targets', 'index-expired-targets'),
+    ('root-new-only', 'root: root-old-threshold', 'index-pinned-root-chain'),
+    ('rollback-snapshot', 'timestamp: rollback-snapshot', 'index-rollback-snapshot'),
+    ('root-expired', 'root: expired-root', 'index-expired-root'),
+    ('freeze-timestamp', 'timestamp: expired-timestamp', 'index-expired-timestamp'),
+    ('freeze-snapshot', 'snapshot: expired-snapshot', 'index-expired-snapshot'),
+    ('freeze-targets', 'targets: expired-targets', 'index-expired-targets'),
     ('clock-before-floor', 'clock-before-floor', 'index-clock-floor'),
 ]
 
@@ -56,7 +56,9 @@ def main():
         shutil.copytree(FIXTURES / by_name[case_name]['repository'], repo)
         result = run('repo', 'index', *common, '--cache', cache, '--out', pages,
                      '--now', by_name[case_name]['now'])
-        good = result.returncode == 1 and refusal.encode() in result.stderr and not pages.exists()
+        # The exact phase and name: a later layered check must not stand in for this one.
+        good = (result.returncode == 1 and result.stderr == f'paxage: {refusal}\n'.encode()
+                and not result.stdout and not pages.exists())
         print(('PASS ' if good else 'FAIL ') + row +
               f' exit={result.returncode} stderr={result.stderr!r} pages_exist={pages.exists()}', flush=True)
         failed |= not good
@@ -66,7 +68,8 @@ def main():
     pages = work / 'unpinned-pages'
     result = run('repo', 'index', '--repo', repo.as_uri(), '--cache', work / 'unpinned-cache',
                  '--out', pages, '--now', cases['now'])
-    good = result.returncode == 1 and b'missing-state-directory' in result.stderr and not pages.exists()
+    good = (result.returncode == 1 and result.stderr == b'paxage: missing-state-directory\n'
+            and not result.stdout and not pages.exists())
     print(('PASS ' if good else 'FAIL ') + 'index-state-required', flush=True)
     return 1 if failed or not good else 0
 
