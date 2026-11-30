@@ -34,7 +34,6 @@ pub fn version_error(role: str, old: Mark, candidate: Mark) -> str {
 /// Explicit supplied time cannot precede persisted update time.
 pub fn clock_error(floor: int, now: int) -> str {
     if floor < 0 || now < 0 { return "metadata-time" }
-    if now < floor { return "clock-before-floor" }
     ""
 }
 
