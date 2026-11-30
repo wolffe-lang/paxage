@@ -14,20 +14,88 @@ def namespace_guard(initial,expected,current,initial_userns,expected_userns,curr
     if initial==current or current!=expected or initial_userns==current_userns or expected_userns!=current_userns:raise Refused('not the owned isolated network/user namespace')
     return dict(initial_netns=initial,owned_netns=current,userns=current_userns,host_network=False)
 
-def drop_all(adapter):
-    """Only after listener binding + uid assignment; one call in EACH child
-    before its exec/barrier release. No parent retains a privileged updater.
-    """
+CAP_SETGID=6;CAP_SETUID=7;SETID_MASK=(1<<CAP_SETGID)|(1<<CAP_SETUID)
+CAP_KEYS=('CapEff','CapPrm','CapInh','CapAmb','CapBnd','NoNewPrivs')
+DROPPED=dict(CapEff=0,CapPrm=0,CapInh=0,CapAmb=0,CapBnd=0,NoNewPrivs=1)
+
+def clear_bounding(adapter):
     top=adapter.last_cap()
     if type(top) is not int or not 0<=top<=63:raise Refused('unsupported capability ABI')
     for cap in range(top+1):
         if adapter.bounding_has(cap):adapter.bounding_drop(cap)
     adapter.ambient_clear()
+
+def drop_all(adapter):
+    """Only after listener binding + uid assignment; one call in EACH child
+    before its exec/barrier release. No parent retains a privileged updater.
+    """
+    clear_bounding(adapter)
     adapter.capset_zero()
     adapter.no_new_privileges()
     result=adapter.status()
     if set(result)!={'CapEff','CapPrm','CapInh','CapAmb','CapBnd','NoNewPrivs'} or any(result[x]!=0 for x in result if x!='NoNewPrivs') or result['NoNewPrivs']!=1:raise Refused('capabilities not fully dropped/NNP absent')
     return dict(result)
+
+def drop_keep_setid(adapter):
+    """The one partial drop: in the namespace-owning parent, after listeners are
+    bound and before any child starts. Bounding and ambient are cleared, so no
+    exec can regain anything; only SETGID and SETUID stay permitted and effective,
+    which is exactly what become() needs in each child. The parent calls drop_all
+    after its last child has started.
+    """
+    clear_bounding(adapter)
+    adapter.capset_keep(SETID_MASK)
+    adapter.no_new_privileges()
+    result=adapter.status()
+    if result!=dict(DROPPED,CapEff=SETID_MASK,CapPrm=SETID_MASK):raise Refused('partial drop residual: only SETGID and SETUID may remain')
+    return dict(result)
+
+def check_id(value):
+    if type(value) is not int or not 0<=value<2**32-1:raise Refused('numeric uid/gid required')
+    return value
+
+def become(adapter,uid,gid):
+    """In a child of drop_keep_setid, before its exec/barrier release: no
+    supplementary groups, all three gids, all three uids, then nothing left.
+    Leaving uid 0 clears permitted/effective in the kernel; capset_zero also
+    covers a child that stays uid 0. Verified from status, never assumed.
+    """
+    uid=check_id(uid);gid=check_id(gid)
+    adapter.setgroups_empty();adapter.setresgid(gid);adapter.setresuid(uid)
+    adapter.capset_zero();adapter.no_new_privileges()
+    result=adapter.status();ident=adapter.identity();want=dict(Uid=(uid,)*4,Gid=(gid,)*4,Groups=())
+    if result!=DROPPED:raise Refused('capabilities not fully dropped/NNP absent after become')
+    if ident!=want:raise Refused('identity is not exactly the requested uid/gid without groups')
+    return dict(result,**ident)
+
+def status_lines(text,wanted):
+    out={}
+    for line in text.splitlines():
+        key,_,value=line.partition(':')
+        if key in wanted:
+            if key in out:raise Refused('duplicate status field')
+            out[key]=value.split()
+    if set(out)!=set(wanted):raise Refused('status fields missing')
+    return out
+
+def parse_status(text):
+    out={}
+    for key,value in status_lines(text,CAP_KEYS).items():
+        if key=='NoNewPrivs':
+            if value not in (['0'],['1']):raise Refused('NoNewPrivs syntax')
+            out[key]=int(value[0])
+        else:
+            if len(value)!=1 or not re.fullmatch('[0-9a-f]{16}',value[0]):raise Refused('capability set syntax')
+            out[key]=int(value[0],16)
+    return out
+
+def parse_identity(text):
+    fields=status_lines(text,('Uid','Gid','Groups'));out={}
+    for key,value in fields.items():
+        if any(not re.fullmatch('[0-9]+',x) for x in value):raise Refused('numeric identity syntax')
+        if key!='Groups' and len(value)!=4:raise Refused('four ids required')
+        out[key]=tuple(int(x) for x in value)
+    return out
 
 class LinuxCaps:
     def __init__(self):
@@ -45,20 +113,25 @@ class LinuxCaps:
     def bounding_has(self,cap):return self.prctl(23,cap,0,0,0)==1
     def bounding_drop(self,cap):self.prctl(24,cap,0,0,0)
     def ambient_clear(self):self.prctl(47,4,0,0,0)
-    def capset_zero(self):
+    def capset_keep(self,mask):
+        if type(mask) is not int or mask&~SETID_MASK:raise Refused('only SETGID/SETUID may be kept')
         c=self.ctypes
         class Header(c.Structure):_fields_=[('version',c.c_uint32),('pid',c.c_int)]
         class Data(c.Structure):_fields_=[('effective',c.c_uint32),('permitted',c.c_uint32),('inheritable',c.c_uint32)]
-        header=Header(0x20080522,0);data=(Data*2)()
+        header=Header(0x20080522,0);data=(Data*2)();data[0].effective=mask;data[0].permitted=mask
         if self.libc.capset(c.byref(header),c.byref(data))!=0:raise OSError(c.get_errno(),'N1 capset failed; no continuation')
+    def capset_zero(self):self.capset_keep(0)
     def no_new_privileges(self):self.prctl(38,1,0,0,0)
-    def status(self):
-        wanted={'CapEff','CapPrm','CapInh','CapAmb','CapBnd','NoNewPrivs'};out={}
-        with open('/proc/self/status','r') as f:
-            for line in f:
-                key,_,value=line.partition(':')
-                if key in wanted:out[key]=int(value.strip(),10 if key=='NoNewPrivs' else 16)
-        return out
+    def setgroups_empty(self):
+        import os;os.setgroups([])
+    def setresgid(self,gid):
+        import os;os.setresgid(gid,gid,gid)
+    def setresuid(self,uid):
+        import os;os.setresuid(uid,uid,uid)
+    def read_status(self):
+        with open('/proc/self/status','r') as f:return f.read(65536)
+    def status(self):return parse_status(self.read_status())
+    def identity(self):return parse_identity(self.read_status())
 
 def cleanup_compare(before,after,owned):
     """Inventories supplied by the coordinator's independent OUTSIDE observer,
