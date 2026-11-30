@@ -885,5 +885,10 @@ class NftKeywords(unittest.TestCase):
         for value in (policy(),documentation_policy()):
             names=identifiers(p.nft(value));self.assertEqual(len(names),6,names)
             self.assertEqual([x for x in names if x in p.NFT_KEYWORDS],[],'nft keyword used as an identifier')
+    def test_stand_in_refuses_a_keyword_identifier_by_name(self):
+        # The text the nft 1.0.9 parser refused ("unexpected redirect"): the stand-in
+        # must refuse it for that reason, not merely as an unknown chain.
+        text=p.nft(documentation_policy());self.assertEqual(text.count(' chain divert {'),1)
+        with self.assertRaisesRegex(ValueError,'^nft keyword as identifier: redirect$'):p.StandIn(text.replace(' chain divert {',' chain redirect {'))
 
 if __name__=='__main__':unittest.main(verbosity=2)
