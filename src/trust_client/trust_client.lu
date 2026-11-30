@@ -100,7 +100,7 @@ pub fn update(mut r: transport.Repo, dir: str, now: int) -> str {
             return store.save(dir, loaded.value, loaded.generation)
         }
         let accepted = state.advance(mut loaded.value, timestamp, now)
-        if accepted != "" { return "timestamp: {accepted}" }
+        if accepted != "" && accepted != "rollback-snapshot" { return "timestamp: {accepted}" }
         let saved = store.save(dir, loaded.value, loaded.generation)
         if saved != "" { return "timestamp: {saved}" }
         loaded = store.load(dir)
