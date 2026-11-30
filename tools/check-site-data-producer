@@ -105,7 +105,7 @@ def main():
     content = {}
     if producer and digests:
         for case, name, named, changes in producer.get('SITE_DATA_CONTENT', []):
-            content[case] = producer['site_data_bytes'](name, digests.get(named, '0' * 64), **changes)
+            content[case] = producer['site_data_bytes'](name, digests.get(named, '0' * 64), changes)
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True, mode=0o700)
