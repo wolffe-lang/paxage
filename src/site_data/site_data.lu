@@ -242,7 +242,6 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
     if description == -2 { return refused("site-data-field") }
     if description >= 0 {
         s.description = copy d.nodes[description].text
-        if s.description.bytes().len > 8192 { return refused("site-data-limit") }
         if text_error(s.description, true) != "" { return refused("site-data-text") }
     }
     let changes = optional(d, 0, "changes", "string")
