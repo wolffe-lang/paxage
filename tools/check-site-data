@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Key-free site-data rows: sidecars drafted with `repo draft-targets --site-data` on an unsigned staging docroot.
+
+The objects are the pinned public baseline under tests/trust/index; no key is generated, loaded or signed with.
+Success rows compare the bytes to sign with an independent encoding of the expected targets list. Refusal rows
+require the exact refusal, no output file and nothing staged.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+OBJECTS = ROOT / 'tests/trust/index/baseline/targets'
+NOW = '2026-11-30T00:00:00Z'
+EXPIRES = '2030-01-01T00:00:00Z'
+ZERO = '0' * 64
+
+
+def logical_objects():
+    out = {}
+    for path in sorted(OBJECTS.iterdir()):
+        digest, logical = path.name.split('.', 1)
+        out[logical] = (path, digest)
+    return out
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+def expected_signed(entries):
+    """The canonical targets bytes the drafting verb must write, encoded here independently."""
+    targets = {}
+    for path, kind, name, version, data in sorted(entries):
+        targets[path] = {'custom': {'architecture': 'x86_64', 'kind': kind, 'name': name, 'version': version},
+                         'hashes': {'sha256': hashlib.sha256(data).hexdigest()}, 'length': len(data)}
+    signed = {'_type': 'targets', 'expires': EXPIRES, 'spec_version': '1.0.37', 'targets': targets, 'version': 1}
+    return json.dumps(signed, sort_keys=True, separators=(',', ':')).encode()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/bin/paxage')
+    parser.add_argument('--work', type=Path, default=ROOT / 'target/site-data')
+    parser.add_argument('--row', help='run only one named row')
+    args = parser.parse_args()
+    binary, work = args.binary.resolve(), args.work.resolve()
+    runpy.run_path(str(ROOT / 'tools/index-fixture'))['validate']()
+    objects = logical_objects()
+    manifest = {name: objects[f'{name}-1-1.manifest'][1] for name in ('alpha', 'beta')}
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, mode=0o700)
+    failed = []
+
+    def check(good, row, detail=''):
+        print(('PASS ' if good else 'FAIL ') + row + ('' if good else ' ' + detail), flush=True)
+        if not good:
+            failed.append(row)
+
+    def base(name='alpha', **fields):
+        doc = {'schema': 1, 'name': name, 'version': '1-1', 'architecture': 'x86_64', 'slot': 'default',
+               'manifest_sha256': manifest[name]}
+        doc.update(fields)
+        return doc
+
+    def draft(row, sidecars, names=('alpha',)):
+        """sidecars: list of bytes. Returns (process, stage, out, inputs)."""
+        case = work / row
+        inputs, stage = case / 'in', case / 'stage'
+        for directory in (inputs, stage / 'metadata', stage / 'targets'):
+            directory.mkdir(parents=True, mode=0o700)
+        command = [str(binary), 'repo', 'draft-targets', '--repo', stage.as_uri(), '--version', '1',
+                   '--expires', EXPIRES, '--now', NOW]
+        for name in names:
+            for suffix in ('manifest', 'payload.tar', 'buildinfo'):
+                shutil.copyfile(objects[f'{name}-1-1.{suffix}'][0], inputs / f'{name}-1-1.{suffix}')
+            command += ['--manifest', str(inputs / f'{name}-1-1.manifest'),
+                        '--buildinfo', str(inputs / f'{name}-1-1.buildinfo')]
+        for i, data in enumerate(sidecars):
+            path = inputs / f'sidecar-{i}.json'
+            path.write_bytes(data)
+            command += ['--site-data', str(path)]
+        out = case / 'targets.signed'
+        command += ['--out', str(out)]
+        home = case / 'home'
+        home.mkdir(mode=0o700)
+        p = subprocess.run(command, capture_output=True, timeout=90,
+                           env={**os.environ, 'SHELL': '/bin/sh', 'HOME': str(home)})
+        return p, stage, out, inputs
+
+    def accepted(row, sidecar, names=('alpha',)):
+        p, stage, out, _ = draft(row, [sidecar] if sidecar is not None else [], names)
+        entries = []
+        for name in names:
+            for suffix, kind in (('manifest', 'manifest'), ('payload.tar', 'payload'), ('buildinfo', 'buildinfo')):
+                entries.append((f'{name}-1-1.{suffix}', kind, name, '1-1',
+                                objects[f'{name}-1-1.{suffix}'][0].read_bytes()))
+        if sidecar is not None:
+            entries.append(('alpha-1-1.site-data', 'site-data', 'alpha', '1-1', sidecar))
+        want = expected_signed(entries)
+        staged_ok = True
+        line_ok = True
+        if sidecar is not None:
+            digest = hashlib.sha256(sidecar).hexdigest()
+            staged = stage / 'targets' / f'{digest}.alpha-1-1.site-data'
+            staged_ok = staged.is_file() and staged.read_bytes() == sidecar
+            line_ok = f'target alpha 1-1 site-data {len(sidecar)} {digest}'.encode() in p.stdout.splitlines()
+        good = (p.returncode == 0 and out.is_file() and out.read_bytes() == want and staged_ok and line_ok
+                and p.stdout.splitlines()[-1:] == [b'repo draft-targets ok'])
+        check(good, row, repr((p.returncode, p.stderr[:200])))
+
+    def refused(row, sidecars, refusal, names=('alpha',)):
+        p, stage, out, _ = draft(row, sidecars, names)
+        good = (p.returncode == 1 and p.stderr == f'paxage: {refusal}\n'.encode() and not p.stdout
+                and not out.exists() and not any((stage / 'targets').iterdir()))
+        check(good, row, repr((p.returncode, p.stderr[:200], out.exists())))
+
+    long_url = 'https://example.org/' + 'a' * (2048 - len('https://example.org/'))
+    full = base(summary='é' * 240, description=('line\n' * 1639)[:8192], upstream_url=long_url,
+                published_at='2026-11-29T00:00:00Z', changes='c' * 16384,
+                sources=[{'name': 'test-source', 'sha256': ZERO, 'repository': 'https://example.org/src.git',
+                          'commit': {'algorithm': 'sha1', 'id': 'a' * 40}}])
+    rows = [
+        ('site-data-draft-minimal', lambda r: accepted(r, encode(base()))),
+        ('site-data-draft-full', lambda r: accepted(r, encode(full))),
+        ('site-data-draft-unchanged', lambda r: accepted(r, None, ('alpha', 'beta'))),
+        ('site-data-schema', lambda r: refused(r, [encode(base(schema=2))], 'site-data-schema')),
+        ('site-data-unknown-field', lambda r: refused(r, [encode(base(colour='red'))], 'site-data-field')),
+        ('site-data-missing-field', lambda r: refused(
+            r, [encode({k: v for k, v in base().items() if k != 'manifest_sha256'})], 'site-data-field')),
+        ('site-data-field-type', lambda r: refused(r, [encode(base(summary=5))], 'site-data-field')),
+        ('site-data-byte-limit', lambda r: refused(r, [encode(base()) + b' ' * 65536], 'site-data-byte-limit')),
+        ('site-data-limit-summary', lambda r: refused(r, [encode(base(summary='s' * 241))], 'site-data-limit')),
+        ('site-data-limit-description', lambda r: refused(
+            r, [encode(base(description='d' * 8193))], 'site-data-limit')),
+        ('site-data-limit-changes', lambda r: refused(r, [encode(base(changes='c' * 16385))], 'site-data-limit')),
+        ('site-data-limit-sources', lambda r: refused(r, [encode(base(sources=[
+            {'name': 'test-source', 'sha256': ZERO, 'repository': 'https://example.org/s.git',
+             'commit': {'algorithm': 'sha1', 'id': 'a' * 40}}] * 17))], 'site-data-limit')),
+        ('site-data-limit-nodes', lambda r: refused(r, [encode(base(extra=list(range(600))))], 'site-data-limit')),
+        ('site-data-limit-depth', lambda r: refused(r, [encode(base(extra=[[[[[1]]]]]))], 'site-data-limit')),
+        ('site-data-text-control', lambda r: refused(r, [encode(base(description='bell\u0007'))], 'site-data-text')),
+        ('site-data-text-bidi', lambda r: refused(r, [encode(base(summary='alpha‮beta'))], 'site-data-text')),
+        ('site-data-text-summary-newline', lambda r: refused(
+            r, [encode(base(summary='one\ntwo'))], 'site-data-text')),
+        ('site-data-url-scheme-http', lambda r: refused(
+            r, [encode(base(upstream_url='http://example.org/'))], 'site-data-url')),
+        ('site-data-url-scheme-javascript', lambda r: refused(
+            r, [encode(base(upstream_url='javascript:alert(1)'))], 'site-data-url')),
+        ('site-data-url-userinfo', lambda r: refused(
+            r, [encode(base(upstream_url='https://user:pass@example.org/'))], 'site-data-url')),
+        ('site-data-url-nonascii', lambda r: refused(
+            r, [encode(base(upstream_url='https://exämple.org/'))], 'site-data-url')),
+        ('site-data-url-length', lambda r: refused(
+            r, [encode(base(upstream_url=long_url + 'a'))], 'site-data-url')),
+        ('site-data-time-format', lambda r: refused(
+            r, [encode(base(published_at='2026-11-29 00:00:00'))], 'site-data-time')),
+        ('site-data-time-future', lambda r: refused(
+            r, [encode(base(published_at='2026-12-01T00:00:00Z'))], 'site-data-time')),
+        ('site-data-source-unbound', lambda r: refused(r, [encode(base(sources=[
+            {'name': 'test-source', 'sha256': 'f' * 64, 'repository': 'https://example.org/s.git',
+             'commit': {'algorithm': 'sha1', 'id': 'a' * 40}}]))], 'site-data-source')),
+        ('site-data-source-commit-form', lambda r: refused(r, [encode(base(sources=[
+            {'name': 'test-source', 'sha256': ZERO, 'repository': 'https://example.org/s.git',
+             'commit': {'algorithm': 'sha1', 'id': 'a' * 39}}]))], 'site-data-source')),
+        ('site-data-identity-name', lambda r: refused(
+            r, [encode({**base(), 'name': 'gamma'})], 'site-data-identity')),
+        ('site-data-identity-version', lambda r: refused(
+            r, [encode(base(version='1-2'))], 'site-data-identity')),
+        ('site-data-identity-architecture', lambda r: refused(
+            r, [encode(base(architecture='aarch64'))], 'site-data-identity')),
+        ('site-data-identity-slot', lambda r: refused(r, [encode(base(slot='other'))], 'site-data-identity')),
+        ('site-data-binding', lambda r: refused(
+            r, [encode(base(manifest_sha256=manifest['beta']))], 'site-data-binding')),
+        ('site-data-unmatched', lambda r: refused(
+            r, [encode({**base(), 'name': 'gamma', 'manifest_sha256': ZERO})], 'site-data-orphan')),
+        ('site-data-duplicate', lambda r: refused(r, [encode(base()), encode(base(summary='two'))],
+                                                  'site-data-duplicate')),
+        ('site-data-duplicate-key', lambda r: refused(
+            r, [b'{"schema":1,"schema":1}'], 'duplicate-key')),
+        ('site-data-not-utf8', lambda r: refused(r, [b'{"schema":1,"summary":"\xff"}'], 'bad-utf8')),
+    ]
+    names = [name for name, _ in rows]
+    if args.row and args.row not in names:
+        raise ValueError('unknown site-data row')
+    for name, run in rows:
+        if args.row is None or args.row == name:
+            run(name)
+    if failed:
+        print('FAIL site-data rows=' + ','.join(failed), flush=True)
+        return 1
+    print(f'PASS site-data rows={len(names) if args.row is None else 1}', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f'FAIL site-data-setup {error}', flush=True)
+        sys.exit(1)
