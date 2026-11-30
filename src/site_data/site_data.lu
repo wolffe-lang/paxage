@@ -249,7 +249,6 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
     if changes == -2 { return refused("site-data-field") }
     if changes >= 0 {
         s.changes = copy d.nodes[changes].text
-        if s.changes.bytes().len > 16384 { return refused("site-data-limit") }
         if text_error(s.changes, true) != "" { return refused("site-data-text") }
     }
     let upstream = optional(d, 0, "upstream_url", "string")
