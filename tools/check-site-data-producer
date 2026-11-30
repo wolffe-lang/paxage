@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Static checks of the site-data fixture producer. It never runs the producer, its wrapper or a signer.
+"""Static checks of the site-data fixture producer. It never runs the producer's main, its wrapper or a signer.
 
 The producer and its container wrapper are read as text and syntax. When the producer's top level holds only
 imports, definitions, constants and a guarded main, its pure builders (no key, signature, file write or
 subprocess) are imported without running main: the package bytes they make must equal the pinned public index
 fixtures, and each sidecar the producer would sign is drafted through `repo draft-targets --site-data` with the
-verdict its case expects, so a producer defect shows before the owner's run.
+verdict its case expects, so a producer defect shows before any signed fixture is made.
 """
 import argparse
 import ast
