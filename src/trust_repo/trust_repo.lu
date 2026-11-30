@@ -11,6 +11,7 @@ use trust_client as client
 use trust_store as store
 use trust_state as state
 use trust_package as package
+use site_data
 use transport
 use failpoint
 use literal
@@ -190,6 +191,70 @@ fn stage_entries(repo: str, o: options.Options) -> Staged {
         }
     }
     Staged { entries, error: "" }
+}
+
+/// Sidecars for a batch, each bound to one of its manifests, with the files to stage.
+pub struct Sidecars { entries: List[meta.Entry], paths: List[str], error: str }
+
+fn sidecars_refused(error: str) -> Sidecars {
+    Sidecars { entries: List[meta.Entry](), paths: List[str](), error }
+}
+
+/// Check every sidecar against the batch's manifests before anything is staged.
+fn site_entries(o: options.Options, now: int) -> Sidecars {
+    var out = Sidecars { entries: List[meta.Entry](), paths: List[str](), error: "" }
+    if o.site_data.len == 0 { return out }
+    var digests = List[str]()
+    var manifests = List[literal.Data]()
+    for path in o.manifests {
+        let input = io.read(path, 1048576)
+        if input.error != "" { return sidecars_refused(input.error) }
+        let d = package.parse(input.bytes)
+        if d.error != "" { return sidecars_refused(d.error) }
+        (mut digests).push(meta.digest(input.bytes))
+        (mut manifests).push(d)
+    }
+    var bound = List[bool]()
+    for _d in digests { (mut bound).push(false) }
+    for path in o.site_data {
+        let input = io.read(path, site_data.limit())
+        if input.error == "metadata-byte-limit" { return sidecars_refused("site-data-byte-limit") }
+        if input.error != "" { return sidecars_refused(input.error) }
+        let s = site_data.parse(input.bytes, now)
+        if s.error != "" { return sidecars_refused(s.error) }
+        var at = -1
+        for i in 0..digests.len { if digests[i] == s.manifest_sha256 { at = i } }
+        if at < 0 {
+            for d in manifests {
+                if schema.string(d, 0, "name") == s.name &&
+                    schema.string(d, 0, "version") == s.version &&
+                    schema.string(d, 0, "arch") == s.architecture {
+                    return sidecars_refused("site-data-binding")
+                }
+            }
+            return sidecars_refused("site-data-orphan")
+        }
+        let identity = site_data.identity(s, manifests[at])
+        if identity != "" { return sidecars_refused(identity) }
+        let sources = site_data.sources(s, manifests[at])
+        if sources != "" { return sidecars_refused(sources) }
+        if bound[at] { return sidecars_refused("site-data-duplicate") }
+        bound[at] = true
+        let e = meta.Entry {
+            path: "{s.name}-{s.version}.{site_data.kind()}",
+            digest: meta.digest(input.bytes),
+            length: input.bytes.len,
+            version: 0,
+            name: copy s.name,
+            package_version: copy s.version,
+            arch: copy s.architecture,
+            kind: site_data.kind(),
+        }
+        if !meta.logical(e.path) { return sidecars_refused("logical-name") }
+        (mut out.entries).push(e)
+        (mut out.paths).push(copy path)
+    }
+    out
 }
 
 fn publish(repo: str, keys: Keys, o: options.Options, now: int) -> str {
@@ -458,7 +523,7 @@ fn attach(o: options.Options) -> str {
     ""
 }
 
-/// Stage a batch's objects create-only and write the targets bytes its signer will sign.
+/// Stage a batch's objects and sidecars create-only and write the targets bytes its signer will sign.
 fn draft_targets(repo: str, o: options.Options, now: int) -> str {
     let version = options.integer(options.flag_value(o, "--version"))
     if version < 1 { return "metadata-version" }
@@ -467,10 +532,18 @@ fn draft_targets(repo: str, o: options.Options, now: int) -> str {
     if o.manifests.len != o.buildinfos.len || o.manifests.len == 0 { return "target-incomplete" }
     let out = options.flag_value(o, "--out")
     if out == "" { return "missing-option-value" }
+    let sites = site_entries(o, now)
+    if sites.error != "" { return sites.error }
     let staged = stage_entries(repo, o)
     if staged.error != "" { return staged.error }
+    var entries = copy staged.entries
+    for i in 0..sites.entries.len {
+        let copied = add_file(repo, sites.paths[i], sites.entries[i])
+        if copied != "" { return copied }
+        (mut entries).push(copy sites.entries[i])
+    }
     fs_sync_dir("{repo}/targets") else |_| { return "state-dir-sync" }
-    let signed = writer.targets_signed(staged.entries, version, expires)
+    let signed = writer.targets_signed(entries, version, expires)
     if signed == "" { return "metadata-encoding" }
     let bytes = signed.bytes()
     let m = meta.parse(wrap(bytes), "targets")
