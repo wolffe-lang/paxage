@@ -830,7 +830,6 @@ fn index_pages(o: options.Options, now: int) -> str {
     let base = options.flag_value(o, "--base")
     if base != "" && !safe_base(base) { return "unsupported-transport" }
     let dir = options.flag_value(o, "--state")
-    if dir == "" { return "missing-state-directory" }
     let objects = options.flag_value(o, "--cache")
     if objects == "" { return "missing-cache-directory" }
     let private = io.private_dir(dir)
