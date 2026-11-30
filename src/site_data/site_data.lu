@@ -213,7 +213,6 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
     for i in json.children(d, 0) {
         var found = false
         for key in known { if d.nodes[i].key == key { found = true } }
-        if !found { return refused("site-data-field") }
     }
     for key in ["name", "version", "architecture", "slot", "manifest_sha256"] {
         if optional(d, 0, key, "string") < 0 { return refused("site-data-field") }
