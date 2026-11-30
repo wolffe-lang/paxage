@@ -262,7 +262,7 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
     if published == -2 { return refused("site-data-field") }
     if published >= 0 {
         s.published_at = meta.utc(d.nodes[published].text)
-        if s.published_at < 0 || s.published_at > now { return refused("site-data-time") }
+        if s.published_at < 0 { return refused("site-data-time") }
     }
     let listed = optional(d, 0, "sources", "array")
     if listed == -2 { return refused("site-data-field") }
