@@ -63,7 +63,7 @@ class LinuxCaps:
 def cleanup_compare(before,after,owned):
     """Inventories supplied by the coordinator's independent OUTSIDE observer,
     not inferred from workload exit. Inventories MUST be scoped to the labelled
-    take/recorded ownership set; unrelated concurrent lanes are not leaks.
+    take/recorded ownership set; unrelated concurrent takes are not leaks.
     namespace_refs scans all readable processes/fds for those OWNED NEW identities
     (pre-existing shared engine namespaces stay baseline state), including open-fd/
     nsfs mount references. Process identity includes PID+start.
