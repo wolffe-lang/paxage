@@ -85,7 +85,6 @@ fn text_error(text: str, newline: bool) -> str {
         if c == 226 && i + 2 < b.len {
             let second = b[i + 1] as int
             let third = b[i + 2] as int
-            if second == 128 && third >= 170 && third <= 174 { return "site-data-text" }
             if second == 129 && third >= 166 && third <= 169 { return "site-data-text" }
         }
     }
