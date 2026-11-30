@@ -98,14 +98,14 @@ class Rules(unittest.TestCase):
         self.assertEqual(stand.output(dict(uid=0,ip='127.0.0.53',port=53,proto='udp'),1010),'accept')
     def test_expired_address_no_allow(self):self.assertEqual(p.StandIn(p.nft(policy())).output(dict(uid=60002,ip='93.184.216.34',port=443,proto='tcp'),1060),'drop')
     def test_catchall_allow_plant_red(self):
-        rules=p.nft(policy());self.assertEqual(rules.count('counter name denied drop;'),2)
+        rules=p.nft(policy());self.assertEqual(rules.count('counter drop;'),2)
         # Changing only chain default is INEFFECTIVE because explicit drop
         # still wins (first attempted plant correctly failed this test).
-        mutant=rules.replace('counter name denied drop;','counter name denied accept;',1)
+        mutant=rules.replace('counter drop;','counter accept;',1)
         packet=dict(uid=0,ip='1.1.1.1',port=80,proto='tcp')
         self.assertEqual(p.StandIn(rules).output(packet,1010),'drop')
         self.assertEqual(p.StandIn(mutant).output(packet,1010),'accept')
-    def test_unknown_rule_not_silently_ignored(self):expect_refused(self,p.StandIn,p.nft(policy()).replace('counter name denied drop','magic accept'))
+    def test_unknown_rule_not_silently_ignored(self):expect_refused(self,p.StandIn,p.nft(policy()).replace('counter drop;','counter magic accept;',1))
     def test_non_public_input(self):
         for ip in ('127.0.0.1','10.0.0.1','169.254.169.254','100.64.0.1','192.0.2.1','224.0.0.1','::1','93.184.216.34; accept'):
             expect_refused(self,p.Policy,'a'*64,[ip],1000,1060)

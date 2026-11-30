@@ -28,48 +28,66 @@ def public_ip(value):
 
 def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':')).encode()+b'\n'
 
+DOCUMENTATION=tuple(ipaddress.IPv4Network(x) for x in ('192.0.2.0/24','198.51.100.0/24','203.0.113.0/24'))
+
+def documentation_ip(value):
+    try:address=ipaddress.IPv4Address(value)
+    except (ValueError,TypeError):raise Refused('literal IPv4 required')
+    if str(address)!=value or not any(address in net for net in DOCUMENTATION):raise Refused('RFC 5737 documentation address required')
+    return value
+
 class Policy:
-    def __init__(self,take,addresses,created,expires):
+    qualification_only=False
+    def __init__(self,take,addresses,created,expires):self.setup(take,addresses,created,expires,public_ip)
+    @classmethod
+    def documentation(cls,take,addresses,created,expires):
+        """Qualification-only lease: documentation addresses, never routable."""
+        value=cls.__new__(cls);value.setup(take,addresses,created,expires,documentation_ip);value.qualification_only=True;return value
+    def setup(self,take,addresses,created,expires,check):
         self.take=sha(take);self.created=integer(created);self.expires=integer(expires)
         if not self.created<self.expires<=self.created+900:raise Refused('bounded DNS lease')
         if type(addresses) is not list or not 1<=len(addresses)<=32:raise Refused('bounded DNS address set')
-        self.addresses=sorted({public_ip(x) for x in addresses})
+        self.addresses=sorted({check(x) for x in addresses})
         if len(self.addresses)!=len(addresses):raise Refused('duplicate address')
     def permits(self,dst,now):
         integer(now)
         return isinstance(dst,tuple) and len(dst)==2 and type(dst[1]) is int and dst[0] in self.addresses and dst[1]==443 and self.created<=now<self.expires
 
+# Rule identities in rendered order; every rule carries exactly one anonymous counter.
+RULE_IDS={'redirect':['client_redirect'],
+ 'out':['out_lo_established','client_dns_udp','client_dns_tcp','client_gate','dns_upstream_udp','dns_upstream_tcp','gate_upstream','out_denied'],
+ 'inbound':['in_dns_udp','in_dns_tcp','in_gate','in_lo_established','in_gate_reply','in_dns_reply_udp','in_dns_reply_tcp','in_denied'],
+ 'forwarding':[]}
 
 def nft(policy,now=None):
     now=policy.created if now is None else integer(now)
     if not policy.created<=now<policy.expires:raise Refused('DNS lease expired before rules install')
-    remaining=policy.expires-now;peers=', '.join(x+' timeout '+str(remaining)+'s' for x in policy.addresses)
-    return f'''# U1 N1 lease {now} {policy.expires} addresses {','.join(policy.addresses)}
+    remaining=policy.expires-now;peers=', '.join(x+' timeout '+str(remaining)+'s' for x in policy.addresses);marker=' qualification-only' if policy.qualification_only else ''
+    return f'''# U1 N1 lease {now} {policy.expires} addresses {','.join(policy.addresses)}{marker}
 table inet u1_{policy.take[:12]} {{
  set peers {{ type ipv4_addr; flags timeout; elements = {{ {peers} }}; }}
- counter denied {{ }}
  chain redirect {{ type nat hook output priority dstnat; policy accept;
-  meta skuid 0 ip daddr @peers tcp dport 443 meta mark set 21825 redirect to :15001;
+  meta skuid 0 ip daddr @peers tcp dport 443 counter meta mark set 21825 redirect to :15001;
  }}
  chain out {{ type filter hook output priority filter; policy drop;
-  oifname "lo" ct state established accept;
-  meta skuid 0 ip daddr 127.0.0.53 udp dport 53 accept;
-  meta skuid 0 ip daddr 127.0.0.53 tcp dport 53 accept;
-  meta skuid 0 ip daddr 127.0.0.1 tcp dport 15001 meta mark 21825 accept;
-  meta skuid {DNS_UID} ip daddr {DNS} udp dport 53 ct mark set 21827 accept;
-  meta skuid {DNS_UID} ip daddr {DNS} tcp dport 53 ct mark set 21827 accept;
-  meta skuid {GATE_UID} ip daddr @peers tcp dport 443 ct mark set 21826 accept;
-  counter name denied drop;
+  oifname "lo" ct state established counter accept;
+  meta skuid 0 ip daddr 127.0.0.53 udp dport 53 counter accept;
+  meta skuid 0 ip daddr 127.0.0.53 tcp dport 53 counter accept;
+  meta skuid 0 ip daddr 127.0.0.1 tcp dport 15001 meta mark 21825 counter accept;
+  meta skuid {DNS_UID} ip daddr {DNS} udp dport 53 ct mark set 21827 counter accept;
+  meta skuid {DNS_UID} ip daddr {DNS} tcp dport 53 ct mark set 21827 counter accept;
+  meta skuid {GATE_UID} ip daddr @peers tcp dport 443 ct mark set 21826 counter accept;
+  counter drop;
  }}
  chain inbound {{ type filter hook input priority filter; policy drop;
-  iifname "lo" ip daddr 127.0.0.53 udp dport 53 accept;
-  iifname "lo" ip daddr 127.0.0.53 tcp dport 53 accept;
-  iifname "lo" ip daddr 127.0.0.1 tcp dport 15001 meta mark 21825 accept;
-  iifname "lo" ct state established accept;
-  ct mark 21826 ct state established ip saddr @peers tcp sport 443 accept;
-  ct mark 21827 ct state established ip saddr {DNS} udp sport 53 accept;
-  ct mark 21827 ct state established ip saddr {DNS} tcp sport 53 accept;
-  counter name denied drop;
+  iifname "lo" ip daddr 127.0.0.53 udp dport 53 counter accept;
+  iifname "lo" ip daddr 127.0.0.53 tcp dport 53 counter accept;
+  iifname "lo" ip daddr 127.0.0.1 tcp dport 15001 meta mark 21825 counter accept;
+  iifname "lo" ct state established counter accept;
+  ct mark 21826 ct state established ip saddr @peers tcp sport 443 counter accept;
+  ct mark 21827 ct state established ip saddr {DNS} udp sport 53 counter accept;
+  ct mark 21827 ct state established ip saddr {DNS} tcp sport 53 counter accept;
+  counter drop;
  }}
  chain forwarding {{ type filter hook forward priority filter; policy drop; }}
 }}
@@ -77,48 +95,44 @@ table inet u1_{policy.take[:12]} {{
 
 class StandIn:
     """Parse/evaluate the renderer's bounded nft subset; not a second allowlist.
-    Unknown statements fail closed. OUTPUT/NAT/INPUT/FORWARD are modeled.
-    Actual Linux parser/kernel/netns validation remains owed after permission.
+    Unknown statements fail closed. Chains are first-match; every matching
+    rule's counter is counted by rule id. NOT kernel/nft qualification.
     """
-    def __init__(self,text):
-        lines=text.splitlines();m=re.fullmatch(r'# U1 N1 lease ([0-9]+) ([0-9]+) addresses ([0-9.,]+)',lines[0])
+    def __init__(self,text,check_ids=True):
+        lines=text.splitlines();m=re.fullmatch(r'# U1 N1 lease ([0-9]+) ([0-9]+) addresses ([0-9.,]+)( qualification-only)?',lines[0])
         if not m:raise Refused('stand-in lease')
-        self.start,self.end=int(m[1]),int(m[2]);self.peers=set(m[3].split(','));self.rules=[];self.nat=[];self.inrules=[];section=None
-        known={'redirect','out','inbound','forwarding'};seen=set()
+        self.start,self.end=int(m[1]),int(m[2]);self.peers=set(m[3].split(','));self.chains={'redirect':[],'out':[],'inbound':[],'forwarding':[]};self.hits={};self.defaults={};section=None;seen=set()
+        expected={'redirect':('nat','output','dstnat'),'out':('filter','output','filter'),'inbound':('filter','input','filter'),'forwarding':('filter','forward','filter')}
         for line in lines[1:]:
             line=line.strip()
             if line.startswith('table inet '):
                 if not re.fullmatch(r'table inet u1_[0-9a-f]{12} \{',line):raise Refused('table grammar')
             elif line.startswith('set peers '):
-                expected='set peers { type ipv4_addr; flags timeout; elements = { '+', '.join(x+' timeout '+str(self.end-self.start)+'s' for x in sorted(self.peers))+' }; }'
+                want='set peers { type ipv4_addr; flags timeout; elements = { '+', '.join(x+' timeout '+str(self.end-self.start)+'s' for x in sorted(self.peers))+' }; }'
                 # The stand-in's timestamp is the policy creation instant.
-                if line!=expected:raise Refused('peer-set grammar/timeout')
-            elif line=='counter denied { }':pass
+                if line!=want:raise Refused('peer-set grammar/timeout')
             elif line.startswith('chain '):
                 m=re.fullmatch(r'chain (\w+) \{ type (nat|filter) hook (output|input|forward) priority (dstnat|filter); policy (accept|drop);( \})?',line)
-                if not m or m[1] not in known or m[1] in seen:raise Refused('chain grammar')
-                expected={'redirect':('nat','output','dstnat'),'out':('filter','output','filter'),'inbound':('filter','input','filter'),'forwarding':('filter','forward','filter')}
+                if not m or m[1] not in expected or m[1] in seen:raise Refused('chain grammar')
                 if tuple(m.group(i) for i in (2,3,4))!=expected[m[1]]:raise Refused('chain hook/priority wiring')
-                section=m[1];seen.add(section)
-                if section=='out':self.default=m[5]
-                if section=='inbound':self.indefault=m[5]
-                if section=='forwarding':self.forwarddefault=m[5]
+                section=m[1];seen.add(section);self.defaults[section]=m[5]
                 if m[6]:section=None
             elif line=='}':section=None
             elif section:
                 if not line.endswith(';'):raise Refused('rule terminator')
                 tokens=line[:-1].split();self.parse(tokens)
-                if section=='out':self.rules.append(tokens)
-                if section=='redirect':self.nat.append(tokens)
-                if section=='inbound':self.inrules.append(tokens)
+                if tokens.count('counter')!=1:raise Refused('every rule carries exactly one counter')
+                self.chains[section].append(tokens)
             elif line:raise Refused('outside chain')
-        if seen!=known:raise Refused('all chains required')
+        if seen!=set(expected):raise Refused('all chains required')
+        if check_ids and {k:len(v) for k,v in self.chains.items()}!={k:len(v) for k,v in RULE_IDS.items()}:raise Refused('rendered rules differ from rule ids')
+        self.default=self.defaults['out'];self.indefault=self.defaults['inbound'];self.forwarddefault=self.defaults['forwarding']
     @staticmethod
     def parse(tokens):
         i=0
         while i<len(tokens):
             if tokens[i] in ('accept','drop') and i==len(tokens)-1:return
-            if tokens[i:i+3]==['counter','name','denied']:i+=3
+            if tokens[i]=='counter':i+=1
             elif tokens[i:i+2]==['redirect','to'] and i+3==len(tokens) and tokens[i+2]==':15001':return
             elif tokens[i:i+2] in (['meta','skuid'],['meta','mark'],['ct','mark']):
                 i+=2
@@ -142,7 +156,7 @@ class StandIn:
         i=0
         while i<len(tokens):
             if tokens[i] in ('accept','drop'):return tokens[i]
-            if tokens[i:i+3]==['counter','name','denied']:i+=3
+            if tokens[i]=='counter':i+=1
             elif tokens[i:i+2]==['redirect','to']:return 'redirect'
             elif tokens[i:i+2] in (['meta','skuid'],['meta','mark'],['ct','mark']):
                 kind=tuple(tokens[i:i+2]);i+=2
@@ -166,26 +180,21 @@ class StandIn:
                 if packet.get('state','new')!='established':return None
                 i+=3
         return None
+    def first(self,chain,packet,now):
+        for index,tokens in enumerate(self.chains[chain]):
+            verdict=self.match(tokens,packet,now)
+            if verdict:
+                self.hits[(chain,index)]=self.hits.get((chain,index),0)+1;return verdict
+        return None
+    def counts(self):return {name:self.hits.get((chain,index),0) for chain,ids in RULE_IDS.items() for index,name in enumerate(ids)}
     def output(self,packet,now):
         packet=dict(packet)
-        try:ipaddress.IPv4Address(packet['ip'])
-        except (ValueError,KeyError):return self.default
-        for rule in self.nat:
-            if self.match(rule,packet,now)=='redirect':
-                packet.update(ip='127.0.0.1',port=15001,loopback=True)
-                if any(self.match(r,packet,now)=='accept' for r in self.rules):return 'redirect'
-                return 'drop'
-        for rule in self.rules:
-            verdict=self.match(rule,packet,now)
-            if verdict:return verdict
-        return self.default
-    def inbound(self,packet,now):
-        packet=dict(packet)
-        for rule in self.inrules:
-            verdict=self.match(rule,packet,now)
-            if verdict:return verdict
-        return self.indefault
-    def forwarding(self,packet,now):return self.forwarddefault
+        if self.first('redirect',packet,now)=='redirect':
+            packet.update(ip='127.0.0.1',port=15001,loopback=True)
+            return 'redirect' if (self.first('out',packet,now) or self.default)=='accept' else 'drop'
+        return self.first('out',packet,now) or self.default
+    def inbound(self,packet,now):return self.first('inbound',dict(packet),now) or self.indefault
+    def forwarding(self,packet,now):return self.first('forwarding',dict(packet),now) or self.forwarddefault
 
 class Budget:
     """One whole-take ledger, not a per-process/per-resume reset.
