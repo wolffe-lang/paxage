@@ -74,6 +74,8 @@ def main():
             front = page(pages / 'index.html')
             check(not front.problems and not front.stack and 'script' not in front.tags,
                   'index-front-well-formed')
+            listed = ''.join(front.text)
+            check('alpha' in listed and 'beta' in listed and '1-1' in listed, 'index-front-lists-packages')
             check({'packages/alpha.html', 'packages/beta.html'} <= set(front.links), 'index-front-links')
             check('Timestamp version 100' in ''.join(front.text), 'index-front-says-when-it-expires')
             targets = json.loads((repo / 'metadata/100.targets.json').read_bytes())['signed']['targets']
@@ -100,6 +102,18 @@ def main():
             result = index(base, repo, state, cache, poisoned, cases['now'])
             check(result.returncode == 1 and b'target-hash' in result.stderr and not poisoned.exists(),
                   'index-cached-object-reverified')
+        # One changed signature byte in a public targets envelope breaks its snapshot reference.
+        broken = work / 'unverified'
+        repo, state, cache, pages = fixture['prepare'](binary, broken)
+        envelope = repo / 'metadata/100.targets.json'
+        data = bytearray(envelope.read_bytes())
+        at = data.index(b'"sig":"') + len(b'"sig":"')
+        data[at] = ord('0') if data[at] != ord('0') else ord('1')
+        envelope.write_bytes(bytes(data))
+        result = index(broken, repo, state, cache, pages, cases['now'])
+        check(result.returncode == 1 and result.stderr == b'paxage: targets: metadata-hash\n' and not result.stdout,
+              'index-unverified-refused', repr((result.returncode, result.stderr)))
+        check(not pages.exists(), 'index-unverified-writes-nothing')
 
     selected = [case for case in cases['cases'] if args.row is None or args.row in (case['name'], 'index-' + case['name'])]
     if args.row and not selected:
