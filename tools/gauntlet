@@ -21,6 +21,7 @@ step public-text python3 -I tools/check-public-text
 step docs-codes python3 -I tools/check-docs-codes
 step fixture-producer-public python3 -I tools/check-fixture-producer
 step pax-fixture-public python3 -I tools/check-pax-fixture
+step index-producer-public python3 -I tools/check-index-producer
 step build tools/build
 step runtime-witness bash tools/check-runtime-witness
 step unit tools/check-test
@@ -31,6 +32,7 @@ step openssl-ceremony python3 -I tools/check-openssl-ceremony
 step publisher python3 -I tools/check-publisher
 step commit-failpoint python3 -I tools/check-commit-failpoint
 step index python3 -I tools/check-index
+step index-independent python3 -I tools/check-index-public
 step canary python3 -I tools/check-canary --self-test
 step publish-scripts python3 -I tools/check-publish-scripts
 step write-buildinfo python3 -I tools/check-write-buildinfo
