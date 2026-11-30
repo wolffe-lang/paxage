@@ -635,7 +635,7 @@ def upgrade_directory_conflict(r):
 
 @row('install-setid')
 def install_setid(r):
-    # A privileged root applies the set-ID bit after the owner; a logical root records it and applies
+    # A privileged root applies the set-ID bit after the file's owner; a logical root records it and applies
     # neither, as it does owners. verify holds each to its own rule, and remove takes the file away.
     r.repo.publish(universe() + [setid_package()])
     try:
