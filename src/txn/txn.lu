@@ -8,6 +8,7 @@ use intent
 use database as db
 use failpoint
 use registry
+use account_text
 use literal
 use schema
 use model
@@ -271,44 +272,6 @@ fn proposal_of(old: db.Db, path: str) -> int {
     -1
 }
 
-fn lines_of(bytes: List[byte]) -> List[str] {
-    let s = str_from_utf8(bytes) else |_| { return List[str]() }
-    var out = List[str]()
-    for l in text.split(s, "\n") { if l != "" { (mut out).push(l) } }
-    out
-}
-
-struct Edited { bytes: List[byte], changed: bool, error: str }
-
-fn account_edit(
-    current: List[byte],
-    line: str,
-    name: str,
-    id: int,
-    idfield: int,
-    kind: str,
-) -> Edited {
-    var out = Edited { bytes: copy current, changed: false, error: "" }
-    for l in lines_of(current) {
-        let f = text.split(l, ":")
-        if f.len < 3 { continue }
-        if f[0] == name {
-            if f[idfield] != "{id}" { out.error = "{kind}-conflict {name}" }
-            return out
-        }
-        if f[idfield] == "{id}" {
-            out.error = "{kind}-id-conflict {name} {id} used by {f[0]}"
-            return out
-        }
-    }
-    var b = copy current
-    if b.len > 0 && b[b.len - 1] != 10 as byte { (mut b).push(10 as byte) }
-    for x in "{line}\n".bytes() { (mut b).push(x) }
-    out.bytes = b
-    out.changed = true
-    out
-}
-
 fn read_live(c: Ctx, rel: str) -> List[byte] {
     let d = walk.dir(c.root, walk.parent_of(rel))
     if d.error != "" { return List[byte]() }
@@ -359,18 +322,18 @@ fn plan_accounts(c: Ctx, mut w: Work, old: db.Db, mut next: db.Db, adds: List[Pk
             if known { continue }
             let acct = registry.account(a.name)
             if acct.error != "" { w.error = acct.error; return }
-            let pe = account_edit(
+            let pe = account_text.edit(
                 passwd,
-                "{acct.name}:x:{acct.uid}:{acct.gid}:{acct.gecos}:{acct.home}:{acct.shell}",
+                account_text.passwd_line(acct),
                 acct.name,
                 acct.uid,
                 2,
                 "account",
             )
             if pe.error != "" { w.error = pe.error; return }
-            let ge = account_edit(
+            let ge = account_text.edit(
                 group,
-                "{acct.name}:x:{acct.gid}:",
+                account_text.group_line(acct),
                 acct.name,
                 acct.gid,
                 2,
@@ -380,7 +343,14 @@ fn plan_accounts(c: Ctx, mut w: Work, old: db.Db, mut next: db.Db, adds: List[Pk
             if pe.changed { passwd = pe.bytes; pw = true }
             if ge.changed { group = ge.bytes; gr = true }
             if shadow_live.kind == "file" {
-                let se = account_edit(shadow, "{acct.name}:!:::::::", acct.name, -2, 0, "shadow")
+                let se = account_text.edit(
+                    shadow,
+                    account_text.shadow_line(acct),
+                    acct.name,
+                    -2,
+                    0,
+                    "shadow",
+                )
                 if se.changed { shadow = se.bytes; sh = true }
             }
             (mut next.accounts).push(db.
@@ -1099,8 +1069,8 @@ fn validate(c: Ctx, ops: List[intent.Op]) -> str {
 
 fn accounts_consistent(c: Ctx, next: db.Db) -> str {
     if next.accounts.len == 0 { return "" }
-    let passwd = lines_of(read_rel(c, "etc/passwd", 1048576))
-    let group = lines_of(read_rel(c, "etc/group", 1048576))
+    let passwd = account_text.lines(read_rel(c, "etc/passwd", 1048576))
+    let group = account_text.lines(read_rel(c, "etc/group", 1048576))
     for a in next.accounts {
         var user = false
         var grp = false

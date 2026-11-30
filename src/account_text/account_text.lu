@@ -1,0 +1,53 @@
+//! X7 account texts: the passwd, group and shadow lines a registry account adds,
+//! and the one edit that adds them. Pure: bytes in, bytes out.
+
+use registry
+use std.str as text
+
+/// The non-empty lines of a text file, without their newlines.
+pub fn lines(bytes: List[byte]) -> List[str] {
+    let s = str_from_utf8(bytes) else |_| { return List[str]() }
+    var out = List[str]()
+    for l in text.split(s, "\n") { if l != "" { (mut out).push(l) } }
+    out
+}
+
+/// An edited text: the new bytes, whether they differ, or the refusal.
+pub struct Edited { bytes: List[byte], changed: bool, error: str }
+
+/// The passwd line for a registry account.
+pub fn passwd_line(a: registry.Account) -> str {
+    "{a.name}:x:{a.uid}:{a.gid}:{a.gecos}:{a.home}:{a.shell}"
+}
+
+/// The group line for a registry account's primary group.
+pub fn group_line(a: registry.Account) -> str { "{a.name}:x:{a.gid}:" }
+
+/// The locked shadow line for a registry account.
+pub fn shadow_line(a: registry.Account) -> str { "{a.name}:!:::::::" }
+
+/// Add line to current unless name is already there. The same name with another
+/// id refuses KIND-conflict; the id under another name refuses KIND-id-conflict;
+/// the same name with the same id is adopted unchanged. idfield is the id's
+/// field (2 for passwd and group); a negative id never matches.
+pub fn edit(current: List[byte], line: str, name: str, id: int, idfield: int, kind: str) -> Edited {
+    var out = Edited { bytes: copy current, changed: false, error: "" }
+    for l in lines(current) {
+        let f = text.split(l, ":")
+        if f.len < 3 { continue }
+        if f[0] == name {
+            if f[idfield] != "{id}" { out.error = "{kind}-conflict {name}" }
+            return out
+        }
+        if f[idfield] == "{id}" {
+            out.error = "{kind}-id-conflict {name} {id} used by {f[0]}"
+            return out
+        }
+    }
+    var b = copy current
+    if b.len > 0 && b[b.len - 1] != 10 as byte { (mut b).push(10 as byte) }
+    for x in "{line}\n".bytes() { (mut b).push(x) }
+    out.bytes = b
+    out.changed = true
+    out
+}
