@@ -324,3 +324,15 @@ pub fn sources(s: Sidecar, manifest: literal.Data) -> str {
     }
     ""
 }
+
+/// The fixed template text for any field without signed data. It is site guidance, never package data.
+pub fn not_supplied() -> str { "Not supplied" }
+
+/// One version's verified site-data fields as an HTML fragment.
+pub fn fields(s: Sidecar) -> str { "" }
+
+/// The fragment for a version that lists no sidecar.
+pub fn absent() -> str { "" }
+
+/// One verified summary as HTML text, for a page that shows one per package.
+pub fn summary(s: Sidecar) -> str { "" }
