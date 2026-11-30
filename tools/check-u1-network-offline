@@ -868,4 +868,22 @@ class PhaseSMatrix(unittest.TestCase):
     def test_plant_peers_without_timeout_refused(self):
         text=p.nft(documentation_policy());expect_refused(self,p.StandIn,text.replace('flags timeout; ','').replace(' timeout 30s',''))
 
+def identifiers(text):
+    """Every table, set, chain and named-counter identifier in nft text."""
+    found=[]
+    for pattern in (r'^table inet (\S+) \{',r'^ *set (\S+) \{',r'^ *chain (\S+) \{',r'counter name (\S+)'):
+        found+=re.findall(pattern,text,re.M)
+    return found
+
+class NftKeywords(unittest.TestCase):
+    def test_keyword_list_is_pinned_and_not_vacuous(self):
+        raw=('\n'.join(sorted(p.NFT_KEYWORDS))+'\n').encode()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),p.NFT_KEYWORDS_SHA256);self.assertEqual(len(p.NFT_KEYWORDS),161)
+        for word in ('redirect','table','chain','set','counter','meta','ip','inet'):self.assertIn(word,p.NFT_KEYWORDS)
+        for word in ('out','nat','filter','output','input'):self.assertNotIn(word,p.NFT_KEYWORDS)  # scoped or plain strings in 1.0.9
+    def test_renderer_emits_no_nft_keyword_as_an_identifier(self):
+        for value in (policy(),documentation_policy()):
+            names=identifiers(p.nft(value));self.assertEqual(len(names),6,names)
+            self.assertEqual([x for x in names if x in p.NFT_KEYWORDS],[],'nft keyword used as an identifier')
+
 if __name__=='__main__':unittest.main(verbosity=2)
