@@ -83,7 +83,6 @@ pub fn update(mut r: transport.Repo, dir: str, now: int) -> str {
         if loaded.error != "" { return "root: {loaded.error}" }
         rotations += 1
     }
-    if loaded.value.root.expires <= now { return "root: expired-root" }
     var restarts = 0
     var result = ""
     loop {
