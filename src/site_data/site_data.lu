@@ -189,7 +189,6 @@ fn source(d: json.Data, id: int) -> Source {
 pub fn parse(bytes: List[byte], now: int) -> Sidecar {
     if bytes.len > limit() { return refused("site-data-byte-limit") }
     let d = json.parse(bytes)
-    if d.error != "" { return refused(d.error) }
     let shape = shape_error(d)
     if shape != "" { return refused(shape) }
     if d.nodes.len == 0 || d.nodes[0].kind != "object" { return refused("site-data-field") }
