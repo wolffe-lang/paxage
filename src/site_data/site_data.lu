@@ -230,7 +230,6 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
         if text_error(value, false) != "" { return refused("site-data-text") }
     }
     let summary = optional(d, 0, "summary", "string")
-    if summary == -2 { return refused("site-data-field") }
     if summary >= 0 {
         s.summary = copy d.nodes[summary].text
         if s.summary.bytes().len > 1024 || scalars(s.summary) > 240 {
