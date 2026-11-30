@@ -2,6 +2,7 @@
 //! No other archiver implementation is used. Buffers are bounded before reads.
 
 use schema
+use setid as setid_rule
 use version
 use std.str as text
 use std.list as list
@@ -29,22 +30,32 @@ pub struct Stream { fd: int, pos: int, length: int, error: str }
 /// Incremental exact-byte digest result.
 pub struct Digest { hash: str, length: int, error: str }
 
-/// Trusted caller admission limits; never selected by archive input.
+/// Trusted caller admission limits; never selected by archive input. setid admits
+/// FORMAT F5.1's set-ID entries (F6.4); no other profile field relaxes a rule.
 pub struct Profile {
     max_entries: int,
     max_data_bytes: int,
     max_extension_bytes: int,
     chunk_bytes: int,
+    setid: bool,
 }
 
-/// Existing package policy, unchanged for every CLI caller.
+/// Existing package policy: no set-ID entry, as the archive sink's profiles.
 pub fn package_profile() -> Profile {
     Profile {
         max_entries: 100000,
         max_data_bytes: 17179869184,
         max_extension_bytes: 1048576,
         chunk_bytes: 65536,
+        setid: false,
     }
+}
+
+/// The package verbs' profile (F6.4): package limits, and F5.1's set-ID entries.
+pub fn setid_profile() -> Profile {
+    var p = package_profile()
+    p.setid = true
+    p
 }
 
 /// Validate arithmetic/resource bounds before any profile-driven operation.
@@ -382,7 +393,12 @@ pub fn inspect_with_profile(mut s: Stream, profile: Profile) -> Inventory {
             s.error = "header-number"
             break
         }
-        if mode > 511 { s.error = "set-id-mode"; break }
+        // F6.4: a set-ID mode stays refused here unless the profile admits F5.1's two
+        // modes; the entry's path, type and owners are judged once they are known.
+        if setid_rule.has_bits(mode) && !(profile.setid && (mode == 2541 || mode == 1517)) {
+            s.error = "set-id-mode"
+            break
+        }
         if uid > 4294967295 || gid > 4294967295 { s.error = "owner-range"; break }
         if octal(h, 329, 8) != 0 || octal(h, 337, 8) != 0 { s.error = "device-metadata"; break }
         if bad_text(string(h, 265, 32)) || bad_text(string(h, 297, 32)) {
@@ -462,6 +478,10 @@ pub fn inspect_with_profile(mut s: Stream, profile: Profile) -> Inventory {
             if s.error != "" { break }
         }
         if !allowed_path(path) { s.error = "bad-path"; break }
+        if setid_rule.has_bits(mode) && !setid_rule.allowed(path, kind, mode, uid, gid) {
+            s.error = "set-id-mode"
+            break
+        }
         if !had_path && !ustar_path(path) { s.error = "pax-required"; break }
         if kind == "symlink" && !safe_link(path, target) { s.error = "bad-symlink"; break }
         if kind == "hardlink" && !allowed_path(target) { s.error = "bad-hardlink"; break }
