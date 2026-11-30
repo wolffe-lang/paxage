@@ -409,4 +409,177 @@ class PartialDrop(unittest.TestCase):
         for name in ('capset_keep','setgroups_empty','setresgid','setresuid','identity'):self.assertTrue(callable(getattr(c.LinuxCaps,name)))
         if sys.platform!='linux':expect_refused(self,c.LinuxCaps)
 
+class FakeNet:
+    """Virtual-clock socket layer for the serve loops: wait() returns ready
+    stand-in sockets or advances the clock by the whole timeout. No real socket,
+    select or timer exists; NOT a kernel or network qualification."""
+    def __init__(self,respond=None,connect=None):
+        self.now=100.0;self.respond=respond;self.connect_mode=connect;self.upstreams=[];self.connects=[]
+    def monotonic(self):return self.now
+    def wait(self,socks,timeout):
+        ready=[x for x in socks if x.ready()]
+        if not ready:self.now+=max(0.0,timeout)
+        return ready
+    def udp_upstream(self):
+        sock=FakeUpstreamUDP(self.respond);self.upstreams.append(sock);return sock
+    def tcp_upstream(self,address,timeout):
+        self.connects.append((address,timeout))
+        if self.respond is None:self.now+=timeout;raise TimeoutError('stand-in connect timeout')
+        sock=FakeUpstreamTCP(self.respond);self.upstreams.append(sock);return sock
+
+class FakeUpstreamUDP:
+    def __init__(self,respond):self.respond=respond;self.sent=[];self.pending=[];self.closed=False
+    def send(self,data):
+        self.sent.append(data)
+        if self.respond:self.pending.append(self.respond(data))
+    def ready(self):return bool(self.pending)
+    def recvfrom(self,n):return self.pending.pop(0)[:n],('9.9.9.9',53)
+    def close(self):self.closed=True
+
+class FakeUpstreamTCP:
+    def __init__(self,respond):self.respond=respond;self.sent=b'';self.out=b'';self.closed=False
+    def sendall(self,data):
+        self.sent+=data
+        if len(self.sent)>=2 and len(self.sent)==2+int.from_bytes(self.sent[:2],'big'):
+            reply=self.respond(self.sent[2:]);self.out+=len(reply).to_bytes(2,'big')+reply
+    def ready(self):return bool(self.out)
+    def recv(self,n):out=self.out[:n];self.out=self.out[n:];return out
+    def close(self):self.closed=True
+
+class FakeUDPServer:
+    def __init__(self,datagrams=()):self.inbox=list(datagrams);self.sent=[]
+    def ready(self):return bool(self.inbox)
+    def recvfrom(self,n):data,addr=self.inbox.pop(0);return data[:n],addr
+    def sendto(self,data,addr):self.sent.append((data,addr))
+
+class FakeConn:
+    """Client stream: each chunk arrives at once; b'' is end of stream; no chunk
+    left means the client is silent (never ready)."""
+    def __init__(self,chunks=(),original=None):self.chunks=list(chunks);self.sent=[];self.closed=False;self.timeout=None;self.original=original
+    def ready(self):return bool(self.chunks)
+    def recv(self,n):
+        chunk=self.chunks[0]
+        if not chunk:return b''
+        out=chunk[:n]
+        if chunk[n:]:self.chunks[0]=chunk[n:]
+        else:self.chunks.pop(0)
+        return out
+    def settimeout(self,value):self.timeout=value
+    def sendall(self,data):self.sent.append(data)
+    def close(self):self.closed=True
+
+class FakeListener:
+    def __init__(self,conns=()):self.conns=list(conns)
+    def ready(self):return bool(self.conns)
+    def accept(self):return self.conns.pop(0),('127.0.0.1',40000)
+
+def raw_query(ident,labels=(b'pkg',b'lupp',b'us'),qtype=1,flags=0x100,ar=0,tail=b''):
+    # Packed here, independently of the broker's own query builder.
+    return struct.pack('!HHHHHH',ident,flags,1,0,0,ar)+b''.join(bytes([len(x)])+x for x in labels)+b'\0'+struct.pack('!HH',qtype,1)+tail
+
+def framed(raw):return len(raw).to_bytes(2,'big')+raw
+
+def unframe(data):
+    if len(data)<2 or len(data)!=2+int.from_bytes(data[:2],'big'):raise AssertionError('bad TCP frame')
+    return data[2:]
+
+def answering(addresses=('93.184.216.34',),ttl=60):return lambda q:dns_response(q,list(addresses),ttl)
+
+def servfail(q):return q[:2]+struct.pack('!H',0x8000|0x100|0x80|2)+struct.pack('!HHHH',1,0,0,0)+q[12:]
+
+def refused(ident):return struct.pack('!HHHHHH',ident,0x8005,0,0,0,0)
+
+PARSER_NEGATIVES=(
+    ('P-DNS-01',raw_query(31,(b'example',b'invalid')),'DNS permitted question'),
+    ('P-DNS-02',raw_query(32,qtype=16),'DNS A/AAAA IN only'),
+    ('P-DNS-03',raw_query(33,ar=1,tail=b'\0'+struct.pack('!HHIH',41,4096,0,0)),'DNS query shape/no EDNS in this profile'),
+    ('P-DNS-04',struct.pack('!HHHHHH',34,0x100,1,0,0,0)+b'\xc0\x0c'+struct.pack('!HH',1,1),'DNS forward/self pointer'),
+    ('P-DNS-05',raw_query(35)+b'\0'*(4097-len(raw_query(35))),'DNS query cap/type'))
+
+def dns_serve(module=None,udp=(),tcp=(),respond=None,seconds=30.0,**kw):
+    module=module or d;net=FakeNet(respond);server=FakeUDPServer(udp);listener=FakeListener(tcp);records=[]
+    count=module.serve(server,listener,net,records.append,net.monotonic()+seconds,**kw)
+    return dict(count=count,net=net,server=server,listener=listener,records=records)
+
+RECORD_KEYS={'transport','verdict','reason','qtype','query_bytes','reply_rcode','upstream_sends','seconds'}
+
+class DNSBroker(unittest.TestCase):
+    def test_udp_silent_upstream_servfail_after_bound(self):
+        q=raw_query(7);run=dns_serve(udp=[(q,('127.0.0.1',5353))])
+        self.assertEqual(run['server'].sent,[(servfail(q),('127.0.0.1',5353))])
+        record=run['records'][0];self.assertEqual((record['transport'],record['verdict'],record['reason'],record['upstream_sends'],record['reply_rcode']),('udp','servfail','upstream-silent',1,2))
+        self.assertEqual(record['seconds'],d.UPSTREAM_SECONDS);self.assertEqual(len(run['net'].upstreams),1);self.assertTrue(run['net'].upstreams[0].closed)
+    def test_tcp_silent_upstream_servfail(self):
+        q=raw_query(8);conn=FakeConn([framed(q)]);run=dns_serve(tcp=[conn])
+        self.assertEqual([unframe(x) for x in conn.sent],[servfail(q)]);self.assertTrue(conn.closed)
+        self.assertEqual(run['net'].connects,[(('9.9.9.9',53),d.UPSTREAM_SECONDS)])
+        self.assertEqual((run['records'][0]['transport'],run['records'][0]['verdict'],run['records'][0]['reason']),('tcp','servfail','upstream-silent'))
+    def test_aaaa_nodata_without_upstream(self):
+        q=raw_query(9,qtype=28);run=dns_serve(udp=[(q,('127.0.0.1',5353))],respond=answering())
+        reply=run['server'].sent[0][0];self.assertEqual(struct.unpack('!HHHHHH',reply[:12]),(9,0x8180,1,0,0,0))
+        self.assertEqual(run['net'].upstreams,[]);self.assertEqual((run['records'][0]['verdict'],run['records'][0]['upstream_sends'],run['records'][0]['qtype']),('nodata',0,28))
+    def test_udp_valid_answer_forwarded(self):
+        q=raw_query(10);run=dns_serve(udp=[(q,('127.0.0.1',5353))],respond=answering())
+        self.assertEqual(run['server'].sent,[(dns_response(q,['93.184.216.34'],60),('127.0.0.1',5353))])
+        self.assertEqual(run['net'].upstreams[0].sent,[q]);self.assertEqual((run['records'][0]['verdict'],run['records'][0]['reply_rcode']),('answered',0))
+    def test_tcp_valid_answer_forwarded(self):
+        q=raw_query(11);conn=FakeConn([framed(q)[:1],framed(q)[1:]]);run=dns_serve(tcp=[conn],respond=answering())
+        self.assertEqual([unframe(x) for x in conn.sent],[dns_response(q,['93.184.216.34'],60)]);self.assertEqual(run['net'].upstreams[0].sent,framed(q))
+    def test_refused_upstream_answer_is_servfail(self):
+        for respond in (lambda q:b'\xff\xff'+dns_response(q,['93.184.216.34'],60)[2:],answering(['127.0.0.1']),answering(ttl=0)):
+            q=raw_query(12);run=dns_serve(udp=[(q,('127.0.0.1',5353))],respond=respond)
+            self.assertEqual(run['server'].sent[0][0],servfail(q));self.assertEqual(run['records'][0]['verdict'],'servfail')
+            self.assertTrue(run['records'][0]['reason'].startswith('upstream answer refused: '))
+    def test_parser_negatives_refused_without_upstream(self):
+        for name,q,reason in PARSER_NEGATIVES:
+            run=dns_serve(udp=[(q,('127.0.0.1',5353))],respond=answering())
+            self.assertEqual(run['server'].sent,[(refused(struct.unpack('!H',q[:2])[0]),('127.0.0.1',5353))],name)
+            self.assertEqual(run['net'].upstreams,[],name);self.assertEqual(run['records'][0]['upstream_sends'],0,name)
+            self.assertEqual((run['records'][0]['verdict'],run['records'][0]['reason'],run['records'][0]['qtype']),('refused',reason,None),name)
+    def test_response_packets_and_runts_dropped(self):
+        run=dns_serve(udp=[(raw_query(13,flags=0x8100),('127.0.0.1',5353)),(b'\0\x0e\0',('127.0.0.1',5353))],respond=answering())
+        self.assertEqual(run['server'].sent,[]);self.assertEqual([x['verdict'] for x in run['records']],['dropped','dropped']);self.assertEqual(run['net'].upstreams,[])
+    def test_large_udp_answer_truncated_tcp_full(self):
+        many=['93.184.%d.%d'%(i//200,i%200+1) for i in range(32)];q=raw_query(14)
+        run=dns_serve(udp=[(q,('127.0.0.1',5353))],respond=answering(many));reply=run['server'].sent[0][0]
+        self.assertEqual(struct.unpack('!HHHHHH',reply[:12]),(14,0x8380,1,0,0,0));self.assertEqual(reply[12:],q[12:]);self.assertEqual(run['records'][0]['verdict'],'truncated')
+        conn=FakeConn([framed(q)]);run=dns_serve(tcp=[conn],respond=answering(many))
+        self.assertGreater(len(unframe(conn.sent[0])),d.UDP_REPLY_CAP);self.assertEqual(run['records'][0]['verdict'],'answered')
+    def test_tcp_client_read_bound(self):
+        conn=FakeConn([framed(raw_query(15))[:5]]);run=dns_serve(tcp=[conn],respond=answering())
+        self.assertEqual(conn.sent,[]);self.assertTrue(conn.closed);self.assertEqual(run['net'].upstreams,[])
+        self.assertEqual((run['records'][0]['verdict'],run['records'][0]['reason'],run['records'][0]['seconds']),('refused','client read bound',d.CLIENT_SECONDS))
+    def test_tcp_oversize_and_eof_closed_without_reply(self):
+        for chunks,reason in (([(4097).to_bytes(2,'big')],'DNS query cap/type'),([b'\0',b''],'client closed'),([(20).to_bytes(2,'big')+b'X',b''],'client closed'),([(0).to_bytes(2,'big')],'DNS query cap/type')):
+            conn=FakeConn(chunks);run=dns_serve(tcp=[conn],respond=answering())
+            self.assertEqual(conn.sent,[]);self.assertTrue(conn.closed);self.assertEqual(run['net'].upstreams,[]);self.assertEqual(run['records'][0]['reason'],reason)
+    def test_records_hold_no_wire_bytes(self):
+        q=raw_query(0x4142);run=dns_serve(udp=[(q,('127.0.0.1',5353))]+[(x[1],('127.0.0.1',5353)) for x in PARSER_NEGATIVES],tcp=[FakeConn([framed(q)])],respond=answering())
+        for record in run['records']:
+            self.assertEqual(set(record),RECORD_KEYS)
+            for value in record.values():self.assertIn(type(value),(str,int,float,type(None)))
+        text=json.dumps(run['records']);self.assertNotIn('16706',text);self.assertNotIn('pkg',text);self.assertNotIn('AB',text)
+    def test_serve_bounded_by_deadline_and_count(self):
+        run=dns_serve(seconds=5.0);self.assertEqual((run['count'],run['records']),(0,[]));self.assertGreaterEqual(run['net'].now,105.0)
+        qs=[(raw_query(40+i,qtype=28),('127.0.0.1',5353)) for i in range(5)];run=dns_serve(udp=qs,max_queries=3)
+        self.assertEqual(run['count'],3);self.assertEqual(len(run['server'].sent),3);self.assertEqual(len(run['server'].inbox),2)
+    def test_client_send_error_recorded_and_loop_continues(self):
+        class Broken(FakeUDPServer):
+            def sendto(self,data,addr):
+                if not self.sent:self.sent.append(None);raise OSError(111,'stand-in refused')
+                self.sent.append((data,addr))
+        net=FakeNet();server=Broken([(raw_query(50,qtype=28),('127.0.0.1',5353)),(raw_query(51,qtype=28),('127.0.0.1',5353))]);records=[]
+        self.assertEqual(d.serve(server,FakeListener(),net,records.append,net.monotonic()+10),2)
+        self.assertEqual([x['verdict'] for x in records],['reply-failed','nodata']);self.assertEqual(len(server.sent),2)
+    def test_plant_qname_check_removed_forwards_upstream(self):
+        mutant=own_source_mutant('u1-network-dns',"if name not in allowed_names or end+4!=len(raw):","if end+4!=len(raw):")
+        q=PARSER_NEGATIVES[0][1];run=dns_serve(mutant,udp=[(q,('127.0.0.1',5353))],respond=answering())
+        self.assertEqual(run['records'][0]['upstream_sends'],1);self.assertNotEqual(run['records'][0]['verdict'],'refused')
+    def test_plant_qtype_allows_txt_forwards_upstream(self):
+        mutant=own_source_mutant('u1-network-dns',"if kind not in (1,28) or cls!=1:","if kind not in (1,16,28) or cls!=1:")
+        q=PARSER_NEGATIVES[1][1];run=dns_serve(mutant,udp=[(q,('127.0.0.1',5353))],respond=answering())
+        self.assertEqual(run['records'][0]['upstream_sends'],1)
+    def test_socket_adapter_never_built_offline(self):
+        for name in ('monotonic','wait','udp_upstream','tcp_upstream'):self.assertTrue(callable(getattr(d.SocketNet,name)))
+
 if __name__=='__main__':unittest.main(verbosity=2)
