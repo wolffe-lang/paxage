@@ -93,7 +93,6 @@ mkdir -m 700 "$PAXAGE_VECTOR_WORK/tmp" "$PAXAGE_VECTOR_WORK/home"
 producer=(prlimit --as=2147483648 python3 -I /src/tools/generate-trust-vectors
   --output "$public" --keys "$private")
 if [ "$vector_set" = index ]; then producer+=(--index-only); fi
-if [ "$vector_set" = site-data ]; then producer+=(--site-data-only); fi
 "$PXG_CONTAINER_RUNTIME" "${common[@]}" \
   -v "$PWD:/src:ro" -v "$PAXAGE_VECTOR_WORK:/work:rw" "$image" \
   python3 -I -c "$pin_check" "$pin" "$PXG_CONTAINER_CPUS" "${producer[@]}"
