@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Inspect the producer as data. Never import it or invoke signing locally."""
+"""Inspect producer data and test its wrapper with fake tools; never run signing."""
 import ast
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 source = (ROOT / 'tools/generate-trust-vectors').read_text()
@@ -27,6 +32,139 @@ if 'emit_index' in methods:
     calls = [node for node in ast.walk(methods['emit_index']) if isinstance(node, ast.Call)]
     rows['index-producer-no-new-signing-route'] = not any(
         isinstance(node.func, ast.Name) and node.func.id in ('eval', 'exec', 'compile', 'open') for node in calls)
+# A fake engine checks the real wrapper's in-container affinity program, but
+# intercepts exec: neither the fixture producer nor a signing command can run.
+ENGINE = r'''
+import json, os
+from pathlib import Path
+import sys
+args = sys.argv[1:]
+log = Path(os.environ['FAKE_LOG'])
+previous = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+record = {'args': args, 'launch_mask': os.environ.get('FAKE_LAUNCH_MASK'), 'checked': False, 'delegated': False}
+def save():
+    log.write_text(''.join(json.dumps(row) + '\n' for row in previous + [record]))
+if args[:2] == ['image', 'exists']:
+    save()
+    sys.exit(1 if os.environ.get('FAKE_IMAGE_MISSING') else 0)
+if args[:1] != ['run']:
+    sys.exit(90)
+if os.environ.get('FAKE_ENGINE_REFUSE') or (os.environ.get('FAKE_REQUIRE_NO_CPUSET') and '--cpuset-cpus' in args):
+    save()
+    sys.exit(42)
+try:
+    offset = args.index('-c', args.index('python3'))
+except ValueError:
+    save()
+    sys.exit(0)  # The old wrapper has no affinity proof; rows must detect that.
+code = args[offset + 1]
+mask = os.environ.get('FAKE_ALLOWED', '0,1')
+if os.environ.get('FAKE_MISMATCH_AFTER_PROBE') and any(row['args'][:1] == ['run'] for row in previous):
+    mask = '2'
+os.sched_getaffinity = lambda pid: {int(cpu) for cpu in mask.split(',')}
+def intercepted_exec(program, command):
+    record['delegated'] = True
+    record['command'] = command
+os.execvp = intercepted_exec
+sys.argv = ['-c', *args[offset + 2:]]
+try:
+    exec(compile(code, '<container-affinity-check>', 'exec'), {'__name__': '__main__'})
+except SystemExit as error:
+    record['checked'] = True
+    save()
+    raise
+record['checked'] = True
+save()
+'''
+TASKSET = r'''
+import os, sys
+if sys.argv[1:2] != ['-c'] or len(sys.argv) < 5:
+    raise SystemExit(91)
+os.environ['FAKE_LAUNCH_MASK'] = sys.argv[2]
+os.execvp(sys.argv[3], sys.argv[3:])
+'''
+
+
+def wrapper_rows():
+    scratch = ROOT / 'target'
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='index-producer-wrapper-', dir=scratch) as temporary:
+        base = Path(temporary)
+        binary = base / 'bin'
+        binary.mkdir()
+        for name in ('dirname', 'id', 'mkdir', 'rmdir'):
+            command = shutil.which(name)
+            if command is None:
+                raise RuntimeError(f'missing test tool {name}')
+            (binary / name).symlink_to(command)
+        engine = binary / 'podman'
+        engine.write_text(f'#!{sys.executable} -I\n' + ENGINE)
+        engine.chmod(0o755)
+        taskset = binary / 'taskset'
+        observed = []
+
+        def run(label, *, pin=None, taskset_available=False, extra=None):
+            if taskset.exists():
+                taskset.unlink()
+            if taskset_available:
+                taskset.write_text(f'#!{sys.executable} -I\n' + TASKSET)
+                taskset.chmod(0o755)
+            work = base / label
+            log = base / (label + '.jsonl')
+            home = base / (label + '-home')
+            home.mkdir()
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith(('PXG_', 'PAXAGE_', 'FAKE_'))}
+            env.update(PATH=str(binary), HOME=str(home), SHELL='/bin/sh', PXG_RIG_PROFILE='linux-16core',
+                       PAXAGE_CONTAINER_CPUS='0-1', PAXAGE_VECTOR_SET='index', PAXAGE_VECTOR_WORK=str(work),
+                       FAKE_LOG=str(log), FAKE_ALLOWED='0,1')
+            if pin is not None:
+                env['PXG_CONTAINER_PIN'] = pin
+            if extra:
+                env.update(extra)
+            result = subprocess.run(['/bin/bash', str(ROOT / 'tools/generate-independent-container')],
+                                    capture_output=True, text=True, timeout=30, env=env)
+            calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            observed.extend(calls)
+            return result, work, [row for row in calls if row['args'][:1] == ['run']]
+
+        result, work, calls = run('default')
+        rows['index-wrapper-default-cpuset'] = (result.returncode == 0 and len(calls) == 2
+            and all('--cpuset-cpus' in row['args'] and row['checked'] for row in calls)
+            and calls[-1]['delegated'])
+        result, work, calls = run('taskset', pin='taskset', taskset_available=True,
+                                  extra={'FAKE_REQUIRE_NO_CPUSET': '1'})
+        rows['index-wrapper-taskset-readback'] = (result.returncode == 0 and len(calls) == 2
+            and all('--cpuset-cpus' not in row['args'] and row['launch_mask'] == '0-1'
+                    and row['checked'] for row in calls) and calls[-1]['delegated'])
+        flags = {'--network': 'none', '--memory': '2g', '--memory-swap': '2g', '--pids-limit': '256',
+                 '--cap-drop': 'ALL', '--security-opt': 'no-new-privileges'}
+        rows['index-wrapper-isolation-preserved'] = bool(calls) and all(
+            '--read-only' in row['args'] and '--init' in row['args']
+            and all(flag in row['args'] and row['args'][row['args'].index(flag) + 1] == value
+                    for flag, value in flags.items()) for row in calls)
+        for label, pin, available, extra, refusal in [
+                ('missing-taskset', 'taskset', False, {}, 'generator-taskset-missing'),
+                ('wrong-mask', 'taskset', True, {'FAKE_ALLOWED': '2'}, 'generator-pin-mask'),
+                ('missing-image', None, False, {'FAKE_IMAGE_MISSING': '1'}, 'generator-image-missing'),
+                ('no-unpinned', 'none', False, {}, 'generator-pin-mode'),
+                ('engine-refused', 'taskset', True, {'FAKE_ENGINE_REFUSE': '1'}, ''),
+                ('mask-changed', 'taskset', True, {'FAKE_MISMATCH_AFTER_PROBE': '1'}, 'generator-pin-mask'),
+                ('bad-vector-set', None, False, {'PAXAGE_VECTOR_SET': 'bad'}, 'generator-vector-set')]:
+            result, work, calls = run(label, pin=pin, taskset_available=available, extra=extra)
+            rows['index-wrapper-' + label] = (result.returncode != 0 and not work.exists()
+                and (not refusal or refusal in result.stdout + result.stderr))
+        delegated = [row for row in observed if row['delegated']]
+        rows['index-wrapper-no-real-producer-exec'] = len(delegated) >= 2 and all(
+            row.get('command', [])[:4] == ['prlimit', '--as=2147483648', 'python3', '-I']
+            for row in delegated)
+
+
+try:
+    wrapper_rows()
+except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+    rows['index-wrapper-test-setup'] = False
+    print(f'FAIL index-wrapper-test-setup {error}', flush=True)
 for name, good in rows.items():
     print(('PASS ' if good else 'FAIL ') + name, flush=True)
 sys.exit(0 if all(rows.values()) else 1)
