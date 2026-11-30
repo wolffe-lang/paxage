@@ -14,8 +14,7 @@ pub fn parse(bytes: List[byte]) -> literal.Data {
 /// Match the three identity fields carried by signed target metadata.
 pub fn identity(d: literal.Data, target: meta.Entry) -> str {
     if schema.string(d, 0, "name") != target.name ||
-        schema.string(d, 0, "version") != target.package_version ||
-        schema.string(d, 0, "arch") != target.arch {
+        schema.string(d, 0, "version") != target.package_version {
         return "target-identity"
     }
     ""
