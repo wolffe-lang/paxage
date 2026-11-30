@@ -9,6 +9,7 @@ pub struct Options {
     values: Map[str, str],
     manifests: List[str],
     buildinfos: List[str],
+    site_data: List[str],
     root_keys: List[str],
     signatures: List[str],
     adds: List[str],
@@ -18,12 +19,13 @@ pub struct Options {
 /// Read one optional flag, returning the empty string when absent.
 pub fn flag_value(o: Options, name: str) -> str { o.values[name] else "" }
 
-/// Parse flag/value pairs. Repetition is allowed only for paired package inputs.
+/// Parse flag/value pairs. Repetition is allowed only for package inputs and their sidecars.
 pub fn parse(args: List[str], start: int) -> Options {
     var o = Options {
         values: Map[str, str](),
         manifests: List[str](),
         buildinfos: List[str](),
+        site_data: List[str](),
         root_keys: List[str](),
         signatures: List[str](),
         adds: List[str](),
@@ -53,6 +55,7 @@ pub fn parse(args: List[str], start: int) -> Options {
             "--targets-validity",
             "--manifest",
             "--buildinfo",
+            "--site-data",
             "--tls-roots",
             "--public",
             "--file",
@@ -85,6 +88,8 @@ pub fn parse(args: List[str], start: int) -> Options {
             (mut o.manifests).push(value)
         } else if name == "--buildinfo" {
             (mut o.buildinfos).push(value)
+        } else if name == "--site-data" {
+            (mut o.site_data).push(value)
         } else {
             if flag_value(o, name) != "" { o.error = "duplicate-option"; return o }
             o.values[name] = value
@@ -93,7 +98,10 @@ pub fn parse(args: List[str], start: int) -> Options {
             o.error = "key-limit"
             return o
         }
-        if o.manifests.len > 256 || o.buildinfos.len > 256 { o.error = "target-limit"; return o }
+        if o.manifests.len > 256 || o.buildinfos.len > 256 || o.site_data.len > 256 {
+            o.error = "target-limit"
+            return o
+        }
         i += 2
     }
     o
