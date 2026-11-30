@@ -2,7 +2,9 @@
 //! the compiled list of paths. These rows use only the manifest schema.
 
 use literal
+use payload
 use schema
+use setid
 
 const ZERO: str = "0000000000000000000000000000000000000000000000000000000000000000"
 
@@ -129,6 +131,47 @@ fn main() -> int {
     ) {
         return 1
     }
+    // The compiled allowance itself, and the profiles that admit it.
+    let listed = setid.paths()
+    if !check_row(
+        listed.len == 3 &&
+            listed[0] == "bin/passwd" &&
+            listed[1] == "bin/su" &&
+            listed[2] == "bin/sudo",
+        "F5.1-list-exact",
+    ) {
+        return 1
+    }
+    if !check_row(setid.allowed("bin/su", "file", 2541, 0, 0), "F5.1-allowed-setuid") { return 1 }
+    if !check_row(setid.allowed("bin/passwd", "file", 1517, 0, 0), "F5.1-allowed-setgid") {
+        return 1
+    }
+    if !check_row(!setid.allowed("bin/env", "file", 2541, 0, 0), "F5.1-allowance-unlisted") {
+        return 1
+    }
+    if !check_row(!setid.allowed("usr/bin/su", "file", 2541, 0, 0), "F5.1-allowance-exact-path") {
+        return 1
+    }
+    if !check_row(!setid.allowed("bin/su", "dir", 2541, 0, 0), "F5.1-allowance-directory") {
+        return 1
+    }
+    if !check_row(!setid.allowed("bin/su", "hardlink", 2541, 0, 0), "F5.1-allowance-hardlink") {
+        return 1
+    }
+    if !check_row(!setid.allowed("bin/su", "file", 2541, 1000, 0), "F5.1-allowance-owner") {
+        return 1
+    }
+    if !check_row(!setid.allowed("bin/su", "file", 2541, 0, 1), "F5.1-allowance-group") {
+        return 1
+    }
+    if !check_row(!setid.allowed("bin/su", "file", 2533, 0, 0), "F5.1-allowance-mode") {
+        return 1
+    }
+    if !check_row(setid.logical(2541) == 493 && setid.logical(1517) == 493, "F6.4-logical-mode") {
+        return 1
+    }
+    if !check_row(!payload.package_profile().setid, "F6.4-package-profile-strict") { return 1 }
+    if !check_row(payload.setid_profile().setid, "F6.4-setid-profile-admits") { return 1 }
     print("PASS setid-unit exit=0")
     0
 }
