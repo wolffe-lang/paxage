@@ -1,0 +1,20 @@
+//! FORMAT F5.1: the only records that may carry a set-ID mode. The list is compiled
+//! in; no package, manifest or repository extends it.
+
+/// The paths whose regular files may be set-ID, in byte order.
+pub fn paths() -> List[str] { ["bin/passwd", "bin/su", "bin/sudo"] }
+
+/// Whether a mode carries a set-user-ID, set-group-ID or sticky bit.
+pub fn has_bits(mode: int) -> bool { mode > 511 }
+
+/// Whether a record may carry its set-ID mode: a regular file at a listed path,
+/// owner 0 and group 0, mode 04755 (2541) or 02755 (1517). Nothing else.
+pub fn allowed(path: str, kind: str, mode: int, owner: int, group: int) -> bool {
+    if kind != "file" || owner != 0 || group != 0 { return false }
+    if mode != 2541 && mode != 1517 { return false }
+    for p in paths() { if p == path { return true } }
+    false
+}
+
+/// The mode a logical root or a staging tree holds: set-ID bits are recorded, never applied.
+pub fn logical(mode: int) -> int { mode % 512 }
