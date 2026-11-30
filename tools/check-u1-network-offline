@@ -776,6 +776,14 @@ class GateServe(unittest.TestCase):
         run=gate_serve(conns,folder=ROOT/'missing-budget-dir')
         self.assertEqual(run['count'],1);self.assertEqual(run['net'].connects,[])
         self.assertEqual((run['records'][0]['verdict'],run['records'][0]['outcome']),('refused','budget-persist-failed'))
+    def test_unpersisted_reservation_stops_serving(self):
+        # reserve succeeds in memory, then the byte ceiling refuses before persist:
+        # the ledger is ahead of disk, so the gate admits nothing more.
+        budget=p.Budget('a'*64);budget.forward(p.MAX_BYTES-10)
+        conns=[(0,GateConn([tls_records(client_hello_msg())],LEASED)),(20,GateConn([tls_records(client_hello_msg())],LEASED))]
+        run=gate_serve(conns,budget=budget)
+        self.assertEqual(run['count'],1);self.assertEqual(run['net'].connects,[]);self.assertEqual(run['files'],[])
+        self.assertEqual((run['records'][0]['outcome'],run['records'][0]['reason']),('reservation-unpersisted','take relayed-TLS-byte ceiling'))
     def test_records_hold_no_wire_bytes(self):
         conns=[(0,GateConn([tls_records(client_hello_msg()),b'ping'],LEASED))]+[(20+i,GateConn([raw],LEASED)) for i,(_,raw,_) in enumerate(GATE_NEGATIVES)]
         run=gate_serve(conns,mode='pong',seconds=300.0);self.assertEqual(len(run['records']),1+len(GATE_NEGATIVES))
