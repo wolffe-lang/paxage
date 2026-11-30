@@ -229,7 +229,7 @@ fn site_entries(o: options.Options, now: int) -> Sidecars {
                 if schema.string(d, 0, "name") == s.name &&
                     schema.string(d, 0, "version") == s.version &&
                     schema.string(d, 0, "arch") == s.architecture {
-                    return sidecars_refused("site-data-binding")
+                    return sidecars_refused("site-data-orphan")
                 }
             }
             return sidecars_refused("site-data-orphan")
