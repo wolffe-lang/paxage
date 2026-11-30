@@ -187,6 +187,13 @@ witnessed signatures, not the client's verdict alone. OpenSSL CLI runs only in
 the pinned offline unprivileged Linux container. Set `PXG_RIG_PROFILE=linux-16core`
 to opt into that container on a suitable host; the default `generic` profile
 skips it. `PAXAGE_CONTAINER_CPUS` may override the default CPU set `0-3`.
+`PXG_CONTAINER_PIN=inside` serves runtimes that do not apply `--cpuset-cpus`: the
+container sets that CPU set as its own affinity and reads it back before the
+producer starts. That is affinity, not a cgroup limit; there is no unpinned mode.
+`PAXAGE_VECTOR_SET=index` produces the signed public fixtures for `repo index`.
+The producer makes fresh keys on every run, so its output is not reproducible:
+the fixtures under `tests/trust/index/` are pinned by digest in
+`tests/trust/index-pin.json`, and only their public files are committed.
 Mac runs use bounded rows and
 the payload roundtrip-only path, retaining the canonical-payload identity artifact;
 growth/fuzz/timing skips are explicit. Coherent local-storage replay has a labelled
