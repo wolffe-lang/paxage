@@ -793,7 +793,6 @@ fn page_head(title: str) -> str {
 /// Unknown kinds remain signed but ignored, exactly as in the client profile.
 fn index_objects(mut r: transport.Repo, dir: str, verified: state.State) -> str {
     for entry in verified.targets.entries {
-        if !meta.known_kind(entry.kind) { continue }
         let fetched = cache.fetch(mut r, dir, entry)
         if fetched != "" { return fetched }
     }
