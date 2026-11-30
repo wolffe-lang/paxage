@@ -317,4 +317,96 @@ class DocumentationLease(unittest.TestCase):
         expect_refused(self,p.Policy.documentation,'a'*64,[],1000,1030)
         self.assertEqual(p.StandIn(p.nft(documentation_policy())).output(dict(uid=60002,ip='192.0.2.10',port=443,proto='tcp'),1030),'drop')
 
+class CredentialFake:
+    """Stateful stand-in for the kernel credential rules the drop relies on: capset
+    only within permitted, setgroups/setresgid need CAP_SETGID effective, setresuid
+    needs CAP_SETUID effective, and leaving uid 0 entirely clears permitted,
+    effective and ambient (no keep-caps). NOT a kernel qualification."""
+    def __init__(self,top=40,uid=0,gid=0,groups=(0,)):
+        full=(1<<(top+1))-1;self.top=top;self.bnd=full;self.prm=full;self.eff=full;self.inh=0;self.amb=0;self.nnp=0
+        self.uid=(uid,)*4;self.gid=(gid,)*4;self.groups=tuple(groups);self.events=[]
+    def need(self,cap):
+        if not self.eff>>cap&1:raise PermissionError(1,'stand-in EPERM')
+    def last_cap(self):return self.top
+    def bounding_has(self,cap):return bool(self.bnd>>cap&1)
+    def bounding_drop(self,cap):self.events.append(('bounding',cap));self.bnd&=~(1<<cap)
+    def ambient_clear(self):self.events.append('ambient');self.amb=0
+    def capset_keep(self,mask):
+        self.events.append(('capset',mask))
+        if mask&~self.prm:raise PermissionError(1,'stand-in EPERM')
+        self.prm=mask;self.eff=mask;self.inh=0
+    def capset_zero(self):self.events.append(('capset',0));self.prm=self.eff=self.inh=0
+    def no_new_privileges(self):self.events.append('nnp');self.nnp=1
+    def setgroups_empty(self):self.events.append('setgroups');self.need(6);self.groups=()
+    def setresgid(self,gid):self.events.append(('setresgid',gid));self.need(6);self.gid=(gid,)*4
+    def setresuid(self,uid):
+        self.events.append(('setresuid',uid));self.need(7)
+        if 0 in self.uid and uid!=0:self.prm=self.eff=self.amb=0
+        self.uid=(uid,)*4
+    def status(self):return dict(CapEff=self.eff,CapPrm=self.prm,CapInh=self.inh,CapAmb=self.amb,CapBnd=self.bnd,NoNewPrivs=self.nnp)
+    def identity(self):return dict(Uid=self.uid,Gid=self.gid,Groups=self.groups)
+
+def own_source_mutant(name,old,new):
+    text=(ROOT/name).read_text()
+    if text.count(old)!=1:raise AssertionError('plant needle not unique: '+old)
+    module=types.ModuleType('modeled_plant');exec(compile(text.replace(old,new),'<OWN-SOURCE-modeled-plant>','exec'),module.__dict__);return module
+
+class PartialDrop(unittest.TestCase):
+    def test_setid_mask_is_setgid_and_setuid_only(self):self.assertEqual(c.SETID_MASK,(1<<6)|(1<<7))
+    def test_partial_drop_keeps_only_setid(self):
+        fake=CredentialFake();value=c.drop_keep_setid(fake)
+        self.assertEqual(value,dict(CapEff=0xc0,CapPrm=0xc0,CapInh=0,CapAmb=0,CapBnd=0,NoNewPrivs=1))
+        self.assertEqual(fake.events,[('bounding',n) for n in range(41)]+['ambient',('capset',0xc0),'nnp'])
+    def test_partial_drop_residual_refused(self):
+        class Residual(CredentialFake):
+            def capset_keep(self,mask):super().capset_keep(mask|1<<12)
+        expect_refused(self,c.drop_keep_setid,Residual())
+    def test_partial_drop_bounding_left_refused(self):
+        class Sticky(CredentialFake):
+            def bounding_drop(self,cap):self.events.append(('bounding',cap))
+        expect_refused(self,c.drop_keep_setid,Sticky())
+    def test_partial_drop_abi_refused(self):
+        class TooNew(CredentialFake):
+            def last_cap(self):return 64
+        fake=TooNew();expect_refused(self,c.drop_keep_setid,fake);self.assertEqual(fake.events,[])
+    def test_become_service_uid(self):
+        fake=CredentialFake();c.drop_keep_setid(fake);del fake.events[:]
+        value=c.become(fake,60001,60001)
+        self.assertEqual(value,dict(CapEff=0,CapPrm=0,CapInh=0,CapAmb=0,CapBnd=0,NoNewPrivs=1,Uid=(60001,)*4,Gid=(60001,)*4,Groups=()))
+        self.assertEqual(fake.events,['setgroups',('setresgid',60001),('setresuid',60001),('capset',0),'nnp'])
+    def test_become_client_stays_uid0_without_capabilities(self):
+        fake=CredentialFake();c.drop_keep_setid(fake);value=c.become(fake,0,0)
+        self.assertEqual((value['Uid'],value['CapEff'],value['CapPrm'],value['Groups']),((0,)*4,0,0,()))
+    def test_become_without_partial_drop_refused(self):
+        fake=CredentialFake();expect_refused(self,c.become,fake,60001,60001)
+    def test_become_skipped_setresuid_refused(self):
+        class Skip(CredentialFake):
+            def setresuid(self,uid):self.events.append(('setresuid',uid))
+        fake=Skip();c.drop_keep_setid(fake);expect_refused(self,c.become,fake,60001,60001)
+    def test_become_groups_left_refused(self):
+        class Groups(CredentialFake):
+            def setgroups_empty(self):self.events.append('setgroups')
+        fake=Groups();c.drop_keep_setid(fake);expect_refused(self,c.become,fake,60002,60002)
+    def test_become_bad_ids_refused_before_any_call(self):
+        for uid,gid in ((-1,0),(True,0),(2**32,0),('60001',60001),(60001,None),(60001,2**32-1)):
+            fake=CredentialFake();expect_refused(self,c.become,fake,uid,gid);self.assertEqual(fake.events,[])
+    def test_become_identity_check_is_load_bearing(self):
+        # One-hunk plant: without the identity comparison a skipped setresuid passes.
+        class Skip(CredentialFake):
+            def setresuid(self,uid):self.events.append(('setresuid',uid))
+        mutant=own_source_mutant('u1-network-capsule','if ident!=want:','if False:')
+        fake=Skip();mutant.drop_keep_setid(fake);self.assertEqual(mutant.become(fake,60001,60001)['Uid'],(0,)*4)
+    def test_status_parser_reads_proc_shape(self):
+        text='Name:\tpython3\nUid:\t60001\t60001\t60001\t60001\nGid:\t60001\t60001\t60001\t60001\nGroups:\t\nNoNewPrivs:\t1\nCapInh:\t0000000000000000\nCapPrm:\t00000000000000c0\nCapEff:\t00000000000000c0\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\n'
+        self.assertEqual(c.parse_status(text),dict(CapEff=0xc0,CapPrm=0xc0,CapInh=0,CapAmb=0,CapBnd=0,NoNewPrivs=1))
+        self.assertEqual(c.parse_identity(text),dict(Uid=(60001,)*4,Gid=(60001,)*4,Groups=()))
+        self.assertEqual(c.parse_identity(text.replace('Groups:\t','Groups:\t0 4 '))['Groups'],(0,4))
+        for bad in (text.replace('Uid:\t60001\t','Uid:\t'),text.replace('Gid:\t60001','Gid:\t-1'),text.replace('Groups:\t\n','')):
+            expect_refused(self,c.parse_identity,bad)
+        for bad in (text.replace('CapEff:\t00','CapEff:\tzz'),text.replace('NoNewPrivs:\t1\n',''),text+'CapEff:\t0000000000000000\n'):
+            expect_refused(self,c.parse_status,bad)
+    def test_linux_adapter_never_built_offline(self):
+        for name in ('capset_keep','setgroups_empty','setresgid','setresuid','identity'):self.assertTrue(callable(getattr(c.LinuxCaps,name)))
+        if sys.platform!='linux':expect_refused(self,c.LinuxCaps)
+
 if __name__=='__main__':unittest.main(verbosity=2)
