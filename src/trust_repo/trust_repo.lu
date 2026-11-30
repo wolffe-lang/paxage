@@ -238,7 +238,6 @@ fn site_entries(o: options.Options, now: int) -> Sidecars {
         if identity != "" { return sidecars_refused(identity) }
         let sources = site_data.sources(s, manifests[at])
         if sources != "" { return sidecars_refused(sources) }
-        if bound[at] { return sidecars_refused("site-data-duplicate") }
         bound[at] = true
         let e = meta.Entry {
             path: "{s.name}-{s.version}.{site_data.kind()}",
