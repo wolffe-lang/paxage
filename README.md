@@ -105,7 +105,9 @@ refused; live-root writes still require the separate maintenance/recovery path.
 ## Format and boundaries
 
 - [FORMAT](docs/FORMAT.md): three immutable targets, strict Wolf-literal data,
-  complete manifest/file records and the restricted POSIX pax reader/writer.
+  complete manifest/file records and the restricted POSIX pax reader/writer. Set-ID
+  modes are refused, except `bin/passwd`, `bin/su` and `bin/sudo` in a package that
+  declares the `setid` feature (F5.1).
 - [RECIPE](docs/RECIPE.md): declared inputs/environment/argv, no install scripts.
 - [VERSION](docs/VERSION.md): epoch:upstream-release, paxage's own order, not
   Arch/RPM/Debian compatibility. Digit runs never use a bounded integer.
