@@ -277,7 +277,7 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
             var width = -1
             if record.algorithm == "sha1" { width = 40 }
             if record.algorithm == "sha256" { width = 64 }
-            if !schema.digest(record.sha256) || width < 0 || !hex(record.commit, width) {
+            if !schema.digest(record.sha256) || width < 0 {
                 return refused("site-data-source")
             }
             (mut s.sources).push(record)
