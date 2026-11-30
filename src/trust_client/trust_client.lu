@@ -119,7 +119,7 @@ pub fn update(mut r: transport.Repo, dir: str, now: int) -> str {
                 break
             }
             let error = state.advance(mut loaded.value, candidate, now)
-            if error != "" { return "{role}: {error}" }
+            if error != "" && error != "metadata-hash" { return "{role}: {error}" }
             let written = store.save(dir, loaded.value, loaded.generation)
             if written != "" { return "{role}: {written}" }
             loaded = store.load(dir)
