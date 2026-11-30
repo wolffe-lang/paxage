@@ -46,6 +46,63 @@ def command(*args):
     return p.stdout
 
 
+def package_objects(name, *, binding_mismatch=False, identity_field=None, malformed=None):
+    """A zero-file package's manifest, payload and buildinfo bytes. Pure: no key, file or subprocess."""
+    zero = '0' * 64
+    source = f'source {{ name: "test-source", sha256: "{zero}", length: 0 }}'
+    provenance = (f'buildinfo {{ schema: 1, features: [], recipe: "{zero}", sources: [{source}], '
+                  f'toolchain: "{zero}", container: "{zero}", dependencies: [], '
+                  f'source_date_epoch: 1793664000, source_package: "{zero}" }}\n').encode()
+    bound = '1' * 64 if binding_mismatch else digest(provenance)
+    identity = {'name': name, 'version': '1-1', 'arch': 'x86_64'}
+    if identity_field:
+        identity[identity_field] = {'name': 'other', 'version': '2-1', 'arch': 'aarch64'}[identity_field]
+    manifest = (f'manifest {{ schema: 1, features: [], name: "{identity["name"]}", '
+                f'version: "{identity["version"]}", arch: "{identity["arch"]}", slot: "default", '
+                f'license: "test-only", sources: [{source}], buildinfo: "{bound}", '
+                'installed_bytes: 0, installed_inodes: 0, requires: [], optional: [], provides: [], '
+                'conflicts: [], replaces: [], files: [], configs: [], actions: [] }\n').encode()
+    if malformed == 'syntax':
+        manifest = b'manifest { schema: }\n'
+    elif malformed == 'schema':
+        manifest = b'manifest { schema: 1 }\n'
+    return [('manifest', 'manifest', manifest), ('payload', 'payload.tar', bytes(1024)),
+            ('buildinfo', 'buildinfo', provenance)]
+
+
+def site_data_bytes(name, manifest_sha256, changes):
+    """One schema-1 site-data sidecar as strict JSON (docs/SITE-DATA.md). Pure: no key, file or subprocess."""
+    document = {'schema': 1, 'name': name, 'version': '1-1', 'architecture': 'x86_64', 'slot': 'default',
+                'manifest_sha256': manifest_sha256, 'summary': f'{name}, a test-only package',
+                'description': f'{name} is a zero-file package.\nIt exists only in these vectors.',
+                'upstream_url': f'https://example.org/{name}', 'published_at': '2026-11-01T00:00:00Z',
+                'sources': [{'name': 'test-source', 'sha256': '0' * 64,
+                             'repository': f'https://example.org/{name}.git',
+                             'commit': {'algorithm': 'sha1', 'id': 'a' * 40}}],
+                'changes': 'First test-only release.'}
+    document.update(changes)
+    return json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+
+
+ESCAPED = {'summary': '<b>bold</b> & "quoted"',
+           'description': '<script>alert(1)</script>\n<a href="javascript:x">x</a>',
+           'changes': "</td><td onclick='x'>"}
+# Sidecar content per case: the sidecar's name, whose manifest digest it names, and its field changes.
+SITE_DATA_CONTENT = [
+    ('site-data-ok', 'alpha', 'alpha', {}),
+    ('site-data-escaped', 'alpha', 'alpha', ESCAPED),
+    ('site-data-name', 'alpha', 'alpha', {}),
+    ('site-data-orphan', 'gamma', None, {}),
+    ('site-data-identity-name', 'alpha', 'alpha', {'name': 'gamma'}),
+    ('site-data-identity-version', 'alpha', 'alpha', {'version': '1-2'}),
+    ('site-data-identity-architecture', 'alpha', 'alpha', {'architecture': 'aarch64'}),
+    ('site-data-identity-slot', 'alpha', 'alpha', {'slot': 'other'}),
+    ('site-data-binding', 'alpha', 'beta', {}),
+    ('site-data-schema', 'alpha', 'alpha', {'schema': 2}),
+    ('site-data-url', 'alpha', 'alpha', {'upstream_url': 'javascript:alert(1)'}),
+]
+
+
 class Generator:
     def __init__(self, output, keys):
         self.output, self.keys = output, keys
@@ -135,26 +192,8 @@ class Generator:
     def index_package(self, repo, name, *, binding_mismatch=False, identity_field=None,
                       malformed=None):
         """A zero-file package: a complete manifest/buildinfo and canonical empty tar."""
-        zero = '0' * 64
-        source = f'source {{ name: "test-source", sha256: "{zero}", length: 0 }}'
-        provenance = (f'buildinfo {{ schema: 1, features: [], recipe: "{zero}", sources: [{source}], '
-                      f'toolchain: "{zero}", container: "{zero}", dependencies: [], '
-                      f'source_date_epoch: 1793664000, source_package: "{zero}" }}\n').encode()
-        bound = '1' * 64 if binding_mismatch else digest(provenance)
-        identity = {'name': name, 'version': '1-1', 'arch': 'x86_64'}
-        if identity_field:
-            identity[identity_field] = {'name': 'other', 'version': '2-1', 'arch': 'aarch64'}[identity_field]
-        manifest = (f'manifest {{ schema: 1, features: [], name: "{identity["name"]}", '
-                    f'version: "{identity["version"]}", arch: "{identity["arch"]}", slot: "default", '
-                    f'license: "test-only", sources: [{source}], buildinfo: "{bound}", '
-                    'installed_bytes: 0, installed_inodes: 0, requires: [], optional: [], provides: [], '
-                    'conflicts: [], replaces: [], files: [], configs: [], actions: [] }\n').encode()
-        if malformed == 'syntax':
-            manifest = b'manifest { schema: }\n'
-        elif malformed == 'schema':
-            manifest = b'manifest { schema: 1 }\n'
-        objects = [('manifest', 'manifest', manifest), ('payload', 'payload.tar', bytes(1024)),
-                   ('buildinfo', 'buildinfo', provenance)]
+        objects = package_objects(name, binding_mismatch=binding_mismatch, identity_field=identity_field,
+                                  malformed=malformed)
         entries = {}
         for kind, suffix, data in objects:
             logical = f'{name}-1-1.{suffix}'
@@ -233,6 +272,80 @@ class Generator:
                                   'length': len(data), 'sha256': digest(data)})
         (self.output / 'PUBLIC-INVENTORY.json').write_text(json.dumps(inventory, indent=2) + '\n')
         print(f'PASS index-public-vectors cases={len(cases)}')
+
+    def site_target(self, repo, logical, name, data):
+        sha = digest(data)
+        (repo / 'targets' / f'{sha}.{logical}').write_bytes(data)
+        return {'length': len(data), 'hashes': {'sha256': sha},
+                'custom': {'name': name, 'version': '1-1', 'architecture': 'x86_64', 'kind': 'site-data'}}
+
+    def emit_site_data(self):
+        """Public site-data fixtures only; private work stays in self.keys."""
+        base = self.output / 'baseline'
+        (base / 'metadata').mkdir(parents=True)
+        (base / 'targets').mkdir()
+        for version in (1, 2):
+            (base / f'metadata/{version}.root.json').write_bytes(canonical(self.root(version)))
+        (self.output / 'pinned-root.json').write_bytes((base / 'metadata/2.root.json').read_bytes())
+        packages = {**self.index_package(base, 'alpha'), **self.index_package(base, 'beta')}
+        manifest = {name: packages[f'{name}-1-1.manifest']['hashes']['sha256'] for name in ('alpha', 'beta')}
+        content = {case: site_data_bytes(name, manifest.get(named, '0' * 64), changes)
+                   for case, name, named, changes in SITE_DATA_CONTENT}
+        body = self.target_body(100)
+        body['targets'] = {**packages, 'alpha-1-1.site-data':
+                           self.site_target(base, 'alpha-1-1.site-data', 'alpha', content['site-data-ok'])}
+        self.chain(base, target_body=body)
+        cases = []
+
+        def case(name, refusal, *, sidecar=None, logical='alpha-1-1.site-data', target_name='alpha', extra=None):
+            repo = self.output / name
+            shutil.copytree(base, repo)
+            cases.append({'name': name, 'repository': name, 'refusal': refusal, 'now': NOW})
+            if sidecar is not None or extra is not None:
+                changed = copy.deepcopy(body)
+                if sidecar is not None:
+                    del changed['targets']['alpha-1-1.site-data']
+                    changed['targets'][logical] = self.site_target(repo, logical, target_name, sidecar)
+                changed['targets'].update(extra or {})
+                self.chain(repo, tv=101, sv=101, av=101, target_body={**changed, 'version': 101})
+            return repo
+
+        case('site-data-ok', None)
+        case('site-data-escaped', None, sidecar=content['site-data-escaped'])
+        signed = body['targets']['alpha-1-1.site-data']
+        object_name = f'{signed["hashes"]["sha256"]}.alpha-1-1.site-data'
+        data = (base / 'targets' / object_name).read_bytes()
+        repo = case('site-data-tampered', 'target-hash')
+        (repo / 'targets' / object_name).write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        repo = case('site-data-short', 'target-length')
+        (repo / 'targets' / object_name).write_bytes(data[:-1])
+        repo = case('site-data-missing', 'target-file')
+        (repo / 'targets' / object_name).unlink()
+        case('site-data-name', 'site-data-name', sidecar=content['site-data-name'],
+             logical='alpha-sidecar.site-data')
+        case('site-data-orphan', 'site-data-orphan', sidecar=content['site-data-orphan'],
+             logical='gamma-1-1.site-data', target_name='gamma')
+        for field in ('name', 'version', 'architecture', 'slot'):
+            case(f'site-data-identity-{field}', 'site-data-identity',
+                 sidecar=content[f'site-data-identity-{field}'])
+        case('site-data-binding', 'site-data-binding', sidecar=content['site-data-binding'])
+        case('site-data-schema', 'site-data-schema', sidecar=content['site-data-schema'])
+        case('site-data-url', 'site-data-url', sidecar=content['site-data-url'])
+        # An unrelated unknown kind beside the sidecar, with no object: never consumed.
+        case('site-data-other-kind', None, extra={'extra-1-1.future': {
+            'length': 0, 'hashes': {'sha256': digest(b'')},
+            'custom': {'name': 'extra', 'version': '1-1', 'architecture': 'x86_64', 'kind': 'future'}}})
+        (self.output / 'cases.json').write_text(json.dumps({'now': NOW, 'cases': cases}, indent=2) + '\n')
+        (self.output / 'signature-witnesses.json').write_text(json.dumps(self.witnesses, indent=2) + '\n')
+        (self.output / 'openssl-version.txt').write_bytes(command('version'))
+        inventory = []
+        for path in sorted(self.output.rglob('*')):
+            if path.is_file():
+                data = path.read_bytes()
+                inventory.append({'path': path.relative_to(self.output).as_posix(),
+                                  'length': len(data), 'sha256': digest(data)})
+        (self.output / 'PUBLIC-INVENTORY.json').write_text(json.dumps(inventory, indent=2) + '\n')
+        print(f'PASS site-data-public-vectors cases={len(cases)}')
 
     def emit(self):
         base = self.output / 'baseline'
@@ -331,13 +444,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--keys', type=Path, required=True)
-    parser.add_argument('--index-only', action='store_true', help='emit separate public index fixtures')
+    sets = parser.add_mutually_exclusive_group()
+    sets.add_argument('--index-only', action='store_true', help='emit separate public index fixtures')
+    sets.add_argument('--site-data-only', action='store_true', help='emit separate public site-data fixtures')
     args = parser.parse_args()
     if os.geteuid() == 0 or not Path('/run/.containerenv').exists() or os.environ.get('PXG_RIG_PROFILE') != 'linux-16core':
         raise SystemExit('FAIL generator-requires-unprivileged-profiled-container')
     generator = Generator(args.output, args.keys)
     if args.index_only:
         generator.emit_index()
+    elif args.site_data_only:
+        generator.emit_site_data()
     else:
         generator.emit()
 
