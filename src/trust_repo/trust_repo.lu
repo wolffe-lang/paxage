@@ -232,7 +232,7 @@ fn site_entries(o: options.Options, now: int) -> Sidecars {
                     return sidecars_refused("site-data-binding")
                 }
             }
-            return sidecars_refused("site-data-orphan")
+            continue
         }
         let identity = site_data.identity(s, manifests[at])
         if identity != "" { return sidecars_refused(identity) }
