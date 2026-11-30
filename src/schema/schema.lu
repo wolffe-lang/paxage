@@ -2,6 +2,7 @@
 
 use literal
 use model
+use setid as setid_rule
 use version
 use std.str as text
 
@@ -41,6 +42,20 @@ fn header(d: literal.Data, n: int) -> str {
     if literal.children(d, literal.field(d, n, "features")).len != 0 {
         return "unsupported-feature"
     }
+    ""
+}
+
+/// Whether a manifest declares exactly the `setid` feature (FORMAT F5.1).
+pub fn declares_setid(d: literal.Data, n: int) -> bool {
+    let fs = literal.children(d, literal.field(d, n, "features"))
+    fs.len == 1 && d.nodes[fs[0]].kind == "string" && d.nodes[fs[0]].text == "setid"
+}
+
+// A manifest's features are empty or exactly `setid`; every other document's are empty.
+fn manifest_header(d: literal.Data, n: int) -> str {
+    if integer(d, n, "schema") != 1 { return "bad-schema" }
+    let fs = literal.children(d, literal.field(d, n, "features"))
+    if fs.len != 0 && !declares_setid(d, n) { return "unsupported-feature" }
     ""
 }
 
@@ -150,9 +165,10 @@ fn symlink(pathname: str, target: str) -> bool {
     true
 }
 
-fn files(d: literal.Data, n: int, configs: int) -> str {
+fn files(d: literal.Data, n: int, configs: int, setid: bool) -> str {
     let cs = literal.children(d, n)
     var names = List[str]()
+    var set_id_records = 0
     for c in cs {
         let e = shape(
             d,
@@ -166,12 +182,18 @@ fn files(d: literal.Data, n: int, configs: int) -> str {
         if !payload_path(name) { return "bad-path" }
         for old in names { if old == name { return "duplicate-path" } }
         (mut names).push(name)
-        if integer(d, c, "mode") > 511 ||
-            integer(d, c, "owner") > 4294967295 ||
-            integer(d, c, "group") > 4294967295 {
-            return "bad-file"
-        }
+        let mode = integer(d, c, "mode")
+        let owner = integer(d, c, "owner")
+        let group = integer(d, c, "group")
+        if owner > 4294967295 || group > 4294967295 { return "bad-file" }
         let kind = string(d, c, "type")
+        if setid_rule.has_bits(mode) {
+            // F5.1: without the feature the 0777 ceiling stands; with it, only the
+            // compiled list's root-owned regular files may carry the bits.
+            if !setid { return "bad-file" }
+            if !setid_rule.allowed(name, kind, mode, owner, group) { return "set-id-mode" }
+            set_id_records += 1
+        }
         let hash = string(d, c, "sha256")
         let target = string(d, c, "target")
         if kind == "file" {
@@ -201,6 +223,7 @@ fn files(d: literal.Data, n: int, configs: int) -> str {
             }
         }
     }
+    if setid && set_id_records == 0 { return "feature-unused" }
     for c in cs {
         let a = string(d, c, "path")
         if string(d, c, "type") != "dir" {
@@ -275,7 +298,7 @@ pub fn manifest(d: literal.Data, n: int) -> str {
         ],
     )
     if e != "" { return e }
-    let h = header(d, n)
+    let h = manifest_header(d, n)
     if h != "" { return h }
     for k in ["name", "arch", "slot"] { if !identity(string(d, n, k)) { return "bad-identity" } }
     if !version.valid(string(d, n, "version")) { return "bad-version" }
@@ -300,7 +323,12 @@ pub fn manifest(d: literal.Data, n: int) -> str {
         for old in provided { if old == name { return "duplicate-key" } }
         (mut provided).push(name)
     }
-    let f = files(d, literal.field(d, n, "files"), literal.field(d, n, "configs"))
+    let f = files(
+        d,
+        literal.field(d, n, "files"),
+        literal.field(d, n, "configs"),
+        declares_setid(d, n),
+    )
     if f != "" { return f }
     for c in literal.children(d, literal.field(d, n, "actions")) {
         let err = shape(d, c, "action", ["kind", "name", "version"], ["string", "string", "int"])
