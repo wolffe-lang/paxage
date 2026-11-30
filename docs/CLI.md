@@ -156,9 +156,12 @@ For production metadata paxage writes bytes and attaches signatures; it signs no
   `bad-signature`, `signature-length`, `duplicate-signature`, `threshold-not-met` and, for a
   rotation with `--previous`, `previous-threshold-not-met`. Nothing is written on a refusal.
 - `repo draft-targets --repo file:///STAGE --version N --expires UTC --manifest FILE... --buildinfo
-  FILE... --out FILE` copies each manifest, payload and buildinfo create-only into STAGE and writes
-  the canonical signed targets bytes, one `target NAME VERSION KIND LENGTH SHA256` line per file. A
-  manifest without its buildinfo refuses `target-incomplete`.
+  FILE... [--site-data FILE...] --out FILE` copies each manifest, payload and buildinfo create-only into STAGE and
+  writes the canonical signed targets bytes, one `target NAME VERSION KIND LENGTH SHA256` line per file. A
+  manifest without its buildinfo refuses `target-incomplete`. Each `--site-data` file is a sidecar
+  ([Site data](SITE-DATA.md)) checked against the batch's manifests before anything is staged, then staged and
+  listed as `<name>-<version>.site-data` with kind `site-data`; a refusal names the failing check, for example
+  `site-data-binding`. Without `--site-data` the bytes are exactly those drafted before.
 
 The publisher's side works on a docroot (`--repo file:///DOCROOT`) the same way: bytes out, signatures
 attached, then placed.
