@@ -108,7 +108,9 @@ pub fn advance(mut s: State, candidate: meta.Meta, now: int) -> str {
         return ""
     }
     if s.root.expires <= now { return "expired-root" }
-    if candidate.expires <= now { return "expired-{candidate.role}" }
+    if candidate.expires <= now && candidate.role != "targets" {
+        return "expired-{candidate.role}"
+    }
     if candidate.role == "timestamp" {
         let error = version_error("timestamp", s.timestamp_mark, mark)
         if error != "" { return error }
