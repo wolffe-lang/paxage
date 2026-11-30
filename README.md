@@ -190,7 +190,8 @@ skips it. `PAXAGE_CONTAINER_CPUS` may override the default CPU set `0-3`.
 `PXG_CONTAINER_PIN=inside` serves runtimes that do not apply `--cpuset-cpus`: the
 container sets that CPU set as its own affinity and reads it back before the
 producer starts. That is affinity, not a cgroup limit; there is no unpinned mode.
-`PAXAGE_VECTOR_SET=index` produces the signed public fixtures for `repo index`.
+`PAXAGE_VECTOR_SET=index` produces the signed public fixtures for `repo index`, and
+`PAXAGE_VECTOR_SET=site-data` those for site-data sidecars ([docs/SITE-DATA.md](docs/SITE-DATA.md)).
 The producer makes fresh keys on every run, so its output is not reproducible:
 the fixtures under `tests/trust/index/` are pinned by digest in
 `tests/trust/index-pin.json`, and only their public files are committed.
