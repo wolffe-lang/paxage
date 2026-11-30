@@ -28,6 +28,12 @@ offline row could see it.
 | `a067998` | red row: the stand-in refuses a keyword identifier, by name |
 | `0916d10` | the stand-in refuses `table`, `set` and `chain` names that are keywords |
 
+The written prediction for this fix came after these four commits, not before
+them as this work's rule asks. Each row was still committed red before its fix,
+and its red run was recorded at the time: `3abe0f3` failed with
+`['redirect'] != []`, and `a067998` failed because the stand-in said
+`chain grammar` instead of naming the keyword.
+
 `NFT_KEYWORDS` in `tools/u1-network-policy` holds the 161 word tokens that
 nftables 1.0.9's `src/scanner.l` matches outside every start condition. Its
 start conditions are inclusive, so these are keywords in every state. The words
