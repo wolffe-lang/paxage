@@ -6,7 +6,7 @@ these are NOT kernel-firewall enforcement or guest-origin results.
 from pathlib import Path
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
-import unittest, struct, tempfile, json, hashlib, sys, types
+import unittest, struct, tempfile, json, hashlib, sys, types, re
 
 def no_external_actions(event,args):
     if event.startswith('socket.') or event in ('subprocess.Popen','os.system','os.exec','os.posix_spawn'):
@@ -263,5 +263,58 @@ class Capsule(unittest.TestCase):
             bad={k:(set(v) if isinstance(v,set) else v) for k,v in after.items()};bad[key].add(value);expect_refused(self,c.cleanup_compare,before,bad,own)
         bad=dict(after);bad['incomplete']=True;expect_refused(self,c.cleanup_compare,before,bad,own)
         bad=dict(after);bad['host_config_sha256']='c'*64;expect_refused(self,c.cleanup_compare,before,bad,own)
+
+def documentation_policy(created=1000,expires=1030):
+    return p.Policy.documentation('a'*64,['192.0.2.10','192.0.2.11'],created,expires)
+
+def rule_lines(text,chain):
+    lines=text.splitlines();start=next(i for i,line in enumerate(lines) if line.startswith(' chain '+chain+' '))
+    out=[]
+    for line in lines[start+1:]:
+        if not line.startswith('  '):break
+        out.append(line.strip())
+    return out
+
+class RuleCounters(unittest.TestCase):
+    def test_each_rule_carries_its_own_counter(self):
+        text=p.nft(policy())
+        self.assertNotIn('counter name',text);self.assertFalse(re.search(r'^ counter ',text,re.M))
+        for chain,ids in p.RULE_IDS.items():
+            rules=rule_lines(text,chain);self.assertEqual(len(rules),len(ids),chain)
+            for rule in rules:self.assertEqual(rule.split().count('counter'),1,rule)
+        self.assertEqual(sum(len(x) for x in p.RULE_IDS.values()),17);self.assertEqual(p.RULE_IDS['forwarding'],[])
+    def test_stand_in_counts_every_rule_by_id(self):
+        stand=p.StandIn(p.nft(policy()));self.assertEqual(set(stand.counts()),{x for ids in p.RULE_IDS.values() for x in ids})
+        self.assertEqual(stand.output(dict(uid=0,ip='93.184.216.34',port=443,proto='tcp'),1010),'redirect')
+        self.assertEqual(stand.output(dict(uid=60001,ip='9.9.9.9',port=53,proto='udp'),1010),'accept')
+        self.assertEqual(stand.output(dict(uid=0,ip='9.9.9.9',port=53,proto='udp'),1010),'drop')
+        self.assertEqual(stand.inbound(dict(ip='127.0.0.1',port=15001,proto='tcp',loopback=True,mark=21825),1010),'accept')
+        counts=stand.counts();self.assertEqual({k:v for k,v in counts.items() if v},dict(client_redirect=1,client_gate=1,dns_upstream_udp=1,out_denied=1,in_gate=1))
+    def test_rule_without_counter_refused(self):
+        text=p.nft(policy());rule=rule_lines(text,'out')[3];self.assertIn(' counter accept',rule)
+        expect_refused(self,p.StandIn,text.replace(rule,rule.replace(' counter accept',' accept')))
+    def test_first_match_wins_after_redirect(self):
+        # A drop placed before the gate accept must win; an any-accept search would not see it.
+        text=p.nft(policy());rule=rule_lines(text,'out')[3];self.assertIn('15001',rule)
+        mutant=text.replace('  '+rule,'  meta skuid 0 ip daddr 127.0.0.1 tcp dport 15001 counter drop;\n  '+rule)
+        self.assertEqual(p.StandIn(mutant,check_ids=False).output(dict(uid=0,ip='93.184.216.34',port=443,proto='tcp'),1010),'drop')
+
+class DocumentationLease(unittest.TestCase):
+    def test_documentation_addresses_only(self):
+        lease=documentation_policy();self.assertTrue(lease.qualification_only);text=p.nft(lease)
+        self.assertTrue(text.splitlines()[0].endswith(' qualification-only'))
+        stand=p.StandIn(text);self.assertEqual(stand.output(dict(uid=0,ip='192.0.2.10',port=443,proto='tcp'),1010),'redirect')
+        self.assertEqual(stand.output(dict(uid=0,ip='198.51.100.7',port=443,proto='tcp'),1010),'drop')
+        for ip in ('198.51.100.7','203.0.113.9'):self.assertTrue(p.Policy.documentation('a'*64,[ip],1000,1030).permits((ip,443),1010))
+        for ip in ('93.184.216.34','10.0.0.1','127.0.0.1','192.0.3.1','198.51.101.1','203.0.114.1','192.0.2.1; accept','::1',' 192.0.2.10'):
+            expect_refused(self,p.Policy.documentation,'a'*64,[ip],1000,1030)
+    def test_production_policy_stays_public_only(self):
+        expect_refused(self,p.Policy,'a'*64,['192.0.2.10'],1000,1030)
+        value=policy();self.assertFalse(value.qualification_only);self.assertFalse(p.nft(value).splitlines()[0].endswith('qualification-only'))
+    def test_documentation_lease_bounds_match_production(self):
+        expect_refused(self,p.Policy.documentation,'a'*64,['192.0.2.10'],1000,1901)
+        expect_refused(self,p.Policy.documentation,'a'*64,['192.0.2.10','192.0.2.10'],1000,1030)
+        expect_refused(self,p.Policy.documentation,'a'*64,[],1000,1030)
+        self.assertEqual(p.StandIn(p.nft(documentation_policy())).output(dict(uid=60002,ip='192.0.2.10',port=443,proto='tcp'),1030),'drop')
 
 if __name__=='__main__':unittest.main(verbosity=2)
