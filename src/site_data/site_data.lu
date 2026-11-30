@@ -268,7 +268,6 @@ pub fn parse(bytes: List[byte], now: int) -> Sidecar {
     if listed == -2 { return refused("site-data-field") }
     if listed >= 0 {
         let records = json.children(d, listed)
-        if records.len > 16 { return refused("site-data-limit") }
         for id in records {
             let record = source(d, id)
             if record.error != "" { return refused(record.error) }
