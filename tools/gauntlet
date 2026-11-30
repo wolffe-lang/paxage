@@ -33,6 +33,8 @@ step publisher python3 -I tools/check-publisher
 step commit-failpoint python3 -I tools/check-commit-failpoint
 step index python3 -I tools/check-index
 step index-independent python3 -I tools/check-index-public
+step site-data python3 -I tools/check-site-data
+step site-data-producer python3 -I tools/check-site-data-producer
 step canary python3 -I tools/check-canary --self-test
 step publish-scripts python3 -I tools/check-publish-scripts
 step write-buildinfo python3 -I tools/check-write-buildinfo
