@@ -77,7 +77,9 @@ def main():
             listed = ''.join(front.text)
             check('alpha' in listed and 'beta' in listed and '1-1' in listed, 'index-front-lists-packages')
             check({'packages/alpha.html', 'packages/beta.html'} <= set(front.links), 'index-front-links')
-            check('Timestamp version 100' in ''.join(front.text), 'index-front-says-when-it-expires')
+            stamp = json.loads((repo / 'metadata/timestamp.json').read_bytes())['signed']
+            check(f'Timestamp version {stamp["version"]}, valid until {stamp["expires"]}.' in listed,
+                  'index-front-says-when-it-expires')
             targets = json.loads((repo / 'metadata/100.targets.json').read_bytes())['signed']['targets']
             for name in ('alpha', 'beta'):
                 content = page(pages / 'packages' / (name + '.html'))
