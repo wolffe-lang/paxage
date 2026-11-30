@@ -11,8 +11,8 @@ archiver's or filesystem's source was read.
 Every root verb takes `--root DIR`, a synthetic root. `/` refuses
 `live-root-unsupported`: the live root waits for PAX's boot recovery. A root is
 initialized once (`init`) as *privileged* (euid 0: manifest owners are applied by
-handle) or *logical* (any other caller, on a root that caller owns; owners are
-recorded but never applied, as staging does). The mode is fixed at init; using a root
+handle) or *logical* (any other caller, on a root that caller owns; owners and
+FORMAT F5.1's set-ID bits are recorded but never applied, as staging does). The mode is fixed at init; using a root
 in the other mode refuses `ownership-mode-mismatch`.
 
 ## X2 — Qualification
@@ -120,8 +120,10 @@ in order, each followed by its named hook (X8):
    operation, in order. Operations run:
    - mkdir shallowest-first, then directory metadata changes;
    - file and symlink puts: a same-directory temporary `.paxage-t<N>-<i>`,
-     content checked against the planned SHA-256, owner then mode by handle,
-     fsync, rename over the name (X3), fsync of the parent;
+     content checked against the planned SHA-256, owner then mode by handle
+     (the owner first, so a set-ID bit is never on a file that is not yet root's;
+     a logical root applies the mode without set-ID bits), fsync, rename over the
+     name (X3), fsync of the parent;
    - hard links, as a temporary link renamed into place;
    - deletes, then rmdirs deepest-first.
 
