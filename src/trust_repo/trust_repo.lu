@@ -938,7 +938,7 @@ fn index_pages(o: options.Options, now: int) -> str {
         if clock < 0 { error = "cache-locked" }
     }
     if error == "" { error = index_objects(mut r, objects, loaded.value) }
-    if error == "" { error = render_pages(o, loaded.value) }
+    if error == "" { error = render_pages(o, loaded.value, Map[str, site_data.Sidecar]()) }
     if error == "" {
         for entry in loaded.value.targets.entries {
             if !meta.known_kind(entry.kind) {
@@ -952,8 +952,18 @@ fn index_pages(o: options.Options, now: int) -> str {
     error
 }
 
+/// The key a verified sidecar is kept under: one package version on one architecture.
+fn site_key(name: str, package_version: str, arch: str) -> str {
+    "{name}\n{package_version}\n{arch}"
+}
+
 /// Render the existing pages only after the client chain and every known target verify.
-fn render_pages(o: options.Options, verified: state.State) -> str {
+/// Each version shows its verified sidecar's fields, or "Not supplied" for a version without one.
+fn render_pages(
+    o: options.Options,
+    verified: state.State,
+    sidecars: Map[str, site_data.Sidecar],
+) -> str {
     let out = options.flag_value(o, "--out")
     var base = options.flag_value(o, "--base")
     if base == "" { base = "/pax/" }
@@ -973,7 +983,7 @@ fn render_pages(o: options.Options, verified: state.State) -> str {
     var front = page_head("PAX packages")
     front += "<h1>PAX packages</h1>\n"
     front += "<p>Timestamp version {stamp.version}, valid until {writer.date(stamp.expires)}. Snapshot version {snapshot.version}, targets version {targets.version}.</p>\n"
-    front += "<table><tr><th>Package</th><th>Versions</th></tr>\n"
+    front += "<table><tr><th>Package</th><th>Versions</th><th>Summary</th></tr>\n"
     var pages = List[str]()
     var bodies = List[str]()
     for name in sorted {
@@ -982,6 +992,10 @@ fn render_pages(o: options.Options, verified: state.State) -> str {
         page += "<h1>{esc(name)}</h1>\n<p><a href=\"../index.html\">All packages</a></p>\n"
         page += "<table><tr><th>Version</th><th>Architecture</th><th>Kind</th><th>Length</th><th>SHA-256</th><th>File</th></tr>\n"
         var last = ""
+        var groups = Map[str, bool]()
+        var listed = List[str]()
+        var found = List[site_data.Sidecar]()
+        var sections = ""
         for e in targets.entries {
             if e.name != name || !meta.known_kind(e.kind) { continue }
             if e.package_version != last {
@@ -990,9 +1004,17 @@ fn render_pages(o: options.Options, verified: state.State) -> str {
                 last = copy e.package_version
             }
             page += "<tr><td>{esc(e.package_version)}</td><td>{esc(e.arch)}</td><td>{esc(e.kind)}</td><td>{e.length}</td><td>{e.digest}</td><td><a href=\"{base}targets/{e.digest}.{esc(e.path)}\">{esc(e.path)}</a></td></tr>\n"
+            let key = site_key(e.name, e.package_version, e.arch)
+            if !(groups[key] else false) {
+                groups[key] = true
+                let s = sidecars[key] else site_data.none()
+                sections += "<h2>{esc(e.package_version)} ({esc(e.arch)})</h2>\n{site_data.fields(s)}"
+                (mut listed).push(copy e.package_version)
+                (mut found).push(s)
+            }
         }
-        page += "</table></body></html>\n"
-        front += "<tr><td><a href=\"packages/{esc(name)}.html\">{esc(name)}</a></td><td>{versions}</td></tr>\n"
+        page += "</table>\n{sections}</body></html>\n"
+        front += "<tr><td><a href=\"packages/{esc(name)}.html\">{esc(name)}</a></td><td>{versions}</td><td>{site_data.newest_summary(listed, found)}</td></tr>\n"
         (mut pages).push("{out}/packages/{name}.html")
         (mut bodies).push(page)
     }
