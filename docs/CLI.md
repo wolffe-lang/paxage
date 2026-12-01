@@ -185,9 +185,11 @@ attached, then placed.
   `file://` and `https://` repositories both work; the state and cache directories are scratch ones.
 
 `repo index --repo file:///DOCROOT --state STATE --cache CACHE --out DIR [--base /PATH/] [--now UTC]`
-writes the existing repository web pages: a front page listing every package with its versions and one page per
-package with each target's kind, length, SHA-256 and download link under BASE (default `/pax/`). Before the first
-index, bootstrap STATE from an independently authenticated public root, using the client's `bootstrap` verb:
+writes the existing repository web pages: a front page listing every package with its versions and its newest
+version's summary, and one page per package with each target's kind, length, SHA-256 and download link under BASE
+(default `/pax/`), followed by each version's site-data fields ([Site data](SITE-DATA.md); "Not supplied" where there
+is none). Before the first index, bootstrap STATE from an independently authenticated public root, using the client's
+`bootstrap` verb:
 
 ```sh
 pxg bootstrap --repo file:///DOCROOT --root /ABSOLUTE/PINNED.root.json --state /ABSOLUTE/STATE
