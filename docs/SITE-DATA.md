@@ -76,3 +76,20 @@ drafted before.
 signed public fixtures that exercise it; until then the index reports a sidecar as an ignored kind and `repo verify`
 does not count it. Toolchain display names are not in schema 1: they will need buildinfo to be read, and arrive as a
 later schema.
+
+## How the index shows it
+
+Each package page has one section per version and architecture, headed `VERSION (ARCHITECTURE)`, listing Summary,
+Description, Upstream, the publisher-recorded publication time (not a signature time), Sources and Changes. A field
+is shown only from a verified sidecar. A version without a sidecar, and a field that a sidecar leaves out or leaves
+empty, reads "Not supplied": that is fixed site text, never package data, and nothing is inferred from a name or a
+file. Until the index reads sidecars, every field reads "Not supplied".
+
+Every text field is shown as text: markup and quotes are escaped, and description and change notes keep their line
+breaks and nothing else. Only an `https://` URL becomes a link, with the URL itself as the link text. Each source
+record shows its name, SHA-256, repository link and the publisher-recorded source commit, with the reminder that a
+signed commit reference is the publisher's claim, not proof of a checkout or a reproducible build.
+
+The front page shows one summary per package name: the summary of its newest version, by the same version order
+`pxg compare` uses. If that version has no summary the cell reads "Not supplied"; an older version's summary is never
+shown in its place. Among equal versions on several architectures, the first in the signed targets list is used.
