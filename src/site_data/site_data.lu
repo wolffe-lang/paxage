@@ -390,3 +390,9 @@ pub fn summary(s: Sidecar) -> str {
     if s.summary == "" { return not_supplied() }
     html(s.summary)
 }
+
+/// The stand-in for a version that lists no sidecar: every field is empty.
+pub fn none() -> Sidecar { refused("") }
+
+/// The front page's summary for one package name, given each listed version and its sidecar (or `none()`).
+pub fn newest_summary(versions: List[str], sidecars: List[Sidecar]) -> str { "" }
