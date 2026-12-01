@@ -1007,7 +1007,7 @@ fn render_pages(
             let key = site_key(e.name, e.package_version, e.arch)
             if !(groups[key] else false) {
                 groups[key] = true
-                let s = sidecars[key] else site_data.none()
+                let s = copy sidecars[key] else site_data.none()
                 sections += "<h2>{esc(e.package_version)} ({esc(e.arch)})</h2>\n{site_data.fields(s)}"
                 (mut listed).push(copy e.package_version)
                 (mut found).push(s)
