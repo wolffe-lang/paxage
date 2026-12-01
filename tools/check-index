@@ -41,6 +41,46 @@ def page(path):
     return out
 
 
+class Cells(html.parser.HTMLParser):
+    """Table rows as lists of cell text, and the page's h2/dt/dd elements in order with their text."""
+    CELLS, ITEMS = {'th', 'td'}, {'h2', 'dt', 'dd'}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows, self.items, self.open = [], [], None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'tr':
+            self.rows.append([])
+        elif tag in self.CELLS and self.rows:
+            self.rows[-1].append('')
+            self.open = 'cell'
+        elif tag in self.ITEMS:
+            self.items.append([tag, ''])
+            self.open = 'item'
+
+    def handle_endtag(self, tag):
+        if tag in self.CELLS or tag in self.ITEMS:
+            self.open = None
+
+    def handle_data(self, data):
+        if self.open == 'cell':
+            self.rows[-1][-1] += data
+        elif self.open == 'item':
+            self.items[-1][1] += data
+
+
+def cells(path):
+    out = Cells()
+    out.feed(path.read_text())
+    out.close()
+    return out
+
+
+SITE_LABELS = ('Summary', 'Description', 'Upstream', 'Publisher-recorded publication time (not a signature time)',
+               'Sources', 'Changes')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, default=ROOT / 'target/bin/paxage')
@@ -90,6 +130,17 @@ def main():
                 text = ''.join(content.text)
                 check(all(value['hashes']['sha256'] in text and str(value['length']) in text
                           for value in entries.values()), f'index-package-{name}-digests-and-lengths')
+            # No target here is a sidecar: every site-data field, and each front-page summary, reads "Not supplied".
+            table = cells(pages / 'index.html').rows
+            none = (table[:1] == [['Package', 'Versions', 'Summary']] and len(table) == 3
+                    and [row[0] for row in table[1:]] == ['alpha', 'beta']
+                    and all(len(row) == 3 and row[2] == 'Not supplied' for row in table[1:]))
+            wanted = [['h2', '1-1 (x86_64)']]
+            for label in SITE_LABELS:
+                wanted += [['dt', label], ['dd', 'Not supplied']]
+            for name in ('alpha', 'beta'):
+                none = none and cells(pages / 'packages' / (name + '.html')).items == wanted
+            check(none, 'index-site-data-none', repr(table))
             result = index(base, repo, state, cache, pages, cases['now'])
             check(result.returncode == 1 and b'immutable-rewrite' in result.stderr, 'index-existing-output')
             alternate = base / 'alternate-pages'
