@@ -7,6 +7,7 @@ use schema
 use std.time as time
 use trust_json as json
 use trust_metadata as meta
+use version
 
 /// Byte ceiling for one whole sidecar.
 pub fn limit() -> int { 65536 }
@@ -395,4 +396,13 @@ pub fn summary(s: Sidecar) -> str {
 pub fn none() -> Sidecar { refused("") }
 
 /// The front page's summary for one package name, given each listed version and its sidecar (or `none()`).
-pub fn newest_summary(versions: List[str], sidecars: List[Sidecar]) -> str { "" }
+/// The newest version by paxage's version order wins, the first listed among equals; it is never replaced by an
+/// older version's summary.
+pub fn newest_summary(versions: List[str], sidecars: List[Sidecar]) -> str {
+    if versions.len == 0 || versions.len != sidecars.len { return not_supplied() }
+    var newest = 0
+    for i in 1..versions.len {
+        if version.compare(versions[i], versions[newest]) > 0 { newest = i }
+    }
+    summary(sidecars[newest])
+}
