@@ -112,6 +112,26 @@ fn newline() -> bool {
         text.find_all(out, "<pre>").len == 2
 }
 
+fn said(summary: str) -> site_data.Sidecar { verified(",\"summary\":\"{summary}\"") }
+
+/// Newest by paxage's version order, not by text; equal versions keep the first listed.
+fn front_newest() -> bool {
+    let by_order = site_data.newest_summary(
+        ["1.9-1", "1.10-1", "1.2-1"],
+        [said("nine"), said("ten"), said("two")],
+    )
+    let by_epoch = site_data.newest_summary(["2.0-1", "1:0.1-1"], [said("two"), said("<epoch>")])
+    let tie = site_data.newest_summary(["1-1", "1-1"], [said("first"), said("second")])
+    by_order == "ten" && by_epoch == "&lt;epoch&gt;" && tie == "first"
+}
+
+/// The newest version without a summary reads "Not supplied"; an older summary never stands in.
+fn front_newest_absent() -> bool {
+    let bare = site_data.newest_summary(["2-1", "1-1"], [site_data.none(), said("older")])
+    let empty = site_data.newest_summary(["1-1", "2-1"], [said("older"), verified("")])
+    bare == site_data.not_supplied() && empty == site_data.not_supplied()
+}
+
 fn main() -> int {
     var failed = 0
     failed += row("render-escape-text", escape_text())
@@ -119,6 +139,8 @@ fn main() -> int {
     failed += row("render-absent", site_data.absent() == expected_absent())
     failed += row("render-optional-absent", optional_absent())
     failed += row("render-newline", newline())
+    failed += row("render-front-newest", front_newest())
+    failed += row("render-front-newest-absent", front_newest_absent())
     if failed > 0 { return 1 }
     0
 }
