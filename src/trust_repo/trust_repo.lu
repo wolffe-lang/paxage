@@ -938,7 +938,9 @@ fn index_pages(o: options.Options, now: int) -> str {
         if clock < 0 { error = "cache-locked" }
     }
     if error == "" { error = index_objects(mut r, objects, loaded.value) }
-    if error == "" { error = render_pages(o, loaded.value, Map[str, site_data.Sidecar]()) }
+    if error == "" {
+        error = render_pages(o, loaded.value, Map[str, int](), List[site_data.Sidecar]())
+    }
     if error == "" {
         for entry in loaded.value.targets.entries {
             if !meta.known_kind(entry.kind) {
@@ -952,17 +954,18 @@ fn index_pages(o: options.Options, now: int) -> str {
     error
 }
 
-/// The key a verified sidecar is kept under: one package version on one architecture.
+/// The key a verified sidecar is found under: one package version on one architecture.
 fn site_key(name: str, package_version: str, arch: str) -> str {
     "{name}\n{package_version}\n{arch}"
 }
 
 /// Render the existing pages only after the client chain and every known target verify.
-/// Each version shows its verified sidecar's fields, or "Not supplied" for a version without one.
+/// Each version shows its verified sidecar's fields (`sidecars[at[key]]`), or "Not supplied" without one.
 fn render_pages(
     o: options.Options,
     verified: state.State,
-    sidecars: Map[str, site_data.Sidecar],
+    at: Map[str, int],
+    sidecars: List[site_data.Sidecar],
 ) -> str {
     let out = options.flag_value(o, "--out")
     var base = options.flag_value(o, "--base")
@@ -1007,7 +1010,9 @@ fn render_pages(
             let key = site_key(e.name, e.package_version, e.arch)
             if !(groups[key] else false) {
                 groups[key] = true
-                let s = copy sidecars[key] else site_data.none()
+                let i = at[key] else -1
+                var s = site_data.none()
+                if i >= 0 && i < sidecars.len { s = copy sidecars[i] }
                 sections += "<h2>{esc(e.package_version)} ({esc(e.arch)})</h2>\n{site_data.fields(s)}"
                 (mut listed).push(copy e.package_version)
                 (mut found).push(s)
