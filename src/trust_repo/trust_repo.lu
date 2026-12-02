@@ -1093,7 +1093,9 @@ fn site_tree(
         if e.kind != "manifest" { continue }
         let held = io.read("{objects}/objects/sha256/{e.digest}", 1048576)
         if held.error != "" || meta.digest(held.bytes) != e.digest { return "manifest-hash" }
-        let d = package.parse(held.bytes)
+        // The same bytes passed the full manifest schema in index_objects; validation is quadratic in the file
+        // count, so it is not repeated here.
+        let d = literal.parse(held.bytes)
         if d.error != "" { return d.error }
         (mut digests).push(copy e.digest)
         (mut manifests).push(d)
