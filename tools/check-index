@@ -43,8 +43,9 @@ def version_page(name, version='1-1', arch='x86_64', slot='default'):
 
 
 def page(path):
+    """A missing page parses as empty, so each row that reads it is red by its own name."""
     out = Page()
-    out.feed(path.read_text())
+    out.feed(path.read_text() if path.exists() else '')
     out.close()
     return out
 
@@ -79,8 +80,9 @@ class Cells(html.parser.HTMLParser):
 
 
 def cells(path):
+    """A missing page parses as empty, so each row that reads it is red by its own name."""
     out = Cells()
-    out.feed(path.read_text())
+    out.feed(path.read_text() if path.exists() else '')
     out.close()
     return out
 
