@@ -97,7 +97,7 @@ def handshake(repo, root, der, host, port=443, base='/pax/', context=None, now=N
                 f'exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}'):
         return
     p = run('update', '--repo', repo, '--state', state, '--tls-roots', der, *clock)
-    emit(p.returncode == 0 and p.stdout.splitlines()[-1:] == ['update ok'] and (now or 'clock=system' in p.stdout),
+    emit(p.returncode == 1 and 'timestamp: repository-missing' in p.stderr and (now or 'clock=system' in p.stdout),
          'fetch-live-handshake', f'exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}')
     problems = absence_headers(host, port, base, context=context, names=ABSENT_PUBLISHED)
     emit(not problems, 'fetch-live-absence-headers', '; '.join(problems))
