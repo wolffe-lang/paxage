@@ -341,7 +341,7 @@ fn html(text: str) -> str {
 fn link(url: str) -> str {
     let shown = html(url)
     if !url.starts_with("https://") { return shown }
-    "<a href=\"{shown}\">{shown}</a>"
+    "<a href=\"{url}\">{shown}</a>"
 }
 
 fn entry(label: str, value: str) -> str { "<dt>{label}</dt><dd>{value}</dd>\n" }
