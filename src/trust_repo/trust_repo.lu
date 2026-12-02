@@ -862,11 +862,13 @@ fn page_head(title: str) -> str {
     "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{esc(title)}</title></head><body>\n"
 }
 
-/// Authenticate every known object, then apply the shared manifest predicates.
-/// Unknown kinds remain signed but ignored, exactly as in the client profile.
+/// Authenticate every known object and every site-data sidecar, then apply the shared manifest predicates.
+/// Other unknown kinds remain signed but ignored, exactly as in the client profile.
 fn index_objects(mut r: transport.Repo, dir: str, verified: state.State) -> str {
     for entry in verified.targets.entries {
-        if !meta.known_kind(entry.kind) { continue }
+        let sidecar = entry.kind == site_data.kind()
+        if !meta.known_kind(entry.kind) && !sidecar { continue }
+        if sidecar && entry.length > site_data.limit() { return "site-data-byte-limit" }
         let fetched = cache.fetch(mut r, dir, entry)
         if fetched != "" { return fetched }
     }
@@ -892,6 +894,60 @@ fn index_objects(mut r: transport.Repo, dir: str, verified: state.State) -> str 
         if !bound { return "target-incomplete" }
     }
     ""
+}
+
+/// Verified sidecars in signed targets order, each with the version key it is shown under, or a refusal.
+pub struct Sites {
+    keys: List[str],
+    found: List[site_data.Sidecar],
+    error: str,
+}
+
+fn sites_refused(error: str) -> Sites {
+    Sites { keys: List[str](), found: List[site_data.Sidecar](), error }
+}
+
+/// Check every sidecar whose bytes the cache already authenticated against its own signed triplet:
+/// logical name, triplet, schema 1, identity, manifest binding and source records, in that order.
+/// The index and `repo verify` share it; the first failure refuses by name.
+fn site_objects(dir: str, verified: state.State, now: int) -> Sites {
+    var out = sites_refused("")
+    for entry in verified.targets.entries {
+        if entry.kind != site_data.kind() { continue }
+        if entry.path != "{entry.name}-{entry.package_version}.{site_data.kind()}" {
+            return sites_refused("site-data-name")
+        }
+        var manifest = ""
+        for m in verified.targets.entries {
+            if m.kind == "manifest" &&
+                m.name == entry.name &&
+                m.package_version == entry.package_version &&
+                m.arch == entry.arch {
+                manifest = copy m.digest
+            }
+        }
+        if manifest == "" { return sites_refused("site-data-orphan") }
+        let held = io.read("{dir}/objects/sha256/{manifest}", 1048576)
+        if held.error != "" || meta.digest(held.bytes) != manifest {
+            return sites_refused("manifest-hash")
+        }
+        let d = package.parse(held.bytes)
+        if d.error != "" { return sites_refused(d.error) }
+        let input = io.read("{dir}/objects/sha256/{entry.digest}", site_data.limit())
+        if input.error == "metadata-byte-limit" { return sites_refused("site-data-byte-limit") }
+        if input.error != "" || meta.digest(input.bytes) != entry.digest {
+            return sites_refused("target-hash")
+        }
+        let s = site_data.parse(input.bytes, now)
+        if s.error != "" { return sites_refused(s.error) }
+        var problem = site_data.identity(s, d)
+        if problem == "" { problem = site_data.binding(s, manifest) }
+        if problem == "" { problem = site_data.sources(s, d) }
+        if problem != "" { return sites_refused(problem) }
+        (mut out.keys).push(site_key(entry.name, entry.package_version, entry.arch))
+        (mut out.found).push(s)
+    }
+    out
 }
 
 /// Update caller-bootstrap trust state while holding its lock through consumption.
@@ -938,12 +994,19 @@ fn index_pages(o: options.Options, now: int) -> str {
         if clock < 0 { error = "cache-locked" }
     }
     if error == "" { error = index_objects(mut r, objects, loaded.value) }
+    var sites = sites_refused("")
     if error == "" {
-        error = render_pages(o, loaded.value, Map[str, int](), List[site_data.Sidecar]())
+        sites = site_objects(objects, loaded.value, now)
+        error = copy sites.error
+    }
+    if error == "" {
+        var at = Map[str, int]()
+        for i in 0..sites.keys.len { at[copy sites.keys[i]] = i }
+        error = render_pages(o, loaded.value, at, sites.found)
     }
     if error == "" {
         for entry in loaded.value.targets.entries {
-            if !meta.known_kind(entry.kind) {
+            if !meta.known_kind(entry.kind) && entry.kind != site_data.kind() {
                 print("ignored target {entry.path} kind={entry.kind}")
             }
         }
