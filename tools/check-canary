@@ -23,6 +23,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 sys.dont_write_bytecode = True
@@ -57,6 +58,41 @@ def judge_verify(returncode):
 
 def judge_skip(today):
     return None if today <= SKIP_UNTIL else f'no pinned root after {SKIP_UNTIL}'
+
+
+class Sent:
+    """What the canary itself sent: connections it opened and GET requests it made, with their statuses."""
+
+    def __init__(self):
+        self.connections = 0
+        self.gets = 0
+        self.not_found = 0
+
+    def connect(self):
+        self.connections += 1
+
+    def get(self, status):
+        self.gets += 1
+        if status in (404, 410):
+            self.not_found += 1
+
+
+def summary(own, client_stdout):
+    """The run's request line (the canary's own requests plus the client's own `network` tally line) and the
+    client's `verified targets N` line, or None. A missing or repeated tally line is named, never guessed."""
+    lines = client_stdout.splitlines()
+    tallies = [line for line in lines if line.startswith('network ')]
+    verified = next((line for line in lines if line.startswith('verified targets ')), None)
+    sent, not_found, connections, retries, note = own.gets, own.not_found, own.connections, 0, ''
+    words = dict(word.split('=', 1) for word in tallies[0].split()[1:] if '=' in word) if len(tallies) == 1 else {}
+    if len(tallies) == 1 and all(words.get(k, '').isdecimal() for k in ('dials', 'gets', 'absent', 'retries')):
+        sent += int(words['gets'])
+        not_found += int(words['absent'])
+        connections += int(words['dials'])
+        retries += int(words['retries'])
+    else:
+        note = ' client=untallied'
+    return f'canary-requests sent={sent} not_found={not_found} connections={connections} retries={retries}{note}', verified
 
 
 def emit(ok, row, detail=''):
@@ -124,7 +160,9 @@ def live():
         return 1
     ctx = ssl.create_default_context(cafile=str(pem))
     now = datetime.datetime.now(datetime.timezone.utc)
+    own = Sent()
     try:
+        own.connect()
         with socket.create_connection((fl.HOST, 443), timeout=30) as raw, ctx.wrap_socket(raw, server_hostname=fl.HOST) as s:
             not_after = datetime.datetime.fromtimestamp(ssl.cert_time_to_seconds(s.getpeercert()['notAfter']),
                                                         datetime.timezone.utc)
@@ -133,8 +171,15 @@ def live():
     except OSError as e:
         emit(False, 'canary-certificate', f'handshake failed: {e}')
     try:
-        with urllib.request.urlopen(urllib.request.Request(fl.REPO + 'metadata/timestamp.json'), timeout=30,
-                                    context=ctx) as r:
+        own.connect()
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(fl.REPO + 'metadata/timestamp.json'), timeout=30,
+                                       context=ctx)
+        except urllib.error.HTTPError as e:
+            own.get(e.code)
+            raise
+        with r:
+            own.get(r.status)
             expires = json.load(r)['signed']['expires']
         problem = judge_timestamp(expires, now)
         emit(problem is None, 'canary-timestamp', problem or '')
@@ -145,8 +190,20 @@ def live():
                         '--cache', str(work / 'cache'), '--tls-roots', str(der)], capture_output=True, text=True, timeout=600)
     problem = judge_verify(p.returncode)
     emit(problem is None, 'canary-repo-verify', f'{problem} exit={p.returncode} stdout={p.stdout[-300:]!r} stderr={p.stderr[-300:]!r}')
-    problems = fl.absence_headers(fl.HOST, context=ctx, names=fl.ABSENT_PUBLISHED)
+    statuses = []
+    try:
+        problems = fl.absence_headers(fl.HOST, context=ctx, names=fl.ABSENT_PUBLISHED, statuses=statuses)
+    except OSError as e:
+        own.connect()  # the attempt that failed
+        problems = [f'{fl.ABSENT_PUBLISHED[len(statuses)]}: {e}']
+    for status in statuses:
+        own.connect()
+        own.get(status)
     emit(not problems, 'canary-absence-headers', '; '.join(problems))
+    line, verified = summary(own, p.stdout)
+    if verified is not None and problem is None:
+        print(verified, flush=True)
+    print(line, flush=True)
     if FAILED:
         print(f'canary: {len(FAILED)} red rows: {" ".join(FAILED)}', flush=True)
         return 1
