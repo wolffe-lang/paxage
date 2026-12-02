@@ -959,9 +959,6 @@ fn site_objects(dir: str, verified: state.State, now: int) -> Sites {
     var out = sites_refused("")
     for entry in verified.targets.entries {
         if entry.kind != site_data.kind() { continue }
-        if entry.path != "{entry.name}-{entry.package_version}.{site_data.kind()}" {
-            return sites_refused("site-data-name")
-        }
         var manifest = ""
         for m in verified.targets.entries {
             if m.kind == "manifest" &&
