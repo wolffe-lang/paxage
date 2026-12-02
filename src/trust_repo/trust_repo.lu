@@ -1051,7 +1051,7 @@ fn index_pages(o: options.Options, now: int) -> str {
     }
     if error == "" {
         for entry in loaded.value.targets.entries {
-            if !meta.known_kind(entry.kind) && entry.kind != site_data.kind() {
+            if !meta.known_kind(entry.kind) {
                 print("ignored target {entry.path} kind={entry.kind}")
             }
         }
