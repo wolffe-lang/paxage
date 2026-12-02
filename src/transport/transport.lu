@@ -191,7 +191,6 @@ fn verdict(r: Repo, g: http.Got, target: bool) -> Verdict {
 /// Count one GET about to be sent, and the connection it dials when none is open.
 fn sending(mut r: Repo) {
     if r.conn.fd < 0 { r.tally.dials += 1 }
-    r.tally.gets += 1
 }
 
 /// Count an answer that says the file is absent.
