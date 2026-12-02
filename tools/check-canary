@@ -7,7 +7,8 @@ canary the scheduled workflow runs. It is red when any of these holds:
   - the server certificate has less than 14 days left;
   - the TLS chain no longer completes under PAX's roots with the std client (an `update` ends in a TLS refusal);
   - `repo verify` of the whole repository against the pinned root fails;
-  - the absence rows of tools/check-fetch-live fail (an absent file must be a plain 404 and must not be cached).
+  - the absence rows of tools/check-fetch-live fail for the names a published repository lacks (the next root and
+    an absent object): an absent file must be a plain 404 and must not be cached.
 The pinned root is ci/canary-root.json. Until the repository's root is published and committed there, the live run
 prints a warning annotation and a named SKIP and exits 0, but only until SKIP_UNTIL: after that date a missing root is
 red, and someone has to decide.
@@ -128,7 +129,7 @@ def live():
                         '--cache', str(work / 'cache'), '--tls-roots', str(der)], capture_output=True, text=True, timeout=600)
     problem = judge_verify(p.returncode)
     emit(problem is None, 'canary-repo-verify', f'{problem} exit={p.returncode} stdout={p.stdout[-300:]!r} stderr={p.stderr[-300:]!r}')
-    problems = fl.absence_headers(fl.HOST, context=ctx)
+    problems = fl.absence_headers(fl.HOST, context=ctx, names=fl.ABSENT_PUBLISHED)
     emit(not problems, 'canary-absence-headers', '; '.join(problems))
     if FAILED:
         print(f'canary: {len(FAILED)} red rows: {" ".join(FAILED)}', flush=True)
