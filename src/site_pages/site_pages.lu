@@ -2,9 +2,15 @@
 //! reaches here, and nothing is written until `render` has returned without a refusal.
 
 use literal
+use model
+use schema
 use site_data
+use solver
+use std.list as list
+use std.time as time
 use trust_io as io
 use trust_metadata as meta
+use version
 
 /// One verified role envelope as the status page shows it.
 pub struct Role {
@@ -48,12 +54,727 @@ pub struct Output {
 /// The 1 GiB bound on a whole tree that `repo index` applies.
 pub fn output_limit() -> int { 1073741824 }
 
+/// The page template revision the receipt records; it changes whenever any page's markup changes.
+pub fn template() -> int { 1 }
+
 /// The most offered name, architecture and slot identities one site shows.
 pub fn package_limit() -> int { 64 }
 
-/// Render every page of one generation, or refuse by name.
+/// One offered package version: where its pieces sit in the input, and its decoded edges.
+struct Offer {
+    name: str,
+    version: str,
+    arch: str,
+    slot: str,
+    manifest: int,
+    entry: int,
+    payload: int,
+    buildinfo: int,
+    sidecar: int,
+    pkg: model.Package,
+}
+
+fn refused(error: str) -> Output { Output { paths: List[str](), bodies: List[str](), error } }
+
+fn esc(text: str) -> str { site_data.html(text) }
+
+fn utc(seconds: int) -> str {
+    let full = time.to_iso8601(seconds * 1000)
+    full[0..19] + "Z"
+}
+
+/// Byte order, the one order every list on the site uses for text.
+fn before(a: str, b: str) -> bool {
+    let x = a.bytes()
+    let y = b.bytes()
+    var i = 0
+    while i < x.len && i < y.len {
+        if x[i] != y[i] { return x[i] as int < y[i] as int }
+        i += 1
+    }
+    x.len < y.len
+}
+
+fn up(depth: int) -> str {
+    var out = ""
+    for _i in 0..depth { out += "../" }
+    out
+}
+
+fn group_dir(name: str, arch: str, slot: str) -> str { "packages/{name}/{arch}/{slot}" }
+
+fn version_dir(name: str, arch: str, slot: str, v: str) -> str {
+    let digest = meta.digest(v.bytes())
+    "{group_dir(name, arch, slot)}/versions/v-{digest}"
+}
+
+fn edge(n: model.Need) -> str {
+    if n.op == "any" { return copy n.name }
+    "{n.name} {n.op} {n.version}"
+}
+
+fn json_text(s: str) -> str {
+    let a = s.replace("\\", "\\\\")
+    "\"" + a.replace("\"", "\\\"") + "\""
+}
+
+fn pad(n: int) -> str {
+    if n < 10 { return "000{n}" }
+    if n < 100 { return "00{n}" }
+    if n < 1000 { return "0{n}" }
+    "{n}"
+}
+
+fn octal(m: int) -> str { "0{m / 64}{m / 8 % 8}{m % 8} ({m})" }
+
+fn shell(title: str, at: int, now: str, deadline: str, body: str) -> str {
+    let u = up(at)
+    var page = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+    page += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+    page += "<title>{esc(title)} - PAX packages</title><link rel=\"stylesheet\" href=\"{u}assets/site.css\"></head>"
+    page += "<body>\n<a class=\"skip\" href=\"#main\">Skip to content</a>\n"
+    page += "<header><p class=\"site\"><a href=\"{u}index.html\">PAX packages</a></p>\n"
+    page += "<nav aria-label=\"Site\"><a href=\"{u}packages/index.html\">Packages</a> "
+    page += "<a href=\"{u}get-started/index.html\">Get started</a> <a href=\"{u}trust/index.html\">Trust</a> "
+    page += "<a href=\"{u}status/index.html\">Status</a></nav></header>\n<main id=\"main\">\n"
+    page += "<h1>{esc(title)}</h1>\n<p class=\"verified\">Verified at <time datetime=\"{now}\">{now}</time>; "
+    page += "metadata expires at <time datetime=\"{deadline}\">{deadline}</time>; "
+    page += "this page does not check freshness now.</p>\n{body}</main>\n</body></html>\n"
+    page
+}
+
+fn stylesheet() -> str {
+    var css = ":root {{ color-scheme: light dark; --fg: #1b1b1b; --bg: #ffffff; --muted: #474747; "
+    css += "--link: #0b57d0; --rule: #b8b8b8; }}\n"
+    css += "@media (prefers-color-scheme: dark) {{ :root {{ --fg: #ececec; --bg: #121212; --muted: #c4c4c4; "
+    css += "--link: #9cc0ff; --rule: #4a4a4a; }} }}\n"
+    css += "body {{ margin: 0 auto; max-width: 72rem; padding: 1rem; font-family: system-ui, sans-serif; "
+    css += "line-height: 1.5; color: var(--fg); background: var(--bg); }}\n"
+    css += "a {{ color: var(--link); }}\n"
+    css += "a:focus, a:focus-visible {{ outline: 3px solid var(--link); outline-offset: 2px; }}\n"
+    css += ".skip {{ position: absolute; left: -999rem; }}\n.skip:focus {{ position: static; }}\n"
+    css += "table {{ border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; }}\n"
+    css += "th, td {{ border: 1px solid var(--rule); padding: 0.25rem 0.5rem; text-align: left; "
+    css += "vertical-align: top; overflow-wrap: anywhere; }}\n"
+    css += "pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}\n"
+    css += ".verified {{ color: var(--muted); }}\n"
+    css += "@media (prefers-reduced-motion: reduce) {{ * {{ scroll-behavior: auto; }} }}\n"
+    css += "@media print {{ nav, .skip {{ display: none; }} }}\n"
+    css
+}
+
+fn install_text(name: str, arch: str, slot: str, v: str, u: str) -> str {
+    var out = "<h2>Install into a disposable root</h2>\n<p>paxage is experimental. These commands install into a "
+    out += "disposable root on its own filesystem, never into the running system; <a href=\"{u}get-started/index.html\">"
+    out += "Get started</a> sets <code>$PXG</code>, <code>$REPO</code> and <code>$TLS_ROOTS</code>.</p>\n"
+    out += "<pre><code>mkdir root\n\"$PXG\" init --root \"$PWD/root\" --repo \"$REPO\" --pinned-root "
+    out += "\"$PWD/1.root.json\" --arch {esc(arch)} --slot {esc(slot)}\n"
+    out += "\"$PXG\" install --root \"$PWD/root\" \"{esc(name)}={esc(v)}\" --tls-roots \"$TLS_ROOTS\"\n"
+    out += "\"$PXG\" verify --root \"$PWD/root\"\n\"$PXG\" status --root \"$PWD/root\" --json</code></pre>\n"
+    out += "<p>On Linux the root must sit on an ext3 or ext4 filesystem with its own active journal; never use "
+    out += "<code>/</code>, an alias of it or a system directory. On macOS this is a logical development "
+    out += "installation only.</p>\n"
+    out
+}
+
+fn anchor() -> str {
+    "https://github.com/wolffe-lang/paxage/blob/trunk/docs/TRUST-ANCHOR.md#check-a-download-before-bootstrap"
+}
+
+fn table_head(caption: str, columns: List[str]) -> str {
+    var out = "<table><caption>{caption}</caption><thead><tr>"
+    for c in columns { out += "<th scope=\"col\">{c}</th>" }
+    out + "</tr></thead><tbody>\n"
+}
+
+/// Offer indices of one name/arch/slot, newest first by V1.
+fn members(offers: List[Offer], g: int) -> List[int] {
+    var out = List[int]()
+    for i in 0..offers.len {
+        if offers[i].name == offers[g].name &&
+            offers[i].arch == offers[g].arch &&
+            offers[i].slot == offers[g].slot {
+            var at = out.len
+            while at > 0 && version.compare(offers[i].version, offers[out[at - 1]].version) > 0 {
+                at -= 1
+            }
+            list.insert(mut out, at, i)
+        }
+    }
+    out
+}
+
+fn group_before(offers: List[Offer], a: int, b: int) -> bool {
+    if offers[a].name != offers[b].name { return before(offers[a].name, offers[b].name) }
+    if offers[a].arch != offers[b].arch { return before(offers[a].arch, offers[b].arch) }
+    before(offers[a].slot, offers[b].slot)
+}
+
+fn label(rank: int) -> str {
+    if rank == 0 { return "Current" }
+    if rank == 1 { return "Previous" }
+    "Older, still listed"
+}
+
+fn provider_links(offers: List[Offer], n: model.Need, u: str) -> str {
+    var out = ""
+    for j in 0..offers.len {
+        if solver.satisfies(offers[j].pkg, n) {
+            if out != "" { out += ", " }
+            let dir = version_dir(offers[j].name, offers[j].arch, offers[j].slot, offers[j].version)
+            out += "<a href=\"{u}{dir}/index.html\">{esc(offers[j].name)} {esc(offers[j].version)}</a>"
+        }
+    }
+    if out == "" { return "Not offered" }
+    out
+}
+
+fn edge_list(offers: List[Offer], needs: List[model.Need], u: str) -> str {
+    if needs.len == 0 { return "<p>None.</p>\n" }
+    var out = "<ul>\n"
+    for n in needs {
+        out += "<li>{esc(edge(n))} on {esc(n.arch)}/{esc(n.slot)}: {provider_links(offers, n, u)}</li>\n"
+    }
+    out + "</ul>\n"
+}
+
+fn plain_edges(needs: List[model.Need]) -> str {
+    if needs.len == 0 { return "<p>None.</p>\n" }
+    var out = "<ul>\n"
+    for n in needs { out += "<li>{esc(edge(n))} on {esc(n.arch)}/{esc(n.slot)}</li>\n" }
+    out + "</ul>\n"
+}
+
+fn reverse(offers: List[Offer], i: int, u: str) -> str {
+    var out = ""
+    for j in 0..offers.len {
+        if j == i { continue }
+        let dir = version_dir(offers[j].name, offers[j].arch, offers[j].slot, offers[j].version)
+        let who = "<a href=\"{u}{dir}/index.html\">{esc(offers[j].name)} {esc(offers[j].version)}</a>"
+        for n in offers[j].pkg.requires {
+            if solver.satisfies(offers[i].pkg, n) {
+                var kind = "capability"
+                if n.name == offers[i].name { kind = "direct" }
+                out += "<li>{who}: requires {esc(edge(n))} (required, {kind})</li>\n"
+            }
+        }
+        for n in offers[j].pkg.optional {
+            if solver.satisfies(offers[i].pkg, n) {
+                var kind = "capability"
+                if n.name == offers[i].name { kind = "direct" }
+                out += "<li>{who}: may use {esc(edge(n))} (optional, {kind})</li>\n"
+            }
+        }
+    }
+    if out == "" { return "<p>Nothing offered in this generation depends on it.</p>\n" }
+    "<p>A list of what may depend on this package here, not a promise that any of it installs.</p>\n<ul>\n{out}</ul>\n"
+}
+
+fn object_row(input: Input, k: int, kind: str) -> str {
+    if k < 0 { return "" }
+    let e = input.entries[k].digest
+    let path = esc(input.entries[k].path)
+    let link = "<a href=\"{esc(input.base)}targets/{e}.{path}\">{path}</a>"
+    "<tr><td>{kind}</td><td>{link}</td><td>{input.entries[k].length}</td><td>{e}</td></tr>\n"
+}
+
+fn file_rows(d: literal.Data) -> List[str] {
+    var configs = List[str]()
+    for c in literal.children(d, literal.field(d, 0, "configs")) {
+        (mut configs).push(copy d.nodes[c].text)
+    }
+    var order = List[int]()
+    for c in literal.children(d, literal.field(d, 0, "files")) {
+        var at = order.len
+        while at > 0 &&
+            before(schema.string(d, c, "path"), schema.string(d, order[at - 1], "path")) { at -= 1 }
+        list.insert(mut order, at, c)
+    }
+    var rows = List[str]()
+    for c in order {
+        let path = schema.string(d, c, "path")
+        let kind = schema.string(d, c, "type")
+        var length = ""
+        var digest = ""
+        if kind == "file" {
+            let n = schema.integer(d, c, "length")
+            length = "{n}"
+            digest = schema.string(d, c, "sha256")
+        }
+        var config = ""
+        for p in configs { if p == path { config = "config" } }
+        let mode = octal(schema.integer(d, c, "mode"))
+        let owner = schema.integer(d, c, "owner")
+        let group = schema.integer(d, c, "group")
+        let target = esc(schema.string(d, c, "target"))
+        var row = "<tr><td>{esc(path)}</td><td>{esc(kind)}</td><td>{mode}</td>"
+        row += "<td>{owner}</td><td>{group}</td>"
+        row += "<td>{length}</td><td>{digest}</td><td>{target}</td><td>{config}</td></tr>\n"
+        (mut rows).push(row)
+    }
+    rows
+}
+
+fn file_page(title: str, now: str, deadline: str, k: int, n: str, rows: str, more: bool) -> str {
+    var body = "<p><a href=\"../../index.html\">Back to the version</a>. Page {k} of {n}.</p>\n<p>"
+    if k > 1 { body += "<a href=\"../{pad(k - 1)}/index.html\">Previous page</a> " }
+    if more { body += "<a href=\"../{pad(k + 1)}/index.html\">Next page</a>" }
+    body += "</p>\n"
+    body += table_head(
+        "Files",
+        ["Path", "Type", "Mode", "Owner", "Group", "Length", "SHA-256", "Target", "Config"],
+    )
+    body += rows
+    body += "</tbody></table>\n"
+    shell(title, 8, now, deadline, body)
+}
+
+/// Split one manifest's file records into pages of at most 250 records and 256 KiB each.
+fn file_pages(title: str, now: str, deadline: str, d: literal.Data) -> List[str] {
+    let rows = file_rows(d)
+    let overhead = file_page(title, now, deadline, 9999, "9999", "", true).bytes().len
+    var groups = List[str]()
+    var current = ""
+    var count = 0
+    var size = overhead
+    for r in rows {
+        let width = r.bytes().len
+        if count > 0 && (count == 250 || size + width > 262144) {
+            (mut groups).push(current)
+            current = ""
+            count = 0
+            size = overhead
+        }
+        current += r
+        count += 1
+        size += width
+    }
+    if count > 0 { (mut groups).push(current) }
+    var pages = List[str]()
+    for k in 0..groups.len {
+        (mut pages).push(
+            file_page(title, now, deadline, k + 1, "{groups.len}", groups[k], k + 1 < groups.len),
+        )
+    }
+    pages
+}
+
+/// The signed versions in one sentence, as the front page has always said them.
+fn versions_line(input: Input) -> str {
+    var stamp = 0
+    var until = ""
+    var snapshot = 0
+    var targets = 0
+    for r in input.roles {
+        if r.name == "timestamp" {
+            stamp = r.version
+            until = utc(r.expires)
+        }
+        if r.name == "snapshot" { snapshot = r.version }
+        if r.name == "targets" { targets = r.version }
+    }
+    "Timestamp version {stamp}, valid until {until}. Snapshot version {snapshot}, targets version {targets}."
+}
+
+fn receipt(input: Input) -> str {
+    var order = List[int]()
+    for i in 0..input.entries.len {
+        var at = order.len
+        while at > 0 && before(input.entries[i].path, input.entries[order[at - 1]].path) { at -= 1 }
+        list.insert(mut order, at, i)
+    }
+    var out = "{{\"base\":{json_text(input.base)},\"now\":{json_text(utc(input.now))},"
+    out += "\"program\":{json_text(input.program)},\"roles\":["
+    for i in 0..input.roles.len {
+        if i > 0 { out += "," }
+        out += "{{\"expires\":{json_text(utc(input.roles[i].expires))},\"length\":{input.roles[i].length},"
+        out += "\"name\":{json_text(input.roles[i].name)},\"sha256\":{json_text(input.roles[i].sha256)},"
+        out += "\"version\":{input.roles[i].version}}}"
+    }
+    out += "],\"schema\":1,\"targets\":["
+    for k in 0..order.len {
+        if k > 0 { out += "," }
+        let e = order[k]
+        out += "{{\"length\":{input.entries[e].length},\"path\":{json_text(input.entries[e].path)},"
+        out += "\"sha256\":{json_text(input.entries[e].digest)}}}"
+    }
+    out + "],\"template\":{template()}}}\n"
+}
+
+/// Render every page of one generation, or refuse by name. Every refusal comes before any page exists.
 pub fn render(input: Input) -> Output {
-    Output { paths: List[str](), bodies: List[str](), error: "" }
+    var offers = List[Offer]()
+    for i in 0..input.entries.len {
+        if input.entries[i].kind != "manifest" { continue }
+        var m = -1
+        for j in 0..input.manifest_digests.len {
+            if input.manifest_digests[j] == input.entries[i].digest { m = j }
+        }
+        if m < 0 { return refused("site-input") }
+        let name = copy input.entries[i].name
+        let v = copy input.entries[i].package_version
+        let arch = copy input.entries[i].arch
+        let slot = schema.string(input.manifests[m], 0, "slot")
+        if !schema.identity(name) || !schema.identity(arch) || !schema.identity(slot) {
+            return refused("site-path")
+        }
+        var payload = -1
+        var buildinfo = -1
+        for j in 0..input.entries.len {
+            if input.entries[j].name == name &&
+                input.entries[j].package_version == v &&
+                input.entries[j].arch == arch {
+                if input.entries[j].kind == "payload" { payload = j }
+                if input.entries[j].kind == "buildinfo" { buildinfo = j }
+            }
+        }
+        var sidecar = -1
+        let key = "{name}\n{v}\n{arch}"
+        for j in 0..input.site_keys.len { if input.site_keys[j] == key { sidecar = j } }
+        let pkg = schema.package(input.manifests[m], 0)
+        (mut offers).push(Offer {
+            name,
+            version: v,
+            arch,
+            slot,
+            manifest: m,
+            entry: i,
+            payload,
+            buildinfo,
+            sidecar,
+            pkg,
+        })
+    }
+    var groups = List[int]()
+    for i in 0..offers.len {
+        var seen = false
+        for g in groups {
+            if offers[g].name == offers[i].name &&
+                offers[g].arch == offers[i].arch &&
+                offers[g].slot == offers[i].slot {
+                seen = true
+            }
+        }
+        if !seen {
+            var at = groups.len
+            while at > 0 && group_before(offers, i, groups[at - 1]) { at -= 1 }
+            list.insert(mut groups, at, i)
+        }
+    }
+    if groups.len > package_limit() { return refused("site-package-limit") }
+    for i in 0..offers.len {
+        for j in i + 1..offers.len {
+            if offers[i].name == offers[j].name &&
+                offers[i].arch == offers[j].arch &&
+                offers[i].slot == offers[j].slot &&
+                version.compare(offers[i].version, offers[j].version) == 0 {
+                return refused("duplicate-version")
+            }
+        }
+    }
+    for i in 0..offers.len {
+        for n in offers[i].pkg.requires {
+            var met = false
+            for j in 0..offers.len { if solver.satisfies(offers[j].pkg, n) { met = true } }
+            if !met {
+                return refused(
+                    "site-required-dependency-missing {model.id(offers[i].pkg)} requires {edge(n)}",
+                )
+            }
+        }
+    }
+    var arches = List[str]()
+    for o in offers {
+        var seen = false
+        for a in arches { if a == o.arch { seen = true } }
+        if !seen { (mut arches).push(copy o.arch) }
+    }
+    let now = utc(input.now)
+    var earliest = input.now
+    for i in 0..input.roles.len {
+        if i == 0 || input.roles[i].expires < earliest { earliest = input.roles[i].expires }
+    }
+    let deadline = utc(earliest)
+    let counts = "Packages: {groups.len}. Versions: {offers.len}. Architectures: {arches.len}."
+    let receipt_text = receipt(input)
+    let generation = meta.digest(receipt_text.bytes())
+    var paths = List[str]()
+    var bodies = List[str]()
+    (mut paths).push("site-receipt.json")
+    (mut bodies).push(receipt_text)
+    (mut paths).push("assets/site.css")
+    (mut bodies).push(stylesheet())
+    var home = "<p>This site lists what one verified generation of the PAX package repository offers. paxage is "
+    home += "experimental: install only into a disposable root.</p>\n<p>{counts}</p>\n<p>{versions_line(input)}</p>\n<ul>\n"
+    home += "<li><a href=\"packages/index.html\">Package catalogue</a></li>\n"
+    home += "<li><a href=\"get-started/index.html\">Get started</a></li>\n"
+    home += "<li><a href=\"trust/index.html\">Trust</a></li>\n<li><a href=\"status/index.html\">Status</a></li>\n</ul>\n"
+    (mut paths).push("index.html")
+    (mut bodies).push(shell("PAX packages", 0, now, deadline, home))
+    let missing = "<p>This page is not part of this generation. <a href=\"index.html\">Go to the start page</a>.</p>\n"
+    (mut paths).push("404.html")
+    (mut bodies).push(shell("Not found", 0, now, deadline, missing))
+    var started = "<p>paxage is experimental. Everything here installs into a disposable root on its own filesystem, "
+    started += "never into the running system.</p>\n<h2>1. Authenticate the repository root</h2>\n"
+    started += "<p>Obtain <code>1.root.json</code> and check it against the independently published trust anchor "
+    started += "before using it, by <a href=\"{anchor()}\">the trust-anchor procedure</a>. A fingerprint shown on "
+    started += "this site is not enough on its own.</p>\n"
+    started += "<h2>2. Name the tool, the repository and the certificate roots</h2>\n"
+    started += "<p>Set <code>PXG</code> to the pxg program, <code>REPO</code> to the repository URL and "
+    started += "<code>TLS_ROOTS</code> to a certificate bundle for that host.</p>\n"
+    started += "<h2>3. Install into a disposable root</h2>\n<pre><code>mkdir root\n"
+    started += "\"$PXG\" init --root \"$PWD/root\" --repo \"$REPO\" --pinned-root \"$PWD/1.root.json\" "
+    started += "--arch ARCHITECTURE --slot SLOT\n"
+    started += "\"$PXG\" install --root \"$PWD/root\" \"NAME=VERSION\" --tls-roots \"$TLS_ROOTS\"\n"
+    started += "\"$PXG\" verify --root \"$PWD/root\"\n\"$PXG\" status --root \"$PWD/root\" --json</code></pre>\n"
+    (mut paths).push("get-started/index.html")
+    (mut bodies).push(shell("Get started", 1, now, deadline, started))
+    var status = "<p>Signed time: not recorded.</p>\n<p>Generation: {generation}</p>\n"
+    status += "<p>Verification time: {now}. Earliest expiry: {deadline}.</p>\n<p>{counts}</p>\n"
+    status += table_head(
+        "Signed roles",
+        ["Role", "Version", "Expires", "Envelope SHA-256", "Length"],
+    )
+    for r in input.roles {
+        status += "<tr><td>{esc(r.name)}</td><td>{r.version}</td><td>{utc(r.expires)}</td>"
+        status += "<td>{esc(r.sha256)}</td><td>{r.length}</td></tr>\n"
+    }
+    status += "</tbody></table>\n"
+    (mut paths).push("status/index.html")
+    (mut bodies).push(shell("Status", 1, now, deadline, status))
+    var root_version = 0
+    for r in input.roles { if r.name == "root" { root_version = r.version } }
+    var trust = "<p>Root version {root_version}.</p>\n<p>Every role's signatures must meet its threshold of the "
+    trust += "listed keys. Trust starts from a root you authenticate independently, as the trust-anchor procedure "
+    trust += "describes; a fingerprint on this site is never enough on its own.</p>\n"
+    trust += "<p>The procedure: <a href=\"{anchor()}\">check a download before bootstrap</a>.</p>\n"
+    trust += table_head("Role keys", ["Role", "Threshold", "Expires", "Key IDs"])
+    for g in input.grants {
+        var keys = ""
+        for k in g.keys {
+            if keys != "" { keys += ", " }
+            keys += esc(k)
+        }
+        var expires = ""
+        for r in input.roles { if r.name == g.name { expires = utc(r.expires) } }
+        trust += "<tr><td>{esc(g.name)}</td><td>{g.threshold} of {g.keys.len}</td><td>{expires}</td><td>{keys}</td></tr>\n"
+    }
+    trust += "</tbody></table>\n"
+    (mut paths).push("trust/index.html")
+    (mut bodies).push(shell("Trust", 1, now, deadline, trust))
+    var catalogue = table_head(
+        "Packages",
+        [
+            "Package",
+            "Version",
+            "Architecture",
+            "Slot",
+            "Summary",
+            "Download size",
+            "Installed size",
+        ],
+    )
+    var names = List[str]()
+    for g in groups {
+        let ranked = members(offers, g)
+        let top = ranked[0]
+        var listed_versions = List[str]()
+        var found = List[site_data.Sidecar]()
+        for i in ranked {
+            (mut listed_versions).push(copy offers[i].version)
+            if offers[i].sidecar >= 0 {
+                (mut found).push(copy input.sidecars[offers[i].sidecar])
+            } else {
+                (mut found).push(site_data.none())
+            }
+        }
+        let summary = site_data.newest_summary(listed_versions, found)
+        var download = "Not listed"
+        if offers[top].payload >= 0 {
+            download = "{input.entries[offers[top].payload].length} bytes"
+        }
+        let d = input.manifests[offers[top].manifest]
+        let bytes = schema.integer(d, 0, "installed_bytes")
+        let inodes = schema.integer(d, 0, "installed_inodes")
+        let link = "{esc(offers[g].name)}/{esc(offers[g].arch)}/{esc(offers[g].slot)}/index.html"
+        catalogue += "<tr><td><a href=\"{link}\">{esc(offers[g].name)}</a></td><td>{esc(offers[top].version)}</td>"
+        catalogue += "<td>{esc(offers[g].arch)}</td><td>{esc(offers[g].slot)}</td><td>{summary}</td>"
+        catalogue += "<td>{download}</td><td>{bytes} bytes, {inodes} inodes</td></tr>\n"
+        var listed = false
+        for n in names { if n == offers[g].name { listed = true } }
+        if !listed { (mut names).push(copy offers[g].name) }
+        var versions = table_head("Versions", ["Version", "Status"])
+        for rank in 0..ranked.len {
+            let i = ranked[rank]
+            let token = meta.digest(offers[i].version.bytes())
+            versions += "<tr><td><a href=\"versions/v-{token}/index.html\">{esc(offers[i].version)}</a></td>"
+            versions += "<td>{label(rank)}</td></tr>\n"
+        }
+        versions += "</tbody></table>\n"
+        let gdir = group_dir(offers[g].name, offers[g].arch, offers[g].slot)
+        (mut paths).push("{gdir}/index.html")
+        let title = "{offers[g].name} on {offers[g].arch}/{offers[g].slot}"
+        (mut bodies).push(shell(title, 4, now, deadline, versions))
+        for rank in 0..ranked.len {
+            let i = ranked[rank]
+            let vdir = version_dir(
+                offers[i].name,
+                offers[i].arch,
+                offers[i].slot,
+                offers[i].version,
+            )
+            let u = up(6)
+            let m = input.manifests[offers[i].manifest]
+            var page = "<p>{esc(offers[i].name)} {esc(offers[i].version)} for {esc(offers[i].arch)}/"
+            page += "{esc(offers[i].slot)}. Status: {label(rank)}.</p>\n"
+            if rank < 2 {
+                page += install_text(
+                    offers[i].name,
+                    offers[i].arch,
+                    offers[i].slot,
+                    offers[i].version,
+                    u,
+                )
+            } else {
+                page += "<p>Older, still listed: this version is still signed but not offered for installation "
+                page += "here.</p>\n"
+            }
+            page += "<h2>Site data</h2>\n"
+            if offers[i].sidecar >= 0 {
+                page += site_data.fields(input.sidecars[offers[i].sidecar])
+            } else {
+                page += site_data.absent()
+            }
+            let licence = esc(schema.string(m, 0, "license"))
+            page += "<h2>Licence</h2>\n<p>{licence}</p>\n"
+            page += "<h2>Requires</h2>\n{edge_list(offers, offers[i].pkg.requires, u)}"
+            page += "<h2>Optional</h2>\n{edge_list(offers, offers[i].pkg.optional, u)}"
+            page += "<h2>Provides</h2>\n"
+            if offers[i].pkg.provides.len == 0 {
+                page += "<p>None.</p>\n"
+            } else {
+                page += "<ul>\n"
+                for p in offers[i].pkg.provides {
+                    page += "<li>{esc(p.name)} {esc(p.version)}</li>\n"
+                }
+                page += "</ul>\n"
+            }
+            page += "<h2>Conflicts</h2>\n{plain_edges(offers[i].pkg.conflicts)}"
+            page += "<h2>Replaces</h2>\n{plain_edges(offers[i].pkg.replaces)}"
+            page += "<h2>May depend on this</h2>\n{reverse(offers, i, u)}"
+            page += "<h2>Actions</h2>\n"
+            let actions = literal.children(m, literal.field(m, 0, "actions"))
+            if actions.len == 0 {
+                page += "<p>None.</p>\n"
+            } else {
+                page += "<p>Declarations only; nothing here is run by the site.</p>\n<ul>\n"
+                for c in actions {
+                    let kind = esc(schema.string(m, c, "kind"))
+                    let what = esc(schema.string(m, c, "name"))
+                    let at = schema.integer(m, c, "version")
+                    page += "<li>{kind} {what} {at}</li>\n"
+                }
+                page += "</ul>\n"
+            }
+            page += "<h2>Configs</h2>\n"
+            let configs = literal.children(m, literal.field(m, 0, "configs"))
+            if configs.len == 0 {
+                page += "<p>None.</p>\n"
+            } else {
+                page += "<ul>\n"
+                for c in configs { page += "<li>{esc(m.nodes[c].text)}</li>\n" }
+                page += "</ul>\n"
+            }
+            page += "<h2>Manifest sources</h2>\n<ul>\n"
+            for c in literal.children(m, literal.field(m, 0, "sources")) {
+                let source = esc(schema.string(m, c, "name"))
+                let digest = esc(schema.string(m, c, "sha256"))
+                let length = schema.integer(m, c, "length")
+                page += "<li>{source}, SHA-256 {digest}, {length} bytes</li>\n"
+            }
+            page += "</ul>\n<h2>Files</h2>\n"
+            let pages = file_pages("{offers[i].name} {offers[i].version} files", now, deadline, m)
+            let count = literal.children(m, literal.field(m, 0, "files")).len
+            if count == 0 {
+                page += "<p>This package contains no files.</p>\n"
+            } else {
+                page += "<p>{count} records. <a href=\"files/0001/index.html\">File list</a></p>\n"
+            }
+            page += "<h2>Signed objects</h2>\n"
+            page += table_head("Signed objects", ["Kind", "Target", "Length", "SHA-256"])
+            page += object_row(input, offers[i].entry, "manifest")
+            page += object_row(input, offers[i].payload, "payload")
+            page += object_row(input, offers[i].buildinfo, "buildinfo")
+            if offers[i].sidecar >= 0 {
+                let key = "{offers[i].name}\n{offers[i].version}\n{offers[i].arch}"
+                for k in 0..input.entries.len {
+                    if input.entries[k].kind == site_data.kind() &&
+                        "{input.entries[k].name}\n{input.entries[k].package_version}\n{input.entries[k].arch}" ==
+                            key {
+                        page += object_row(input, k, "site-data")
+                    }
+                }
+            }
+            page += "</tbody></table>\n"
+            (mut paths).push("{vdir}/index.html")
+            (mut bodies).push(shell("{offers[i].name} {offers[i].version}", 6, now, deadline, page))
+            for k in 0..pages.len {
+                (mut paths).push("{vdir}/files/{pad(k + 1)}/index.html")
+                (mut bodies).push(copy pages[k])
+            }
+        }
+    }
+    catalogue += "</tbody></table>\n"
+    (mut paths).push("packages/index.html")
+    (mut bodies).push(shell("Packages", 1, now, deadline, catalogue))
+    for n in names {
+        var choices = "<ul>\n"
+        for g in groups {
+            if offers[g].name != n { continue }
+            let ranked = members(offers, g)
+            choices += "<li><a href=\"{esc(offers[g].arch)}/{esc(offers[g].slot)}/index.html\">"
+            choices += "{esc(offers[g].arch)}/{esc(offers[g].slot)}</a>: current version "
+            choices += "{esc(offers[ranked[0]].version)}</li>\n"
+        }
+        choices += "</ul>\n"
+        (mut paths).push("packages/{n}/index.html")
+        (mut bodies).push(shell(n, 2, now, deadline, choices))
+    }
+    var order = List[int]()
+    for i in 0..paths.len {
+        var at = order.len
+        while at > 0 && before(paths[i], paths[order[at - 1]]) { at -= 1 }
+        list.insert(mut order, at, i)
+    }
+    var inventory = "{{\"files\":["
+    var total = 0
+    for k in 0..order.len {
+        let i = order[k]
+        let bytes = bodies[i].bytes()
+        total += bytes.len
+        if k > 0 { inventory += "," }
+        inventory += "{{\"path\":{json_text(paths[i])},\"sha256\":\"{meta.digest(bytes)}\",\"size\":{bytes.len}}}"
+    }
+    inventory += "]}}\n"
+    total += inventory.bytes().len
+    if total > input.cap { return refused("site-output-limit") }
+    var out_paths = List[str]()
+    var out_bodies = List[str]()
+    var placed = false
+    for i in order {
+        if !placed && before("site-inventory.json", paths[i]) {
+            (mut out_paths).push("site-inventory.json")
+            (mut out_bodies).push(copy inventory)
+            placed = true
+        }
+        (mut out_paths).push(copy paths[i])
+        (mut out_bodies).push(copy bodies[i])
+    }
+    if !placed {
+        (mut out_paths).push("site-inventory.json")
+        (mut out_bodies).push(inventory)
+    }
+    Output { paths: out_paths, bodies: out_bodies, error: "" }
 }
 
 fn directory(path: str) -> str {
