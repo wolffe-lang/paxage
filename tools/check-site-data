@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Key-free site-data rows: sidecars drafted with `repo draft-targets --site-data` on an unsigned staging docroot.
+"""Site-data rows. Key-free: sidecars drafted with `repo draft-targets --site-data` on an unsigned staging docroot.
+Signed: `repo verify` on the pinned public site-data repositories under tests/trust/site-data.
 
-The objects are the pinned public baseline under tests/trust/index; no key is generated, loaded or signed with.
-Success rows compare the bytes to sign with an independent encoding of the expected targets list. Refusal rows
-require the exact refusal, no output file and nothing staged.
+The draft objects are the pinned public baseline under tests/trust/index; no key is generated, loaded or signed
+with. Success rows compare the bytes to sign with an independent encoding of the expected targets list. Refusal
+rows require the exact refusal, no output file and nothing staged.
 """
 import argparse
 import hashlib
@@ -122,6 +123,23 @@ def main():
                 and not out.exists() and not any((stage / 'targets').iterdir()))
         check(good, row, repr((p.returncode, p.stderr[:200], out.exists())))
 
+    site = runpy.run_path(str(ROOT / 'tools/site-data-fixture'))
+
+    def verify(row, case):
+        """`repo verify` on a pinned signed site-data repository: every sidecar is fetched, checked and counted."""
+        cases = site['validate']()
+        place = work / row
+        place.mkdir(parents=True, mode=0o700)
+        p = site['invoke'](binary, place, 'repo', 'verify', '--repo', (site['FIXTURES'] / case).as_uri(),
+                           '--root', site['FIXTURES'] / 'pinned-root.json', '--state', place / 'state',
+                           '--cache', place / 'cache', '--now', cases['now'])
+        if case == 'site-data-ok':
+            # The alpha and beta triplets, six targets, and alpha's one sidecar.
+            good = p.returncode == 0 and b'verified targets 7\n' in p.stdout
+        else:
+            good = p.returncode == 1 and p.stderr == b'paxage: target-hash\n'
+        check(good, row, repr((p.returncode, p.stdout[-120:], p.stderr[:200])))
+
     long_url = 'https://example.org/' + 'a' * (2048 - len('https://example.org/'))
     full = base(summary='é' * 240, description=('line\n' * 1639)[:8192], upstream_url=long_url,
                 published_at='2026-11-29T00:00:00Z', changes='c' * 16384,
@@ -186,6 +204,8 @@ def main():
         ('site-data-duplicate-key', lambda r: refused(
             r, [b'{"schema":1,"schema":1}'], 'duplicate-key')),
         ('site-data-not-utf8', lambda r: refused(r, [b'{"schema":1,"summary":"\xff"}'], 'bad-utf8')),
+        ('verify-site-data-ok', lambda r: verify(r, 'site-data-ok')),
+        ('verify-site-data-tampered', lambda r: verify(r, 'site-data-tampered')),
     ]
     names = [name for name, _ in rows]
     if args.row and args.row not in names:
