@@ -182,6 +182,8 @@ attached, then placed.
 - `repo verify --repo URL --root PINNED --state DIR --cache DIR` reads the whole repository with the
   client's own code: it bootstraps a fresh state from the pinned root, updates, and fetches every target the
   signed list names into the cache, so a short or altered object refuses `target-hash` or `target-length`.
+  Each site-data sidecar is fetched through the same cache check and verified as the index verifies it
+  ([Site data](SITE-DATA.md)), then counted in `verified targets N`.
   `file://` and `https://` repositories both work; the state and cache directories are scratch ones.
 
 `repo index --repo file:///DOCROOT --state STATE --cache CACHE --out DIR [--base /PATH/] [--now UTC]`
@@ -199,13 +201,14 @@ pxg repo index --repo file:///DOCROOT --state /ABSOLUTE/STATE --cache /ABSOLUTE/
 Reuse STATE on later runs: deleting it would discard the client's rollback marks and time floor. The index never
 selects a repository root as its anchor. It holds the state lock, calls the client's update path (sequential root
 rotation, all role signatures, reference bindings, rollback checks and every role's expiry), then holds the cache
-lock and authenticates every known manifest, payload and buildinfo through the client's whole-object cache verifier.
-It rechecks manifest bytes and uses the shared client predicates for manifest schema, target identity and the
-manifest-to-buildinfo digest binding. Its stated order is chain, all known object hashes/lengths, then manifest
-parse/identity/binding, then rendering. A refusal names the failing check and creates no pages; fully verified trust
+lock and authenticates every known manifest, payload and buildinfo, and every site-data sidecar, through the
+client's whole-object cache verifier. It rechecks manifest bytes and uses the shared client predicates for manifest
+schema, target identity and the manifest-to-buildinfo digest binding, then checks each sidecar against its own
+manifest ([Site data](SITE-DATA.md)). Its stated order is chain, all object hashes/lengths, then manifest
+parse/identity/binding, then sidecars, then rendering. A refusal names the failing check and creates no pages; fully verified trust
 steps and cache objects may remain, as with the client. STATE and CACHE must be private caller-owned directories.
 
-Unknown target kinds stay authenticated but are ignored and never fetched or rendered; successful output names each
+Other unknown target kinds stay authenticated but are ignored and never fetched or rendered; successful output names each
 one as `ignored target LOGICAL_NAME kind=KIND`. Buildinfo is authenticated and bound, not schema-validated by this
 path, matching the existing client consumers. Payloads are streamed for hash/length checks, not extracted or checked
 against the declared file inventory: this is not `fetch --stage`, an installation or a reproducible-build claim.
