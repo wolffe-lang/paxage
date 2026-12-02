@@ -803,24 +803,19 @@ fn verify_all(o: options.Options, now: int) -> str {
     let state_dir = options.flag_value(o, "--state")
     let cache_dir = options.flag_value(o, "--cache")
     let url = options.flag_value(o, "--repo")
+    // Each target fetch reads the same TLS roots as the update; without them it would read the default file.
+    let roots = options.flag_value(o, "--tls-roots")
     let loaded = store.load(state_dir)
     if loaded.error != "" { return loaded.error }
     var count = 0
     for e in loaded.value.targets.entries {
         if !meta.known_kind(e.kind) { continue }
-        let one = options.parse(
-            [
-                "--repo",
-                copy url,
-                "--state",
-                copy state_dir,
-                "--cache",
-                copy cache_dir,
-                "--target",
-                copy e.path,
-            ],
-            0,
-        )
+        var argv = ["--repo", copy url, "--state", copy state_dir, "--cache", copy cache_dir, "--target", copy e.path]
+        if roots != "" {
+            (mut argv).push("--tls-roots")
+            (mut argv).push(copy roots)
+        }
+        let one = options.parse(argv, 0)
         if one.error != "" { return one.error }
         error = client.run("fetch", one, now, k)
         if error != "" { return error }
@@ -850,12 +845,9 @@ fn verify_sites(o: options.Options, now: int, verified: state.State) -> str {
     }
     let clock = io.lock(objects)
     if clock < 0 { return "cache-locked" }
-    var r = transport.open(
-        options.flag_value(o, "--repo"),
-        transport.default_roots(),
-        now,
-        transport.shipped(),
-    )
+    var roots = options.flag_value(o, "--tls-roots")
+    if roots == "" { roots = transport.default_roots() }
+    var r = transport.open(options.flag_value(o, "--repo"), roots, now, transport.shipped())
     var error = r.error
     for e in verified.targets.entries {
         if error != "" { break }
