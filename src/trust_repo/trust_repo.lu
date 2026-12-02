@@ -971,7 +971,6 @@ fn site_objects(dir: str, verified: state.State, now: int) -> Sites {
                 manifest = copy m.digest
             }
         }
-        if manifest == "" { return sites_refused("site-data-orphan") }
         let held = io.read("{dir}/objects/sha256/{manifest}", 1048576)
         if held.error != "" || meta.digest(held.bytes) != manifest {
             return sites_refused("manifest-hash")
