@@ -85,8 +85,8 @@ later schema.
 
 ## How the index shows it
 
-Each package page has one section per version and architecture, headed `VERSION (ARCHITECTURE)`, listing Summary,
-Description, Upstream, the publisher-recorded publication time (not a signature time), Sources and Changes. A field
+Each exact version's page on the [package site](SITE.md) has a Site data section listing Summary, Description,
+Upstream, the publisher-recorded publication time (not a signature time), Sources and Changes. A field
 is shown only from a verified sidecar. A version without a sidecar, and a field that a sidecar leaves out or leaves
 empty, reads "Not supplied": that is fixed site text, never package data, and nothing is inferred from a name or a
 file.
@@ -96,6 +96,6 @@ breaks and nothing else. Only an `https://` URL becomes a link, with the URL its
 record shows its name, SHA-256, repository link and the publisher-recorded source commit, with the reminder that a
 signed commit reference is the publisher's claim, not proof of a checkout or a reproducible build.
 
-The front page shows one summary per package name: the summary of its newest version, by the same version order
-`pxg compare` uses. If that version has no summary the cell reads "Not supplied"; an older version's summary is never
-shown in its place. Among equal versions on several architectures, the first in the signed targets list is used.
+The catalogue shows one summary per name, architecture and slot: the summary of its newest version, by the same
+version order `pxg compare` uses. If that version has no summary the cell reads "Not supplied"; an older version's
+summary is never shown in its place.
