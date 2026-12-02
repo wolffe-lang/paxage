@@ -110,10 +110,8 @@ fn main() -> int {
         program: text(site, 0, "program"),
         cap: number(site, 0, "cap"),
     }
-    let o = site_pages.render(input)
+    let o = site_pages.publish(a[1], input)
     if o.error != "" { return fail(o.error) }
-    let error = site_pages.write(a[1], o)
-    if error != "" { return fail(error) }
     print("pages {o.paths.len}")
     0
 }
