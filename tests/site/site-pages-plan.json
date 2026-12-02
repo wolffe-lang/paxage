@@ -1,0 +1,5337 @@
+{
+ "schema": 1,
+ "cases": [
+  {
+   "name": "site-pages-ok",
+   "refusal": null,
+   "packages": [
+    {
+     "name": "oak",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/oak",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/oak/README",
+       "file",
+       420,
+       "oak: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Oak, the first release"
+    },
+    {
+     "name": "oak",
+     "version": "1.1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/oak",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/oak/README",
+       "file",
+       420,
+       "oak: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Oak, the second release"
+    },
+    {
+     "name": "oak",
+     "version": "2-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/oak",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/oak/README",
+       "file",
+       420,
+       "oak: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Oak, a test-only tree"
+    },
+    {
+     "name": "maple",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/maple",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/maple/README",
+       "file",
+       420,
+       "maple: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Maple on x86_64"
+    },
+    {
+     "name": "maple",
+     "version": "1-2",
+     "arch": "aarch64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/maple",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/maple/README",
+       "file",
+       420,
+       "maple: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Maple on aarch64"
+    },
+    {
+     "name": "cedar",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": "Cedar, default slot"
+    },
+    {
+     "name": "cedar",
+     "version": "2-1",
+     "arch": "x86_64",
+     "slot": "abi2",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": "Cedar, second slot"
+    },
+    {
+     "name": "grove",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "oak",
+       ">=",
+       "1.1-1",
+       "x86_64",
+       "default"
+      ],
+      [
+       "maple",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ],
+      [
+       "resin",
+       ">=",
+       "1-1",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [
+      [
+       "ivy",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ],
+      [
+       "mistletoe",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": "A meta-package of test-only trees"
+    },
+    {
+     "name": "pine",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [
+      [
+       "resin",
+       "2-1"
+      ]
+     ],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": "Pine, provides resin 2-1"
+    },
+    {
+     "name": "spruce",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [
+      [
+       "resin",
+       "0.5-1"
+      ]
+     ],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": "Spruce, provides resin 0.5-1"
+    },
+    {
+     "name": "birch",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "resin",
+       ">=",
+       "1-1",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": "Birch, needs resin"
+    },
+    {
+     "name": "hazel",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "etc",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "etc/hazel.conf",
+       "file",
+       420,
+       "colour = brown\n"
+      ],
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/bin",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/bin/hazel",
+       "file",
+       493,
+       "#!/bin/sh\nexit 0\n"
+      ],
+      [
+       "usr/bin/hazel-link",
+       "symlink",
+       511,
+       "hazel"
+      ],
+      [
+       "usr/bin/hazel-hard",
+       "hardlink",
+       493,
+       "usr/bin/hazel"
+      ]
+     ],
+     "configs": [
+      "etc/hazel.conf"
+     ],
+     "installed": [
+      64,
+      5
+     ],
+     "summary": "Hazel, every file kind"
+    },
+    {
+     "name": "teak",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/teak",
+       "dir",
+       493,
+       ""
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      8192,
+      1600
+     ],
+     "summary": "Teak, 1,600 file records",
+     "generated": {
+      "prefix": "usr/share/teak/",
+      "count": 1597
+     }
+    },
+    {
+     "name": "yew",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+       "file",
+       420,
+       "yew\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      4,
+      2
+     ],
+     "summary": "Yew, a 4,096-byte path"
+    },
+    {
+     "name": "ivy",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "<b>MIT</b> & \"friends\"",
+     "requires": [
+      [
+       "oak",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/<i>ivy</i>",
+       "file",
+       420,
+       "ivy\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": "<script>alert(1)</script>"
+    },
+    {
+     "name": "acacia",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/acacia",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/acacia/README",
+       "file",
+       420,
+       "acacia: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Acacia, a test-only tree"
+    },
+    {
+     "name": "acacia",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/acacia",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/acacia/README",
+       "file",
+       420,
+       "acacia: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Acacia, a test-only tree"
+    },
+    {
+     "name": "alder",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "acacia",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/alder",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/alder/README",
+       "file",
+       420,
+       "alder: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Alder, a test-only tree"
+    },
+    {
+     "name": "alder",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "acacia",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/alder",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/alder/README",
+       "file",
+       420,
+       "alder: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Alder, a test-only tree"
+    },
+    {
+     "name": "ash",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ash",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ash/README",
+       "file",
+       420,
+       "ash: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Ash, a test-only tree"
+    },
+    {
+     "name": "ash",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ash",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ash/README",
+       "file",
+       420,
+       "ash: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Ash, a test-only tree"
+    },
+    {
+     "name": "aspen",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/aspen",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/aspen/README",
+       "file",
+       420,
+       "aspen: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "aspen",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/aspen",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/aspen/README",
+       "file",
+       420,
+       "aspen: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "baobab",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "aspen",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/baobab",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/baobab/README",
+       "file",
+       420,
+       "baobab: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Baobab, a test-only tree"
+    },
+    {
+     "name": "baobab",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "aspen",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/baobab",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/baobab/README",
+       "file",
+       420,
+       "baobab: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Baobab, a test-only tree"
+    },
+    {
+     "name": "beech",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/beech",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/beech/README",
+       "file",
+       420,
+       "beech: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Beech, a test-only tree"
+    },
+    {
+     "name": "beech",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/beech",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/beech/README",
+       "file",
+       420,
+       "beech: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Beech, a test-only tree"
+    },
+    {
+     "name": "cypress",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/cypress",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/cypress/README",
+       "file",
+       420,
+       "cypress: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Cypress, a test-only tree"
+    },
+    {
+     "name": "cypress",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/cypress",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/cypress/README",
+       "file",
+       420,
+       "cypress: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Cypress, a test-only tree"
+    },
+    {
+     "name": "dogwood",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "cypress",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/dogwood",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/dogwood/README",
+       "file",
+       420,
+       "dogwood: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "dogwood",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "cypress",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/dogwood",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/dogwood/README",
+       "file",
+       420,
+       "dogwood: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "ebony",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ebony",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ebony/README",
+       "file",
+       420,
+       "ebony: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Ebony, a test-only tree"
+    },
+    {
+     "name": "ebony",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ebony",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ebony/README",
+       "file",
+       420,
+       "ebony: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Ebony, a test-only tree"
+    },
+    {
+     "name": "elm",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/elm",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/elm/README",
+       "file",
+       420,
+       "elm: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Elm, a test-only tree"
+    },
+    {
+     "name": "elm",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/elm",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/elm/README",
+       "file",
+       420,
+       "elm: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Elm, a test-only tree"
+    },
+    {
+     "name": "fir",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "elm",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/fir",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/fir/README",
+       "file",
+       420,
+       "fir: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Fir, a test-only tree"
+    },
+    {
+     "name": "fir",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "elm",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/fir",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/fir/README",
+       "file",
+       420,
+       "fir: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Fir, a test-only tree"
+    },
+    {
+     "name": "ginkgo",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ginkgo",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ginkgo/README",
+       "file",
+       420,
+       "ginkgo: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "ginkgo",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ginkgo",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/ginkgo/README",
+       "file",
+       420,
+       "ginkgo: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "hawthorn",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/hawthorn",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/hawthorn/README",
+       "file",
+       420,
+       "hawthorn: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Hawthorn, a test-only tree"
+    },
+    {
+     "name": "hawthorn",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/hawthorn",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/hawthorn/README",
+       "file",
+       420,
+       "hawthorn: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Hawthorn, a test-only tree"
+    },
+    {
+     "name": "holly",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "hawthorn",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/holly",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/holly/README",
+       "file",
+       420,
+       "holly: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Holly, a test-only tree"
+    },
+    {
+     "name": "holly",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "hawthorn",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/holly",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/holly/README",
+       "file",
+       420,
+       "holly: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Holly, a test-only tree"
+    },
+    {
+     "name": "juniper",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/juniper",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/juniper/README",
+       "file",
+       420,
+       "juniper: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Juniper, a test-only tree"
+    },
+    {
+     "name": "juniper",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/juniper",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/juniper/README",
+       "file",
+       420,
+       "juniper: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Juniper, a test-only tree"
+    },
+    {
+     "name": "kapok",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/kapok",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/kapok/README",
+       "file",
+       420,
+       "kapok: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "kapok",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/kapok",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/kapok/README",
+       "file",
+       420,
+       "kapok: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "laurel",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "kapok",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/laurel",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/laurel/README",
+       "file",
+       420,
+       "laurel: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Laurel, a test-only tree"
+    },
+    {
+     "name": "laurel",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "kapok",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/laurel",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/laurel/README",
+       "file",
+       420,
+       "laurel: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Laurel, a test-only tree"
+    },
+    {
+     "name": "linden",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/linden",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/linden/README",
+       "file",
+       420,
+       "linden: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Linden, a test-only tree"
+    },
+    {
+     "name": "linden",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/linden",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/linden/README",
+       "file",
+       420,
+       "linden: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Linden, a test-only tree"
+    },
+    {
+     "name": "magnolia",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/magnolia",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/magnolia/README",
+       "file",
+       420,
+       "magnolia: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Magnolia, a test-only tree"
+    },
+    {
+     "name": "magnolia",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/magnolia",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/magnolia/README",
+       "file",
+       420,
+       "magnolia: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Magnolia, a test-only tree"
+    },
+    {
+     "name": "mahogany",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "magnolia",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/mahogany",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/mahogany/README",
+       "file",
+       420,
+       "mahogany: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "mahogany",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "magnolia",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/mahogany",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/mahogany/README",
+       "file",
+       420,
+       "mahogany: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "myrtle",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/myrtle",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/myrtle/README",
+       "file",
+       420,
+       "myrtle: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Myrtle, a test-only tree"
+    },
+    {
+     "name": "myrtle",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/myrtle",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/myrtle/README",
+       "file",
+       420,
+       "myrtle: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Myrtle, a test-only tree"
+    },
+    {
+     "name": "olive",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/olive",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/olive/README",
+       "file",
+       420,
+       "olive: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Olive, a test-only tree"
+    },
+    {
+     "name": "olive",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/olive",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/olive/README",
+       "file",
+       420,
+       "olive: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Olive, a test-only tree"
+    },
+    {
+     "name": "palm",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "olive",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/palm",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/palm/README",
+       "file",
+       420,
+       "palm: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Palm, a test-only tree"
+    },
+    {
+     "name": "palm",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "olive",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/palm",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/palm/README",
+       "file",
+       420,
+       "palm: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Palm, a test-only tree"
+    },
+    {
+     "name": "poplar",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/poplar",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/poplar/README",
+       "file",
+       420,
+       "poplar: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "poplar",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/poplar",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/poplar/README",
+       "file",
+       420,
+       "poplar: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "redwood",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/redwood",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/redwood/README",
+       "file",
+       420,
+       "redwood: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Redwood, a test-only tree"
+    },
+    {
+     "name": "redwood",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/redwood",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/redwood/README",
+       "file",
+       420,
+       "redwood: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Redwood, a test-only tree"
+    },
+    {
+     "name": "rowan",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "redwood",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/rowan",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/rowan/README",
+       "file",
+       420,
+       "rowan: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Rowan, a test-only tree"
+    },
+    {
+     "name": "rowan",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "redwood",
+       "any",
+       "",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/rowan",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/rowan/README",
+       "file",
+       420,
+       "rowan: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Rowan, a test-only tree"
+    },
+    {
+     "name": "sequoia",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/sequoia",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/sequoia/README",
+       "file",
+       420,
+       "sequoia: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Sequoia, a test-only tree"
+    },
+    {
+     "name": "sequoia",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/sequoia",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/sequoia/README",
+       "file",
+       420,
+       "sequoia: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": "Sequoia, a test-only tree"
+    },
+    {
+     "name": "sycamore",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/sycamore",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/sycamore/README",
+       "file",
+       420,
+       "sycamore: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    },
+    {
+     "name": "sycamore",
+     "version": "1-2",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [
+      [
+       "usr",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/sycamore",
+       "dir",
+       493,
+       ""
+      ],
+      [
+       "usr/share/sycamore/README",
+       "file",
+       420,
+       "sycamore: test-only package data\n"
+      ]
+     ],
+     "configs": [],
+     "installed": [
+      64,
+      4
+     ],
+     "summary": null
+    }
+   ]
+  },
+  {
+   "name": "site-pages-at-cap",
+   "refusal": null,
+   "packages": [
+    {
+     "name": "tree00",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree01",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree02",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree03",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree04",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree05",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree06",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree07",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree08",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree09",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree10",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree11",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree12",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree13",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree14",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree15",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree16",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree17",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree18",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree19",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree20",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree21",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree22",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree23",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree24",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree25",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree26",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree27",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree28",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree29",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree30",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree31",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree32",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree33",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree34",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree35",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree36",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree37",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree38",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree39",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree40",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree41",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree42",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree43",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree44",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree45",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree46",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree47",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree48",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree49",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree50",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree51",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree52",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree53",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree54",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree55",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree56",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree57",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree58",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree59",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree60",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree61",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree62",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree63",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    }
+   ]
+  },
+  {
+   "name": "site-pages-over-cap",
+   "refusal": "site-package-limit",
+   "packages": [
+    {
+     "name": "tree00",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree01",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree02",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree03",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree04",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree05",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree06",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree07",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree08",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree09",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree10",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree11",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree12",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree13",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree14",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree15",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree16",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree17",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree18",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree19",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree20",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree21",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree22",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree23",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree24",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree25",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree26",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree27",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree28",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree29",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree30",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree31",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree32",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree33",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree34",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree35",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree36",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree37",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree38",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree39",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree40",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree41",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree42",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree43",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree44",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree45",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree46",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree47",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree48",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree49",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree50",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree51",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree52",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree53",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree54",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree55",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree56",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree57",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree58",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree59",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree60",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree61",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree62",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree63",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "tree64",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    }
+   ]
+  },
+  {
+   "name": "site-pages-missing-provider",
+   "refusal": "site-required-dependency-missing broken@x86_64/default=1-1 requires absent >= 1-1",
+   "packages": [
+    {
+     "name": "oak",
+     "version": "2-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "broken",
+     "version": "1-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [
+      [
+       "absent",
+       ">=",
+       "1-1",
+       "x86_64",
+       "default"
+      ]
+     ],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    }
+   ]
+  },
+  {
+   "name": "site-pages-duplicate-version",
+   "refusal": "duplicate-version",
+   "packages": [
+    {
+     "name": "oak",
+     "version": "1.0-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    },
+    {
+     "name": "oak",
+     "version": "1.00-1",
+     "arch": "x86_64",
+     "slot": "default",
+     "license": "test-only",
+     "requires": [],
+     "optional": [],
+     "provides": [],
+     "files": [],
+     "configs": [],
+     "installed": [
+      0,
+      0
+     ],
+     "summary": null
+    }
+   ]
+  }
+ ]
+}
