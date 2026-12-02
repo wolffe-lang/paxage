@@ -196,10 +196,11 @@ attached, then placed.
   nothing and prints no such line.
 
 `repo index --repo file:///DOCROOT --state STATE --cache CACHE --out DIR [--base /PATH/] [--now UTC]`
-writes the existing repository web pages: a front page listing every package with its versions and its newest
-version's summary, and one page per package with each target's kind, length, SHA-256 and download link under BASE
-(default `/pax/`), followed by each version's site-data fields ([Site data](SITE-DATA.md); "Not supplied" where there
-is none). Before the first index, bootstrap STATE from an independently authenticated public root, using the client's
+renders the package website for the verified generation into DIR, which must not exist yet ([Package site](SITE.md)):
+a catalogue, a page per name, identity and exact version with its dependencies, site-data fields ([Site
+data](SITE-DATA.md); "Not supplied" where there is none), file inventory and download links under BASE (default
+`/pax/`), plus get-started, trust and status pages, a receipt and an inventory. Before the first index, bootstrap
+STATE from an independently authenticated public root, using the client's
 `bootstrap` verb:
 
 ```sh
@@ -214,16 +215,18 @@ lock and authenticates every known manifest, payload and buildinfo, and every si
 client's whole-object cache verifier. It rechecks manifest bytes and uses the shared client predicates for manifest
 schema, target identity and the manifest-to-buildinfo digest binding, then checks each sidecar against its own
 manifest ([Site data](SITE-DATA.md)). Its stated order is chain, all object hashes/lengths, then manifest
-parse/identity/binding, then sidecars, then rendering. A refusal names the failing check and creates no pages; fully verified trust
+parse/identity/binding, then sidecars, then the site's own checks (identities as path segments, at most 64
+name/architecture/slot identities, comparator-equal versions, every required dependency and a 1 GiB output cap),
+then rendering. A refusal names the failing check and creates no pages; fully verified trust
 steps and cache objects may remain, as with the client. STATE and CACHE must be private caller-owned directories.
 
 Other unknown target kinds stay authenticated but are ignored and never fetched or rendered; successful output names each
 one as `ignored target LOGICAL_NAME kind=KIND`. Buildinfo is authenticated and bound, not schema-validated by this
 path, matching the existing client consumers. Payloads are streamed for hash/length checks, not extracted or checked
 against the declared file inventory: this is not `fetch --stage`, an installation or a reproducible-build claim.
-The source repository is local `file://` only. Pages remain plain HTML with no scripts and are created, never
-overwritten (`immutable-rewrite`); a write failure can leave partial output, so publish only after success into a
-fresh output directory. The package client never trusts the generated pages.
+The source repository is local `file://` only. Pages are plain HTML with no scripts; an existing DIR refuses
+`immutable-rewrite`, and a write failure after the checks can leave partial output, so publish only after success.
+The package client never trusts the generated pages.
 
 In the ceremony the public keys are those of the labelled media (ROOT-A, ROOT-B, ROOT-C for the
 three root keys, TARGETS-1 for the targets key) and the online keys of the publish user
