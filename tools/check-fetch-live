@@ -5,14 +5,19 @@ gauntlet prints a named SKIP); a record runs it in its networked step.
 
 It stages the roots file the way PAX builds /etc/ssl/certs/ca-roots.der: curl's
 extract of Mozilla's store, fetched by name and refused unless both its PEM and
-its concatenated DER have the digests PAX pins. It bootstraps a state from a
-test root for https://pkg.lupp.us/pax/, where no repository is published, and runs
-one update with the system clock: the TLS 1.3 handshake must complete under
-those roots, and the server's plain 404s for metadata/2.root.json and
-metadata/timestamp.json must read as absence, so the update ends
-`timestamp: repository-missing` on one connection. OpenSSL's s_client, offering
-only the client's profile against the same roots, prints the transcript
-(protocol, suite, group, chain) as evidence; it is a black box, not a verdict.
+its concatenated DER have the digests PAX pins. It bootstraps a state from the
+published repository's pinned root (ci/canary-root.json) and runs one update with
+the system clock: the TLS 1.3 handshake must complete under those roots, the next
+root's plain 404 must read as no rotation, and the update must end `update ok` on
+one connection. The absence rows then check the names a published repository
+lacks. OpenSSL's s_client, offering only the client's profile against the same
+roots, prints the transcript (protocol, suite, group, chain) as evidence; it is a
+black box, not a verdict. tools/check-fetch-https runs the same sequence against
+a loopback repository.
+
+One run sends pkg.lupp.us six GET requests over four connections (the update's
+four requests on one connection, then the two absence requests) and one more TLS
+handshake for the transcript, plus one GET to curl.se for the roots file.
 """
 import hashlib
 import importlib.machinery
@@ -82,6 +87,22 @@ def roots():
     return (pem, out) if good else (None, None)
 
 
+def handshake(repo, root, der, host, port=443, base='/pax/', context=None, now=None):
+    """Bootstrap from the pinned root, one update that must end `update ok`, then the absence rows for the names a
+    published repository lacks. `now` pins the clock for a fixture; the live step uses the system clock."""
+    clock = ['--now', now] if now else []
+    state = WORK / 'state'
+    p = run('bootstrap', '--repo', repo, '--root', root, '--state', state, *clock)
+    if not emit(p.returncode == 0 and p.stdout.splitlines()[-1:] == ['bootstrap ok'], 'fetch-live-bootstrap',
+                f'exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}'):
+        return
+    p = run('update', '--repo', repo, '--state', state, '--tls-roots', der, *clock)
+    emit(p.returncode == 0 and p.stdout.splitlines()[-1:] == ['update ok'] and (now or 'clock=system' in p.stdout),
+         'fetch-live-handshake', f'exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}')
+    problems = absence_headers(host, port, base, context=context, names=ABSENT_PUBLISHED)
+    emit(not problems, 'fetch-live-absence-headers', '; '.join(problems))
+
+
 def run(*args):
     return subprocess.run([str(BIN), *map(str, args)], capture_output=True, text=True, timeout=300)
 
@@ -139,17 +160,8 @@ def main():
     pem, der = roots()
     if der is None:
         return 1
-    state = WORK / 'state'
-    p = run('bootstrap', '--repo', REPO, '--root', ROOT / 'tests/trust/independent/pinned-root.json', '--state', state)
-    if not emit(p.returncode == 0 and p.stdout.splitlines()[-1:] == ['bootstrap ok'], 'fetch-live-bootstrap',
-                f'exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}'):
-        return 1
-    p = run('update', '--repo', REPO, '--state', state, '--tls-roots', der)
-    emit(p.returncode == 1 and 'timestamp: repository-missing' in p.stderr and 'clock=system' in p.stdout,
-         'fetch-live-handshake', f'exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}')
     ctx = ssl.create_default_context(cafile=str(pem))
-    problems = absence_headers(HOST, context=ctx)
-    emit(not problems, 'fetch-live-absence-headers', '; '.join(problems))
+    handshake(REPO, ROOT / 'ci/canary-root.json', der, HOST, context=ctx)
     transcript(pem)
     if FAILED:
         print(f'fetch-live: {len(FAILED)} red rows', flush=True)
