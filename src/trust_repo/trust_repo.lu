@@ -798,41 +798,65 @@ fn verify_all(o: options.Options, now: int) -> str {
     let k = transport.shipped()
     var error = client.run("bootstrap", o, now, k)
     if error != "" { return error }
-    error = client.run("update", o, now, k)
-    if error != "" { return error }
+    // What the whole check sent: the update, every target fetch and the site-data fetch.
+    var sent = transport.no_tally()
+    var c = client.run_counted("update", o, now, k)
+    transport.add(mut sent, c.tally)
+    if c.error != "" { return tallied(sent, copy c.error) }
     let state_dir = options.flag_value(o, "--state")
     let cache_dir = options.flag_value(o, "--cache")
     let url = options.flag_value(o, "--repo")
     // Each target fetch reads the same TLS roots as the update; without them it would read the default file.
     let roots = options.flag_value(o, "--tls-roots")
     let loaded = store.load(state_dir)
-    if loaded.error != "" { return loaded.error }
+    if loaded.error != "" { return tallied(sent, copy loaded.error) }
     var count = 0
     for e in loaded.value.targets.entries {
         if !meta.known_kind(e.kind) { continue }
-        var argv = ["--repo", copy url, "--state", copy state_dir, "--cache", copy cache_dir, "--target", copy e.path]
+        var argv = [
+            "--repo",
+            copy url,
+            "--state",
+            copy state_dir,
+            "--cache",
+            copy cache_dir,
+            "--target",
+            copy e.path,
+        ]
         if roots != "" {
             (mut argv).push("--tls-roots")
             (mut argv).push(copy roots)
         }
         let one = options.parse(argv, 0)
-        if one.error != "" { return one.error }
-        error = client.run("fetch", one, now, k)
-        if error != "" { return error }
+        if one.error != "" { return tallied(sent, copy one.error) }
+        c = client.run_counted("fetch", one, now, k)
+        transport.add(mut sent, c.tally)
+        if c.error != "" { return tallied(sent, copy c.error) }
         count += 1
     }
-    error = verify_sites(o, now, loaded.value)
-    if error != "" { return error }
+    error = verify_sites(o, now, loaded.value, mut sent)
+    if error != "" { return tallied(sent, error) }
     for e in loaded.value.targets.entries {
         if e.kind == site_data.kind() { count += 1 }
     }
     print("verified targets {count}")
-    ""
+    tallied(sent, "")
+}
+
+/// Print what a network check sent (nothing for a local repository), then pass its refusal on.
+fn tallied(sent: transport.Tally, error: str) -> str {
+    if sent.gets > 0 || sent.dials > 0 { print(transport.tally_line(sent)) }
+    error
 }
 
 /// Fetch every sidecar through the cache's whole-object check and verify it as the index does.
 /// The client's own fetch refuses a sidecar `target-kind`, so this path does not reuse it.
-fn verify_sites(o: options.Options, now: int, verified: state.State) -> str {
+fn verify_sites(
+    o: options.Options,
+    now: int,
+    verified: state.State,
+    mut sent: transport.Tally,
+) -> str {
     var listed = false
     for e in verified.targets.entries {
         if e.kind == site_data.kind() { listed = true }
@@ -863,6 +887,7 @@ fn verify_sites(o: options.Options, now: int, verified: state.State) -> str {
         error = copy sites.error
     }
     transport.finish(mut r)
+    transport.add(mut sent, r.tally)
     fs_close(clock) else |_| { if error == "" { error = "cache-close" } }
     error
 }
