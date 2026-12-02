@@ -1126,7 +1126,7 @@ fn render_pages(
                 (mut found).push(s)
             }
         }
-        page += "</table>\n{sections}</body></html>\n"
+        page += "</table>\n</body></html>\n"
         front += "<tr><td><a href=\"packages/{esc(name)}.html\">{esc(name)}</a></td><td>{versions}</td><td>{site_data.newest_summary(listed, found)}</td></tr>\n"
         (mut pages).push("{out}/packages/{name}.html")
         (mut bodies).push(page)
