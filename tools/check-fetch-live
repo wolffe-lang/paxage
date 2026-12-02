@@ -104,7 +104,7 @@ ABSENT_UNPUBLISHED = ('metadata/999999.root.json', 'metadata/timestamp.json', 't
 ABSENT_PUBLISHED = ('metadata/999999.root.json', 'targets/absent-object')
 
 
-def absence_headers(host, port=443, base='/pax/', scheme='https', context=None, names=ABSENT_UNPUBLISHED):
+def absence_headers(host, port=443, base='/pax/', scheme='https', context=None, names=ABSENT_UNPUBLISHED, statuses=None):
     """R4: what a client or a cache may learn from an absent file. Returns a list of problems, empty when fine.
 
     An absent next root (metadata/N.root.json) is how a rotation is told apart from none, so its 404 must be plain
@@ -119,6 +119,8 @@ def absence_headers(host, port=443, base='/pax/', scheme='https', context=None, 
         conn.request('GET', base + name, headers={'Accept-Encoding': 'identity'})
         r = conn.getresponse()
         r.read()
+        if statuses is not None:
+            statuses.append(r.status)  # one connection and one GET per name, for a caller that counts them
         cache = (r.getheader('Cache-Control') or '').lower()
         conn.close()
         if r.status != 404:
