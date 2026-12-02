@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""One-time old-client golden on the pinned signed site-data fixtures (run with python3 -I).
+
+A released client (v0.2.1) and this tree's client consume the same sidecar repository, one after the other at the same
+work path: bootstrap, update, install and upgrade must print identical bytes, and both must refuse to fetch the
+sidecar with `target-kind`. The comparison uses the sidecar repository itself because the site-data fixture set has
+its own keys and versions: no repository without a sidecar would print bytes that could equal it. The old binary is
+built from its tag with the toolchain that tag pins; this leaf is not in the gauntlet.
+"""
+import argparse
+from pathlib import Path
+import runpy
+import shutil
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+site = runpy.run_path(str(ROOT / 'tools/site-data-fixture'))
+
+
+def consume(binary, work, case):
+    cases = site['validate']()
+    now = cases['now']
+    pinned = site['FIXTURES'] / 'pinned-root.json'
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, mode=0o700)
+    repo, state, cache, root = (work / part for part in ('repository', 'state', 'cache', 'root'))
+    shutil.copytree(site['FIXTURES'] / case, repo)
+    root.mkdir(mode=0o700)
+    common = ['--repo', repo.as_uri(), '--state', state]
+    steps = [('bootstrap', ['bootstrap', *common, '--root', pinned, '--now', now]),
+             ('update', ['update', *common, '--now', now]),
+             ('fetch-sidecar', ['fetch', *common, '--cache', cache, '--target', 'alpha-1-1.site-data', '--now', now]),
+             ('init', ['init', '--root', root, '--repo', repo.as_uri(), '--pinned-root', pinned,
+                       '--arch', 'x86_64', '--slot', 'default', '--now', now]),
+             ('install', ['install', '--root', root, 'alpha', '--now', now]),
+             ('upgrade', ['upgrade', '--root', root, '--now', now])]
+    out = {}
+    for step, command in steps:
+        p = site['invoke'](binary, work, *command)
+        out[step] = (p.returncode, p.stdout, p.stderr)
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/bin/paxage')
+    parser.add_argument('--old-binary', type=Path, required=True)
+    parser.add_argument('--work', type=Path, default=ROOT / 'target/old-client')
+    args = parser.parse_args()
+    work = args.work.resolve()
+    old = consume(args.old_binary.resolve(), work, 'site-data-ok')
+    new = consume(args.binary.resolve(), work, 'site-data-ok')
+    failed = []
+    for step in old:
+        print(f'STEP {step} old_exit={old[step][0]} new_exit={new[step][0]}', flush=True)
+    same = [step for step in old if step != 'fetch-sidecar' and old[step] != new[step]]
+    if same:
+        failed.append('old-client-site-data-bytes')
+        print('DIFF ' + ','.join(same), flush=True)
+    refusal = (1, b'', b'paxage: target-kind\n')
+    if old['fetch-sidecar'] != refusal or new['fetch-sidecar'] != refusal:
+        failed.append('old-client-site-data-target-kind')
+        print('DIFF fetch-sidecar ' + repr((old['fetch-sidecar'], new['fetch-sidecar'])), flush=True)
+    if any(old[step][0] != 0 for step in old if step != 'fetch-sidecar'):
+        failed.append('old-client-site-data-consumes')
+    if failed:
+        print('FAIL old-client-site-data ' + ','.join(failed), flush=True)
+        return 1
+    print('PASS old-client-site-data', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f'FAIL old-client-setup {error}', flush=True)
+        sys.exit(1)
