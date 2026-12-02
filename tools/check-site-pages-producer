@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Static contract rows for the site-pages fixture producer mode: text and syntax only.
+
+The producer and its container wrapper are read as text, the producer is parsed with `ast` and the wrapper with
+`bash -n`. Nothing here runs, imports or loads the producer, its wrapper, a container engine or a signer. The plan the
+producer signs (tests/site/site-pages-plan.json) is rendered unsigned by the `site-producer-plan` row of
+tools/check-site-pages.
+"""
+import ast
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+PRODUCER = ROOT / 'tools/generate-trust-vectors'
+WRAPPER = ROOT / 'tools/generate-independent-container'
+PLAN = 'tests/site/site-pages-plan.json'
+# Calls a pure builder must never make: keys, signatures, files, processes or code evaluation.
+IMPURE = {'command', 'open', 'eval', 'exec', 'compile', 'run', 'Popen', 'system', 'write_bytes', 'write_text',
+          'mkdir', 'sign', 'key', 'unlink', 'copytree', 'chain', 'root', 'reference', 'read_bytes', 'read_text'}
+# The only Generator methods the mode may reach for signing: the reviewed root and chain paths.
+SIGNING = {'sign', 'key', 'reference'}
+
+
+def callee(node):
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    return ''
+
+
+def calls(node):
+    return {callee(call) for call in ast.walk(node) if isinstance(call, ast.Call)}
+
+
+def constants(node):
+    return {c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+
+
+def main():
+    source = PRODUCER.read_text()
+    wrapper = WRAPPER.read_text()
+    rows = {}
+    try:
+        tree = ast.parse(source)
+        rows['site-pages-producer-syntax'] = True
+    except SyntaxError:
+        tree = ast.parse('')
+        rows['site-pages-producer-syntax'] = False
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    syntax = subprocess.run(['bash', '-n', str(WRAPPER)], capture_output=True, timeout=30)
+    rows['site-pages-producer-wrapper-syntax'] = syntax.returncode == 0 and not syntax.stderr
+    emit = functions.get('emit_site_pages')
+    builders = [functions.get(name) for name in ('plan_objects', 'plan_sidecar')]
+    rows['site-pages-producer-mode'] = (emit is not None and "'--site-pages-only'" in source
+                                        and 'generator.emit_site_pages()' in source)
+    rows['site-pages-producer-plan'] = PLAN in source and emit is not None and 'SITE_PAGES_PLAN' in {
+        node.id for node in ast.walk(emit) if isinstance(node, ast.Name)}
+    rows['site-pages-producer-pure-builders'] = all(b is not None and not (calls(b) & IMPURE) for b in builders)
+    # OpenSSL is reached only to record its version line; every signature goes through root() and chain().
+    openssl = [call for call in ast.walk(emit) if isinstance(call, ast.Call) and callee(call) == 'command'] if emit else []
+    rows['site-pages-producer-no-new-signing-route'] = emit is not None and not (calls(emit) & SIGNING) and not (
+        calls(emit) & {'eval', 'exec', 'compile', 'open', 'system', 'Popen', 'run'}) and all(
+        len(call.args) == 1 and isinstance(call.args[0], ast.Constant) and call.args[0].value == 'version'
+        for call in openssl)
+    rows['site-pages-producer-outputs'] = emit is not None and {
+        'cases.json', 'signature-witnesses.json', 'openssl-version.txt', 'PUBLIC-INVENTORY.json',
+        'pinned-root.json'} <= constants(emit)
+    rows['site-pages-producer-separate-public-output'] = (
+        'site-pages) public=/work/site-pages-public; private=/work/site-pages-test-only-keys ;;' in wrapper)
+    rows['site-pages-producer-flag'] = (
+        'if [ "$vector_set" = site-pages ]; then producer+=(--site-pages-only); fi' in wrapper)
+    rows['site-pages-producer-plan-mounted'] = '-v "$PWD:/src:ro"' in wrapper
+    rows['site-pages-producer-offline'] = '--network none' in wrapper and '--read-only' in wrapper
+    rows['site-pages-producer-memory-swap'] = '--memory-swap "$PXG_CONTAINER_MEMORY"' in wrapper
+    failed = [name for name, good in rows.items() if not good]
+    for name, good in rows.items():
+        print(('PASS ' if good else 'FAIL ') + name, flush=True)
+    if failed:
+        print('FAIL site-pages-producer rows=' + ','.join(failed), flush=True)
+        return 1
+    print(f'PASS site-pages-producer rows={len(rows)}', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f'FAIL site-pages-producer-setup {error}', flush=True)
+        sys.exit(1)
