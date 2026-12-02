@@ -58,8 +58,9 @@ keys, integers only. It is plain text; nothing in it is evaluated as markup.
 | `site-data-source` | a source record matches no manifest source, repeats one, or has a malformed digest or commit |
 | `site-data-identity` | the identity fields differ from the manifest it names |
 | `site-data-binding` | the manifest digest differs from that package version's manifest |
-| `site-data-orphan` | no manifest in the batch has that identity or digest |
+| `site-data-orphan` | no manifest in the batch, or in the signed targets list, has that identity or digest |
 | `site-data-duplicate` | a second sidecar names the same manifest |
+| `site-data-name` | a signed sidecar's logical name is not `<name>-<version>.site-data` for its own identity |
 
 The reader's own refusals (`duplicate-key`, `bad-utf8` and the others in T2) apply unchanged.
 
@@ -72,9 +73,14 @@ drafted before.
 
 ## What reads it
 
-`repo draft-targets` checks every sidecar it stages. The package index and `repo verify` gain the same check with the
-signed public fixtures that exercise it; until then the index reports a sidecar as an ignored kind and `repo verify`
-does not count it. Toolchain display names are not in schema 1: they will need buildinfo to be read, and arrive as a
+`repo draft-targets` checks every sidecar it stages. `repo index` and `repo verify` read every sidecar the verified
+targets list names: each is fetched and authenticated by its signed hash and length like any target (`target-file`,
+`target-length`, `target-hash`), refused above 65,536 bytes (`site-data-byte-limit`), then checked in this order:
+its logical name is `<name>-<version>.site-data` (`site-data-name`), the same targets list has that version's
+manifest (`site-data-orphan`), schema 1, the manifest's identity, the manifest's digest and its source records. The
+first failure refuses by name; the index then writes no page, and `repo verify` counts each verified sidecar in
+`verified targets N`. Clients never read sidecars: a fetch of one refuses `target-kind`, with old and current
+clients alike. Toolchain display names are not in schema 1: they will need buildinfo to be read, and arrive as a
 later schema.
 
 ## How the index shows it
@@ -83,7 +89,7 @@ Each package page has one section per version and architecture, headed `VERSION 
 Description, Upstream, the publisher-recorded publication time (not a signature time), Sources and Changes. A field
 is shown only from a verified sidecar. A version without a sidecar, and a field that a sidecar leaves out or leaves
 empty, reads "Not supplied": that is fixed site text, never package data, and nothing is inferred from a name or a
-file. Until the index reads sidecars, every field reads "Not supplied".
+file.
 
 Every text field is shown as text: markup and quotes are escaped, and description and change notes keep their line
 breaks and nothing else. Only an `https://` URL becomes a link, with the URL itself as the link text. Each source
