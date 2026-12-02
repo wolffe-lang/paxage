@@ -80,6 +80,22 @@ def self_test():
     emit(judge_verify(-9) is not None, 'canary-verify-killed-is-red')
     emit(judge_skip(SKIP_UNTIL) is None, 'canary-skip-allowed-on-the-day')
     emit(judge_skip(SKIP_UNTIL + datetime.timedelta(days=1)) is not None, 'canary-skip-refused-after-the-day')
+    own = Sent()
+    own.connect()
+    own.connect(); own.get(200)
+    own.connect(); own.get(404)
+    own.connect(); own.get(404)
+    client = 'clock=system\nobject=x\nnetwork dials=4 gets=7 absent=1 retries=0\nverified targets 3\n'
+    emit(summary(own, client) == ('canary-requests sent=10 not_found=3 connections=8 retries=0', 'verified targets 3'),
+         'canary-summary-adds-the-client', repr(summary(own, client)))
+    retried = 'network dials=5 gets=8 absent=1 retries=1\n'
+    emit(summary(own, retried)[0] == 'canary-requests sent=11 not_found=3 connections=9 retries=1',
+         'canary-summary-counts-retries', repr(summary(own, retried)))
+    emit(summary(own, 'verified targets 3\n') == ('canary-requests sent=3 not_found=2 connections=4 retries=0 client=untallied', 'verified targets 3'),
+         'canary-summary-names-a-missing-tally', repr(summary(own, 'verified targets 3\n')))
+    twice = 'network dials=1 gets=1 absent=0 retries=0\nnetwork dials=1 gets=1 absent=0 retries=0\n'
+    emit(summary(own, twice)[0].endswith('client=untallied'), 'canary-summary-refuses-two-tallies', repr(summary(own, twice)))
+    emit(summary(Sent(), '')[1] is None, 'canary-summary-no-verified-line', repr(summary(Sent(), '')))
     return 1 if FAILED else 0
 
 

@@ -813,6 +813,51 @@ def live_absence_published(e):
     ct.check(live.ABSENT_PUBLISHED == ('metadata/999999.root.json', 'targets/absent-object'),
              'fetch-live-absence-published-names', repr(live.ABSENT_PUBLISHED))
 
+def tally(p):
+    """The `network dials=D gets=G absent=A retries=R` line `repo verify` prints for a network repository."""
+    lines = [l for l in p.stdout.splitlines() if l.startswith('network ')]
+    if len(lines) != 1:
+        return None
+    words = dict(w.split('=', 1) for w in lines[0].split()[1:])
+    return {k: int(v) for k, v in words.items()}
+
+
+def repo_verify(e, url, label, roots):
+    work = e.fresh(label)
+    return pxg('repo', 'verify', '--repo', url, '--root', e.repo.pinned, '--state', work / 'state',
+               '--cache', work / 'cache', '--tls-roots', roots, '--now', NOW)
+
+
+@row('fetch-verify-tally')
+def verify_tally(e):
+    # repo verify counts what it sent: every GET and every connection the server saw, and the one 404 (the next root).
+    server, url = e.serve('tally')
+    p = repo_verify(e, url, 'fetch-verify-tally', e.pki.roots)
+    lines = p.stdout.splitlines()
+    ct.check(p.returncode == 0 and lines[-1:] == ['repo verify ok'] and any(l.startswith('verified targets ') for l in lines),
+             'fetch-verify-tally-verifies', ct.describe(p))
+    seen = dict(dials=server.connections, gets=len(server.log), absent=server.count('/metadata/2.root.json'), retries=0)
+    ct.check(tally(p) == seen and seen['absent'] == 1, 'fetch-verify-tally-matches-server', f'{tally(p)} server={seen}')
+
+
+@row('fetch-verify-tally-retry')
+def verify_tally_retry(e):
+    # A 503 on the timestamp, retried once at the shipped wait: the retry is one more GET on a new connection.
+    server, url = e.serve('tallyretry')
+    server.rules['/tallyretry/metadata/timestamp.json'] = {'kind': 'status', 'code': 503, 'times': 1}
+    p = repo_verify(e, url, 'fetch-verify-tally-retry', e.pki.roots)
+    seen = dict(dials=server.connections, gets=len(server.log), absent=server.count('/metadata/2.root.json'), retries=1)
+    ct.check(p.returncode == 0 and tally(p) == seen and server.count('/tallyretry/metadata/timestamp.json') == 2,
+             'fetch-verify-tally-retry', f'{tally(p)} server={seen} {ct.describe(p)}')
+
+
+@row('fetch-verify-tally-local')
+def verify_tally_local(e):
+    # A file:// repository sends nothing, so repo verify prints no network line.
+    p = repo_verify(e, e.repo.repo.as_uri(), 'fetch-verify-tally-local', e.pki.roots)
+    ct.check(p.returncode == 0 and not any(l.startswith('network ') for l in p.stdout.splitlines()),
+             'fetch-verify-tally-local', ct.describe(p))
+
 @row('fetch-scheme-refused')
 def scheme_refused(e):
     state = e.fresh('scheme') / 'state'
