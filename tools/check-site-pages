@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""Static site rows: unsigned bundles rendered by the test-only site probe, which is never shipped.
+
+Each row builds a bundle of public, unsigned test data (manifest literals, a targets list, sidecars and a status
+record), renders it with `target/bin/site-probe BUNDLE OUT`, and checks the tree. Nothing here is signed or
+authenticated: `repo index` is the only path that renders a real repository, after verifying it. No key is
+generated, loaded or signed with.
+"""
+import argparse
+import hashlib
+import html.parser
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+NOW = '2026-11-03T00:00:00Z'
+ZERO = '0' * 64
+LABELS = ('Summary', 'Description', 'Upstream', 'Publisher-recorded publication time (not a signature time)',
+          'Sources', 'Changes')
+ROLES = [{'name': name, 'version': version, 'expires': expires, 'sha256': digest * 64, 'length': length}
+         for name, version, expires, digest, length in (
+             ('root', 2, '2027-11-24T00:00:00Z', 'a', 2305), ('timestamp', 7, '2026-11-10T00:00:00Z', 'b', 410),
+             ('snapshot', 5, '2026-12-01T00:00:00Z', 'c', 520), ('targets', 4, '2027-01-01T00:00:00Z', 'd', 3100))]
+GRANTS = [{'name': 'root', 'threshold': 2, 'keys': ['1' * 64, '2' * 64, '3' * 64]},
+          {'name': 'targets', 'threshold': 1, 'keys': ['4' * 64]},
+          {'name': 'snapshot', 'threshold': 1, 'keys': ['5' * 64]},
+          {'name': 'timestamp', 'threshold': 1, 'keys': ['6' * 64]}]
+DEADLINE = '2026-11-10T00:00:00Z'
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def q(text):
+    return json.dumps(text, ensure_ascii=False)
+
+
+def dep(name, op='any', version='', arch='x86_64', slot='default'):
+    return f'dep {{ name: {q(name)}, op: {q(op)}, version: {q(version)}, arch: {q(arch)}, slot: {q(slot)} }}'
+
+
+def regular(path, data=b'', mode=420):
+    return (f'file {{ path: {q(path)}, type: "file", mode: {mode}, owner: 0, group: 0, length: {len(data)}, '
+            f'sha256: {q(sha(data))}, target: "" }}')
+
+
+def other(path, kind, target='', mode=493):
+    return (f'file {{ path: {q(path)}, type: {q(kind)}, mode: {mode}, owner: 0, group: 0, length: 0, '
+            f'sha256: "", target: {q(target)} }}')
+
+
+class Package:
+    def __init__(self, name, version, arch='x86_64', slot='default', license='test-only', requires=(),
+                 optional=(), provides=(), files=(), configs=(), sources=(('source', ZERO, 0),),
+                 installed=(0, 0), sidecar=None, payload=1024):
+        self.name, self.version, self.arch, self.slot = name, version, arch, slot
+        self.license, self.requires, self.optional, self.provides = license, requires, optional, provides
+        self.files, self.configs, self.sources, self.installed = files, configs, sources, installed
+        self.sidecar, self.payload = sidecar, payload
+
+    def manifest(self):
+        sources = ', '.join(f'source {{ name: {q(n)}, sha256: {q(d)}, length: {n_} }}'
+                            for n, d, n_ in self.sources)
+        provides = ', '.join(f'provide {{ name: {q(n)}, version: {q(v)} }}' for n, v in self.provides)
+        return (f'manifest {{ schema: 1, features: [], name: {q(self.name)}, version: {q(self.version)}, '
+                f'arch: {q(self.arch)}, slot: {q(self.slot)}, license: {q(self.license)}, sources: [{sources}], '
+                f'buildinfo: {q(ZERO)}, installed_bytes: {self.installed[0]}, '
+                f'installed_inodes: {self.installed[1]}, requires: [{", ".join(self.requires)}], '
+                f'optional: [{", ".join(self.optional)}], provides: [{provides}], conflicts: [], replaces: [], '
+                f'files: [{", ".join(self.files)}], configs: [{", ".join(q(c) for c in self.configs)}], '
+                'actions: [] }\n').encode()
+
+
+def bundle(where, packages, cap=1073741824, base='/pax/', names=None):
+    """Write an unsigned bundle; `names` overrides a package's targets-list name to test path safety."""
+    (where / 'objects').mkdir(parents=True)
+    targets = {}
+    for p in packages:
+        listed = (names or {}).get((p.name, p.version), p.name)
+        data = p.manifest()
+        (where / 'objects' / sha(data)).write_bytes(data)
+        custom = {'name': listed, 'version': p.version, 'architecture': p.arch}
+        stem = f'{listed}-{p.version}'
+        targets[f'{stem}.manifest'] = {'length': len(data), 'hashes': {'sha256': sha(data)},
+                                       'custom': {**custom, 'kind': 'manifest'}}
+        targets[f'{stem}.payload.tar'] = {'length': p.payload, 'hashes': {'sha256': sha(b'payload ' + data)},
+                                          'custom': {**custom, 'kind': 'payload'}}
+        targets[f'{stem}.buildinfo'] = {'length': 535, 'hashes': {'sha256': ZERO},
+                                        'custom': {**custom, 'kind': 'buildinfo'}}
+        if p.sidecar is not None:
+            doc = {'schema': 1, 'name': p.name, 'version': p.version, 'architecture': p.arch, 'slot': p.slot,
+                   'manifest_sha256': sha(data), **p.sidecar}
+            side = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+            (where / 'objects' / sha(side)).write_bytes(side)
+            targets[f'{stem}.site-data'] = {'length': len(side), 'hashes': {'sha256': sha(side)},
+                                            'custom': {**custom, 'kind': 'site-data'}}
+    (where / 'targets.json').write_text(json.dumps({'targets': targets}, sort_keys=True))
+    (where / 'site.json').write_text(json.dumps({'now': NOW, 'base': base, 'cap': cap, 'program': 'paxage test',
+                                                 'roles': ROLES, 'grants': GRANTS}))
+    return targets
+
+
+def token(version):
+    return 'v-' + sha(version.encode())
+
+
+def version_dir(p_or_tuple):
+    name, version, arch, slot = (p_or_tuple if isinstance(p_or_tuple, tuple) else
+                                 (p_or_tuple.name, p_or_tuple.version, p_or_tuple.arch, p_or_tuple.slot))
+    return f'packages/{name}/{arch}/{slot}/versions/{token(version)}'
+
+
+class Page(html.parser.HTMLParser):
+    """Tags with attributes, text per element kind, tables (caption, header scopes, rows), list items, links."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tags, self.attrs, self.text, self.links, self.problems, self.stack = [], [], [], [], [], []
+        self.tables, self.h1, self.h2, self.items, self.current = [], [], [], [], None
+        self._cell, self._caption, self._h, self._li = None, False, None, None
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append(tag)
+        self.attrs.append((tag, dict(attrs)))
+        if tag not in ('meta', 'link', 'br'):
+            self.stack.append(tag)
+        for key, value in attrs:
+            if key in ('href', 'src'):
+                self.links.append(value)
+        if tag == 'table':
+            self.tables.append({'caption': '', 'scopes': [], 'rows': []})
+        elif tag == 'caption':
+            self._caption = True
+        elif tag == 'tr' and self.tables:
+            self.tables[-1]['rows'].append([])
+        elif tag in ('td', 'th') and self.tables and self.tables[-1]['rows']:
+            self.tables[-1]['rows'][-1].append('')
+            self._cell = True
+            if tag == 'th':
+                self.tables[-1]['scopes'].append(dict(attrs).get('scope'))
+        elif tag in ('h1', 'h2'):
+            self._h = tag
+            (self.h1 if tag == 'h1' else self.h2).append('')
+        elif tag == 'li':
+            self.items.append({'text': '', 'links': [], 'h2': self.h2[-1] if self.h2 else ''})
+            self._li = True
+        if tag == 'a' and self._li and self.items:
+            self.items[-1]['links'].append(dict(attrs).get('href'))
+
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack.pop() != tag:
+            self.problems.append('unbalanced ' + tag)
+        if tag == 'caption':
+            self._caption = False
+        elif tag in ('td', 'th'):
+            self._cell = False
+        elif tag in ('h1', 'h2'):
+            self._h = None
+        elif tag == 'li':
+            self._li = False
+
+    def handle_data(self, data):
+        self.text.append(data)
+        if self._caption and self.tables:
+            self.tables[-1]['caption'] += data
+        if self._cell and self.tables and self.tables[-1]['rows']:
+            self.tables[-1]['rows'][-1][-1] += data
+        if self._h == 'h1':
+            self.h1[-1] += data
+        elif self._h == 'h2':
+            self.h2[-1] += data
+        if self._li and self.items:
+            self.items[-1]['text'] += data
+
+
+def page(path):
+    out = Page()
+    out.feed(path.read_text())
+    out.close()
+    return out
+
+
+def first_table(path):
+    """The rows of a page's first table, or [] when the page or table is missing."""
+    if not path.exists():
+        return []
+    tables = page(path).tables
+    return tables[0]['rows'] if tables else []
+
+
+def tree(out):
+    return sorted(p.relative_to(out).as_posix() for p in out.rglob('*') if p.is_file())
+
+
+def resolve(at, link):
+    """A relative link from page `at` (a path inside the tree) to a tree path, or None if it leaves the tree."""
+    target = link.split('#', 1)[0]
+    if not target:
+        return at
+    parts = list(PurePosixPath(at).parent.parts)
+    for part in target.split('/'):
+        if part == '..':
+            if not parts:
+                return None
+            parts.pop()
+        elif part not in ('', '.'):
+            parts.append(part)
+    return '/'.join(parts)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--probe', type=Path, default=ROOT / 'target/bin/site-probe')
+    parser.add_argument('--work', type=Path, default=ROOT / 'target/site-pages')
+    parser.add_argument('--row', help='run only one named row')
+    args = parser.parse_args()
+    probe, work = args.probe.resolve(), args.work.resolve()
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, mode=0o700)
+    failed = []
+
+    def check(good, row, detail=''):
+        print(('PASS ' if good else 'FAIL ') + row + ('' if good else ' ' + detail), flush=True)
+        if not good:
+            failed.append(row)
+
+    def render(name, packages, env=None, cwd=None, umask=None, **options):
+        place = work / name
+        place.mkdir(parents=True, mode=0o700)
+        bundle(place / 'bundle', packages, **options)
+        out = place / 'out'
+        command = [str(probe), str(place / 'bundle'), str(out)]
+        environment = {**os.environ, 'SHELL': '/bin/sh', 'HOME': str(place)}
+        environment.update(env or {})
+        if umask is not None:
+            command = ['/bin/sh', '-c', f'umask {umask}; exec "$0" "$@"', *command]
+        p = subprocess.run(command, capture_output=True, timeout=120, env=environment, cwd=cwd or place)
+        return p, out
+
+    def refused(row, packages, refusal, **options):
+        p, out = render(row, packages, **options)
+        good = (p.returncode == 1 and p.stderr == f'site-probe: {refusal}\n'.encode() and not p.stdout
+                and not out.exists())
+        check(good, row, repr((p.returncode, p.stderr[:300], out.exists())))
+
+    alpha = Package('alpha', '1-1', files=(regular('usr/share/alpha/readme', b'alpha\n'),),
+                    sidecar={'summary': 'Alpha summary'})
+    beta = Package('beta', '2-1')
+    pair = [alpha, beta]
+
+    def row_tree(row):
+        p, out = render(row, pair)
+        want = sorted(['index.html', '404.html', 'assets/site.css', 'get-started/index.html',
+                       'packages/index.html', 'status/index.html', 'trust/index.html', 'site-receipt.json',
+                       'site-inventory.json', 'packages/alpha/index.html', 'packages/alpha/x86_64/default/index.html',
+                       version_dir(alpha) + '/index.html', version_dir(alpha) + '/files/0001/index.html',
+                       'packages/beta/index.html', 'packages/beta/x86_64/default/index.html',
+                       version_dir(beta) + '/index.html'])
+        got = tree(out) if out.exists() else []
+        check(p.returncode == 0 and got == want, row, repr((p.returncode, p.stderr[:200], sorted(set(got) ^ set(want))[:8])))
+
+    catalogue = [Package('zeta', '1-1'), Package('alpha', '1-1'), Package('alpha', '1.9-1'),
+                 Package('alpha', '1.10-1', sidecar={'summary': 'Ten'}, installed=(4096, 3), payload=2048),
+                 Package('alpha', '1-2', arch='aarch64'), Package('alpha', '2-1', slot='abi2')]
+
+    def row_catalogue(row):
+        p, out = render(row, catalogue)
+        good = p.returncode == 0 and (out / 'packages/index.html').exists()
+        tables = page(out / 'packages/index.html').tables if good else []
+        table = tables[0] if tables else None
+        want = [['Package', 'Version', 'Architecture', 'Slot', 'Summary', 'Download size', 'Installed size'],
+                ['alpha', '1-2', 'aarch64', 'default', 'Not supplied', '1024 bytes', '0 bytes, 0 inodes'],
+                ['alpha', '2-1', 'x86_64', 'abi2', 'Not supplied', '1024 bytes', '0 bytes, 0 inodes'],
+                ['alpha', '1.10-1', 'x86_64', 'default', 'Ten', '2048 bytes', '4096 bytes, 3 inodes'],
+                ['zeta', '1-1', 'x86_64', 'default', 'Not supplied', '1024 bytes', '0 bytes, 0 inodes']]
+        links = page(out / 'packages/index.html').links if good else []
+        check(good and table is not None and table['rows'] == want and table['caption'] == 'Packages'
+              and 'alpha/x86_64/default/index.html' in links, row, repr(table['rows'] if table else p.stderr[:200]))
+
+    ordered = [Package('alpha', v) for v in ('1.9-1', '1:0.1-1', '1.10-1', '2~rc1-1')]
+
+    def row_order(row):
+        p, out = render(row, ordered)
+        landing = out / 'packages/alpha/x86_64/default/index.html'
+        rows = first_table(landing) if p.returncode == 0 else []
+        want = [['Version', 'Status'], ['1:0.1-1', 'Current'], ['2~rc1-1', 'Previous'],
+                ['1.10-1', 'Older, still listed'], ['1.9-1', 'Older, still listed']]
+        check(rows == want, row, repr(rows or p.stderr[:200]))
+
+    def row_labels(row):
+        p, out = render(row, ordered)
+        texts = {}
+        for v in ('1:0.1-1', '2~rc1-1', '1.10-1', '1.9-1'):
+            f = out / version_dir(('alpha', v, 'x86_64', 'default')) / 'index.html'
+            texts[v] = ''.join(page(f).text) if f.exists() else None
+        good = p.returncode == 0 and all(t is not None for t in texts.values())
+        good = good and all(f'"alpha={v}"' in texts[v] and 'install --root' in texts[v] for v in ('1:0.1-1', '2~rc1-1'))
+        good = good and all('install --root' not in texts[v] and 'Older, still listed' in texts[v]
+                            for v in ('1.10-1', '1.9-1'))
+        check(good, row, repr({v: (t or '')[:80] for v, t in texts.items()}))
+
+    long_version = '1' + '.0' * 120 + '-1'
+
+    def row_token(row):
+        p, out = render(row, [Package('alpha', long_version)])
+        f = out / version_dir(('alpha', long_version, 'x86_64', 'default')) / 'index.html'
+        good = p.returncode == 0 and f.exists() and long_version in ''.join(page(f).h1)
+        check(good, row, repr((p.returncode, p.stderr[:200])))
+
+    deps = [Package('app', '1-1', requires=(dep('lib', '>=', '2-1'), dep('httpd-cap', '>=', '1-1')),
+                    optional=(dep('extra'),)),
+            Package('lib', '2-1'), Package('server', '1-1', provides=(('httpd-cap', '1-5'),)),
+            Package('server2', '1-1', provides=(('httpd-cap', '0-1'),))]
+
+    def deps_page(row):
+        p, out = render(row, deps)
+        f = out / version_dir(deps[0]) / 'index.html'
+        return p, out, (page(f) if p.returncode == 0 and f.exists() else None)
+
+    def row_direct(row):
+        p, out, app = deps_page(row)
+        lib = version_dir(deps[1]) + '/index.html'
+        good = app is not None and any('lib >= 2-1' in i['text'] and i['h2'] == 'Requires'
+                                       and any(resolve(version_dir(deps[0]) + '/index.html', l) == lib
+                                               for l in i['links']) for i in app.items)
+        check(good, row, repr(p.stderr[:200]))
+
+    def row_capability(row):
+        p, out, app = deps_page(row)
+        at = version_dir(deps[0]) + '/index.html'
+        server, server2 = version_dir(deps[2]) + '/index.html', version_dir(deps[3]) + '/index.html'
+        items = [i for i in (app.items if app else []) if 'httpd-cap >= 1-1' in i['text'] and i['h2'] == 'Requires']
+        targets = {resolve(at, l) for i in items for l in i['links']}
+        check(len(items) == 1 and server in targets and server2 not in targets, row, repr(targets))
+
+    def row_optional(row):
+        p, out, app = deps_page(row)
+        items = [i for i in (app.items if app else []) if i['h2'] == 'Optional' and 'extra' in i['text']]
+        check(len(items) == 1 and 'Not offered' in items[0]['text'] and not items[0]['links'], row, repr(items))
+
+    def row_reverse(row):
+        p, out, app = deps_page(row)
+        good = app is not None
+        at_lib = version_dir(deps[1]) + '/index.html'
+        at_server = version_dir(deps[2]) + '/index.html'
+        app_page = version_dir(deps[0]) + '/index.html'
+        for at, text, kind in ((at_lib, 'requires lib >= 2-1', 'direct'),
+                               (at_server, 'requires httpd-cap >= 1-1', 'capability')):
+            f = out / at
+            items = [i for i in page(f).items if i['h2'] == 'May depend on this'] if good and f.exists() else []
+            good = good and len(items) == 1 and text in items[0]['text'] and kind in items[0]['text'] \
+                and 'required' in items[0]['text'] and any(resolve(at, l) == app_page for l in items[0]['links'])
+        check(good, row, repr(p.stderr[:200]))
+
+    def row_wrong_slot(row):
+        refused(row, [Package('app', '1-1', requires=(dep('tool'),)), Package('tool', '1-1', slot='abi2'),
+                      Package('tool', '1-2', arch='aarch64')],
+                'site-required-dependency-missing app@x86_64/default=1-1 requires tool')
+
+    def row_missing(row):
+        refused(row, [Package('app', '1-1', requires=(dep('lib', '>=', '3-1'),)), Package('lib', '2-1')],
+                'site-required-dependency-missing app@x86_64/default=1-1 requires lib >= 3-1')
+
+    def row_duplicate(row):
+        refused(row, [Package('alpha', '1.0-1'), Package('alpha', '1.00-1')], 'duplicate-version')
+
+    def row_files_empty(row):
+        p, out = render(row, pair)
+        f = out / version_dir(beta) / 'index.html'
+        good = (p.returncode == 0 and f.exists() and 'This package contains no files.' in ''.join(page(f).text)
+                and not (out / version_dir(beta) / 'files').exists())
+        check(good, row, repr(p.stderr[:200]))
+
+    kinds = Package('kinds', '1-1', files=(
+        other('etc', 'dir'), regular('etc/app.conf', b'hello'), other('usr', 'dir'), other('usr/bin', 'dir'),
+        regular('usr/bin/app', b'abc', 493), other('usr/bin/app-link', 'symlink', 'app', 511),
+        other('usr/bin/app-hard', 'hardlink', 'usr/bin/app')), configs=('etc/app.conf',))
+
+    def row_kinds(row):
+        p, out = render(row, [kinds])
+        f = out / version_dir(kinds) / 'files/0001/index.html'
+        rows = first_table(f) if p.returncode == 0 else []
+        want = [['Path', 'Type', 'Mode', 'Owner', 'Group', 'Length', 'SHA-256', 'Target', 'Config'],
+                ['etc', 'dir', '0755 (493)', '0', '0', '', '', '', ''],
+                ['etc/app.conf', 'file', '0644 (420)', '0', '0', '5', sha(b'hello'), '', 'config'],
+                ['usr', 'dir', '0755 (493)', '0', '0', '', '', '', ''],
+                ['usr/bin', 'dir', '0755 (493)', '0', '0', '', '', '', ''],
+                ['usr/bin/app', 'file', '0755 (493)', '0', '0', '3', sha(b'abc'), '', ''],
+                ['usr/bin/app-hard', 'hardlink', '0755 (493)', '0', '0', '', '', 'usr/bin/app', ''],
+                ['usr/bin/app-link', 'symlink', '0777 (511)', '0', '0', '', '', 'app', '']]
+        check(rows == want, row, repr(rows[:3] or p.stderr[:200]))
+
+    many = Package('many', '1-1', files=tuple(regular(f'usr/share/many/{i:04d}', str(i).encode())
+                                             for i in reversed(range(600))))
+    wide = Package('wide', '1-1', files=tuple(regular('usr/share/wide/' + f'{i:03d}' + 'x' * 2900, b'w')
+                                             for i in range(100)))
+
+    def row_pages(row):
+        p, out = render(row, [many, wide])
+        good = p.returncode == 0
+        for pkg, count in ((many, 600), (wide, 100)):
+            files = sorted((out / version_dir(pkg) / 'files').glob('*/index.html')) if good else []
+            seen, sizes, per = [], [], []
+            for f in files:
+                sizes.append(f.stat().st_size)
+                body = first_table(f)[1:]
+                per.append(len(body))
+                seen += [r[0] for r in body]
+            want = sorted(r for r in seen)
+            good = good and len(seen) == count and seen == want and len(set(seen)) == count \
+                and all(s <= 262144 for s in sizes) and all(n <= 250 for n in per) \
+                and [f.parent.name for f in files] == [f'{i:04d}' for i in range(1, len(files) + 1)]
+            if pkg is many:
+                good = good and per == [250, 250, 100]
+            else:
+                good = good and len(files) >= 2
+        check(good, row, repr(p.stderr[:200]))
+
+    long_path = 'usr/' + 'x' * 4092
+
+    def row_long_path(row):
+        pkg = Package('longpath', '1-1', files=(other('usr', 'dir'), regular(long_path, b'z')))
+        p, out = render(row, [pkg])
+        f = out / version_dir(pkg) / 'files/0001/index.html'
+        rows = first_table(f) if p.returncode == 0 else []
+        check(any(r and r[0] == long_path for r in rows), row, repr(p.stderr[:200]))
+
+    marked = Package('marked', '1-1', license='<b>bold</b> & "quoted"',
+                     files=(other('usr', 'dir'), regular('usr/<i>x</i>', b'm'), other('usr/l', 'symlink', '<i>x</i>', 511)),
+                     sidecar={'summary': '<b>s</b>', 'description': '<script>alert(1)</script>'})
+    template_tags = {'html', 'head', 'meta', 'title', 'link', 'body', 'a', 'header', 'nav', 'main', 'p', 'h1', 'h2',
+                     'table', 'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li',
+                     'time', 'section', 'footer'}
+
+    def row_escape(row):
+        p, out = render(row, [marked])
+        good = p.returncode == 0 and out.exists()
+        text = ''
+        for rel in (tree(out) if good else []):
+            if rel.endswith('.html'):
+                parsed = page(out / rel)
+                good = good and set(parsed.tags) <= template_tags and not parsed.problems
+                text += ''.join(parsed.text)
+        good = good and all(s in text for s in ('<b>bold</b> & "quoted"', 'usr/<i>x</i>', '<b>s</b>',
+                                                  '<script>alert(1)</script>'))
+        check(good, row, repr(p.stderr[:200]))
+
+    def all_pages(out):
+        return [rel for rel in tree(out) if rel.endswith('.html')]
+
+    def row_links(row):
+        p, out = render(row, deps + [kinds, alpha])
+        good = p.returncode == 0 and len(all_pages(out)) > 10
+        files = set(tree(out)) if good else set()
+        bad = []
+        for rel in (all_pages(out) if good else []):
+            for link in page(out / rel).links:
+                if link.startswith('/pax/targets/') or link.startswith('https://'):
+                    continue
+                if link.startswith('/') or ':' in link.split('/', 1)[0]:
+                    bad.append((rel, link))
+                elif resolve(rel, link) not in files:
+                    bad.append((rel, link))
+        check(good and not bad, row, repr(bad[:5]))
+
+    def row_no_script(row):
+        p, out = render(row, deps + [marked])
+        good = p.returncode == 0 and len(all_pages(out)) > 10
+        for rel in (all_pages(out) if good else []):
+            parsed = page(out / rel)
+            for tag, attrs in parsed.attrs:
+                good = good and tag not in ('script', 'style', 'iframe', 'object', 'embed', 'img', 'form')
+                good = good and not any(k.startswith('on') or k == 'style' for k in attrs)
+                if tag == 'link':
+                    good = good and attrs.get('rel') == 'stylesheet' and not attrs.get('href', '').startswith(('http', '/'))
+        css = (out / 'assets/site.css').read_text() if good else ''
+        good = good and 'url(' not in css and '@import' not in css and 'prefers-color-scheme: dark' in css
+        check(good, row, repr(p.stderr[:200]))
+
+    def row_structure(row):
+        p, out = render(row, deps + [kinds])
+        good = p.returncode == 0 and len(all_pages(out)) > 10
+        bad = []
+        for rel in (all_pages(out) if good else []):
+            parsed = page(out / rel)
+            tags = dict(parsed.attrs)
+            first_link = next((a for t, a in parsed.attrs if t == 'a'), {})
+            ok = (tags.get('html', {}).get('lang') == 'en' and len(parsed.h1) == 1 and 'header' in parsed.tags
+                  and any(t == 'nav' and a.get('aria-label') for t, a in parsed.attrs)
+                  and any(t == 'main' and a.get('id') == 'main' for t, a in parsed.attrs)
+                  and first_link.get('href') == '#main' and not parsed.problems and not parsed.stack
+                  and all(t['caption'] and t['scopes'] and all(s in ('col', 'row') for s in t['scopes'])
+                          for t in parsed.tables))
+            if not ok:
+                bad.append(rel)
+        check(good and not bad, row, repr(bad[:5]))
+
+    def row_install(row):
+        p, out = render(row, [alpha])
+        f = out / version_dir(alpha) / 'index.html'
+        text = ''.join(page(f).text) if p.returncode == 0 and f.exists() else ''
+        want = ['mkdir root',
+                '"$PXG" init --root "$PWD/root" --repo "$REPO" --pinned-root "$PWD/1.root.json" --arch x86_64 --slot default',
+                '"$PXG" install --root "$PWD/root" "alpha=1-1" --tls-roots "$TLS_ROOTS"']
+        everything = ''.join(''.join(page(out / rel).text) for rel in all_pages(out)) if text else ''
+        good = (all(line in text for line in want) and 'disposable' in text.lower()
+                and '--root /' not in everything and '"$PXG" install alpha' not in everything)
+        check(good, row, repr(text[:200] or p.stderr[:200]))
+
+    def row_status(row):
+        p, out = render(row, pair)
+        f = out / 'status/index.html'
+        text = ''.join(page(f).text) if p.returncode == 0 and f.exists() else ''
+        generation = sha((out / 'site-receipt.json').read_bytes()) if text else ''
+        good = bool(text) and all(r['name'] in text and r['sha256'] in text and str(r['length']) in text
+                                  and r['expires'] in text and str(r['version']) in text for r in ROLES)
+        good = good and all(s in text for s in ('Signed time: not recorded', NOW, DEADLINE, generation,
+                                                'this page does not check freshness now', 'Packages: 2',
+                                                'Versions: 2', 'Architectures: 1'))
+        times = [a.get('datetime') for t, a in page(f).attrs if t == 'time'] if text else []
+        check(good and NOW in times and DEADLINE in times, row, repr(text[:300] or p.stderr[:200]))
+
+    def row_trust(row):
+        p, out = render(row, pair)
+        f = out / 'trust/index.html'
+        text = ''.join(page(f).text) if p.returncode == 0 and f.exists() else ''
+        good = bool(text) and all(g['name'] in text and all(k in text for k in g['keys']) for g in GRANTS)
+        good = good and 'Root version 2' in text and '2 of 3' in text
+        check(good, row, repr(text[:300] or p.stderr[:200]))
+
+    def row_receipt(row):
+        p, out = render(row, pair)
+        good = p.returncode == 0 and (out / 'site-receipt.json').exists() and (out / 'site-inventory.json').exists()
+        if good:
+            receipt = json.loads((out / 'site-receipt.json').read_bytes())
+            listed = json.loads((work / row / 'bundle/targets.json').read_bytes())['targets']
+            want_targets = sorted([{'path': k, 'sha256': v['hashes']['sha256'], 'length': v['length']}
+                                   for k, v in listed.items()], key=lambda t: t['path'].encode())
+            good = (receipt.get('schema') == 1 and receipt.get('program') == 'paxage test'
+                    and receipt.get('base') == '/pax/' and receipt.get('now') == NOW
+                    and receipt.get('roles') == ROLES and receipt.get('targets') == want_targets)
+            inventory = json.loads((out / 'site-inventory.json').read_bytes())['files']
+            paths = [f['path'] for f in inventory]
+            good = good and paths == sorted(paths, key=lambda s: s.encode()) \
+                and set(paths) == set(tree(out)) - {'site-inventory.json'} \
+                and all(f['size'] == (out / f['path']).stat().st_size
+                        and f['sha256'] == sha((out / f['path']).read_bytes()) for f in inventory)
+        check(good, row, repr(p.stderr[:200]))
+
+    def row_determinism(row):
+        p1, out1 = render(row + '-a', deps + [kinds, alpha], env={'TZ': 'UTC', 'LC_ALL': 'C'}, umask='022')
+        p2, out2 = render(row + '-b', deps + [kinds, alpha], env={'TZ': 'Pacific/Kiritimati', 'LC_ALL': 'en_US.UTF-8'},
+                          umask='077', cwd=work)
+        good = p1.returncode == 0 and p2.returncode == 0 and len(tree(out1)) > 10 and tree(out1) == tree(out2)
+        good = good and all((out1 / rel).read_bytes() == (out2 / rel).read_bytes() for rel in tree(out1))
+        check(good, row, repr((p1.stderr[:100], p2.stderr[:100])))
+
+    def row_package_limit(row):
+        p, out = render(row + '-64', [Package(f'p{i:02d}', '1-1') for i in range(64)])
+        good = p.returncode == 0 and len(first_table(out / 'packages/index.html')) == 65
+        q_, out2 = render(row + '-65', [Package(f'p{i:02d}', '1-1') for i in range(65)])
+        good = good and q_.returncode == 1 and q_.stderr == b'site-probe: site-package-limit\n' and not out2.exists()
+        check(good, row, repr((p.stderr[:100], q_.stderr[:100])))
+
+    def row_output_limit(row):
+        p, out = render(row, pair, cap=4096)
+        q_, out2 = render(row + '-room', pair)
+        good = (p.returncode == 1 and p.stderr == b'site-probe: site-output-limit\n' and not out.exists()
+                and q_.returncode == 0 and out2.exists())
+        check(good, row, repr((p.returncode, p.stderr[:100])))
+
+    def row_path(row):
+        refused(row, [Package('alpha', '1-1')], 'site-path', names={('alpha', '1-1'): '..'})
+
+    rows = [
+        ('site-pages-tree', row_tree), ('site-catalogue-rows', row_catalogue),
+        ('site-version-order', row_order), ('site-version-labels', row_labels), ('site-version-token', row_token),
+        ('site-duplicate-version', row_duplicate),
+        ('site-deps-direct', row_direct), ('site-deps-capability', row_capability),
+        ('site-deps-wrong-slot', row_wrong_slot), ('site-required-dependency-missing', row_missing),
+        ('site-optional-missing', row_optional), ('site-reverse-edges', row_reverse),
+        ('site-files-empty', row_files_empty), ('site-files-kinds', row_kinds), ('site-files-pages', row_pages),
+        ('site-files-long-path', row_long_path), ('site-escape', row_escape), ('site-links-all', row_links),
+        ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
+        ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
+        ('site-determinism', row_determinism), ('site-package-limit', row_package_limit),
+        ('site-output-limit', row_output_limit), ('site-path', row_path),
+    ]
+    names = [name for name, _ in rows]
+    if args.row and args.row not in names:
+        raise ValueError('unknown site-pages row')
+    for name, run in rows:
+        if args.row is None or args.row == name:
+            run(name)
+    if failed:
+        print('FAIL site-pages rows=' + ','.join(failed), flush=True)
+        return 1
+    print(f'PASS site-pages rows={len(names) if args.row is None else 1}', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f'FAIL site-pages-setup {error}', flush=True)
+        sys.exit(1)
