@@ -80,6 +80,73 @@ def cells(path):
 SITE_LABELS = ('Summary', 'Description', 'Upstream', 'Publisher-recorded publication time (not a signature time)',
                'Sources', 'Changes')
 
+# Signed site-data cases from the pinned public set; expected text is the producer's sidecar content for alpha.
+site = runpy.run_path(str(ROOT / 'tools/site-data-fixture'))
+SITE_OK = {
+    'Summary': 'alpha, a test-only package',
+    'Description': 'alpha is a zero-file package.\nIt exists only in these vectors.',
+    'Upstream': 'https://example.org/alpha',
+    'Publisher-recorded publication time (not a signature time)': '2026-11-01T00:00:00Z',
+    'Changes': 'First test-only release.',
+}
+SITE_TAGS = {'html', 'head', 'meta', 'title', 'body', 'h1', 'h2', 'p', 'a', 'table', 'tr', 'th', 'td', 'dl', 'dt', 'dd',
+             'pre', 'ul', 'li'}
+SITE_REFUSALS = {'target-hash', 'target-length', 'target-file', 'site-data-name', 'site-data-orphan',
+                 'site-data-identity', 'site-data-binding', 'site-data-schema', 'site-data-url'}
+
+
+def site_rows(binary, work, check, index, selected):
+    """Every sidecar is authenticated and verified before a page is written; a failure refuses the whole
+    generation by name and writes no page; verified fields render as escaped text."""
+    absent = [['h2', '1-1 (x86_64)']]
+    for label in SITE_LABELS:
+        absent += [['dt', label], ['dd', 'Not supplied']]
+    for case in selected:
+        name, row = case['name'], 'index-' + case['name']
+        base = work / ('site-' + name)
+        repo, state, cache, pages = site['prepare'](binary, base, case['repository'])
+        result = index(base, repo, state, cache, pages, case['now'])
+        if case['refusal'] is not None:
+            check(case['refusal'] in SITE_REFUSALS and result.returncode == 1
+                  and result.stderr == ('paxage: ' + case['refusal'] + '\n').encode()
+                  and not result.stdout and not pages.exists(), row,
+                  repr((result.returncode, result.stderr, pages.exists())))
+            continue
+        good = result.returncode == 0 and result.stdout.splitlines()[-1:] == [b'repo index ok']
+        ignored = [line for line in result.stdout.splitlines() if line.startswith(b'ignored target ')]
+        if name == 'site-data-other-kind':
+            digests = {path.name for path in (cache / 'objects/sha256').iterdir()} if cache.exists() else set()
+            empty = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+            check(good and ignored == [b'ignored target extra-1-1.future kind=future'] and empty not in digests,
+                  row, repr((result.returncode, ignored, result.stderr)))
+            continue
+        if not good:
+            check(False, row, repr((result.returncode, result.stderr)))
+            continue
+        if name == 'site-data-ok':
+            front = cells(pages / 'index.html').rows
+            alpha = cells(pages / 'packages/alpha.html').items
+            shown = dict(zip([text for tag, text in alpha if tag == 'dt'], [text for tag, text in alpha if tag == 'dd']))
+            listed = shown.get('Sources', '')
+            check(ignored == [] and all(shown.get(label) == value for label, value in SITE_OK.items())
+                  and 'test-source' in listed and 'a' * 40 in listed
+                  and front[1:] == [['alpha', '1-1', SITE_OK['Summary']], ['beta', '1-1', 'Not supplied']],
+                  row, repr((front, shown)))
+            beta = cells(pages / 'packages/beta.html').items
+            check(beta == absent, 'index-site-data-absent', repr(beta))
+            links = page(pages / 'packages/alpha.html').links
+            check('https://example.org/alpha' in links and 'https://example.org/alpha.git' in links
+                  and all(link.startswith(('/pax/', '../', 'https://')) for link in links),
+                  'index-site-data-links', repr(links))
+        elif name == 'site-data-escaped':
+            parsed = page(pages / 'packages/alpha.html')
+            text = ''.join(parsed.text)
+            check(set(parsed.tags) <= SITE_TAGS and not parsed.problems and not parsed.stack
+                  and '<b>bold</b> & "quoted"' in text and '<script>alert(1)</script>' in text
+                  and "</td><td onclick='x'>" in text
+                  and not any(link.startswith('javascript') for link in parsed.links),
+                  row, repr(sorted(set(parsed.tags) - SITE_TAGS)))
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -169,7 +236,9 @@ def main():
         check(not pages.exists(), 'index-unverified-writes-nothing')
 
     selected = [case for case in cases['cases'] if args.row is None or args.row in (case['name'], 'index-' + case['name'])]
-    if args.row and not selected:
+    site_selected = [case for case in site['validate']()['cases']
+                     if args.row is None or args.row in (case['name'], 'index-' + case['name'])]
+    if args.row and not selected and not site_selected:
         raise ValueError('unknown index row')
     for case in selected:
         base = work / case['name']
@@ -192,6 +261,7 @@ def main():
                 if value['custom']['kind'] in ('manifest', 'payload', 'buildinfo')}
             actual = {path.name for path in (cache / 'objects/sha256').iterdir()}
             check(actual == expected, 'index-unknown-kind-not-consumed')
+    site_rows(binary, work, check, index, site_selected)
     if failed:
         print('FAIL index rows=' + ','.join(failed), flush=True)
         return 1
