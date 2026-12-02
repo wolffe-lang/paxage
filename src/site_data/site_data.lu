@@ -350,7 +350,7 @@ fn entry(label: str, value: str) -> str { "<dt>{label}</dt><dd>{value}</dd>\n" }
 fn block(text: str) -> str {
     if text == "" { return not_supplied() }
     let shown = html(text)
-    "<pre>{shown}</pre>"
+    "<p>{shown}</p>"
 }
 
 /// One version's verified site-data fields as an HTML fragment; an absent or empty field reads "Not supplied".
