@@ -99,7 +99,12 @@ def transcript(pem):
             print(f'INFO live: {line.strip()}', flush=True)
 
 
-def absence_headers(host, port=443, base='/pax/', scheme='https', context=None):
+# Names absent from a repository with no publication, and from a published one (its timestamp is present).
+ABSENT_UNPUBLISHED = ('metadata/999999.root.json', 'metadata/timestamp.json', 'targets/absent-object')
+ABSENT_PUBLISHED = ('metadata/999999.root.json', 'targets/absent-object')
+
+
+def absence_headers(host, port=443, base='/pax/', scheme='https', context=None, names=ABSENT_UNPUBLISHED):
     """R4: what a client or a cache may learn from an absent file. Returns a list of problems, empty when fine.
 
     An absent next root (metadata/N.root.json) is how a rotation is told apart from none, so its 404 must be plain
@@ -108,7 +113,7 @@ def absence_headers(host, port=443, base='/pax/', scheme='https', context=None):
     """
     import http.client
     problems = []
-    for name in ('metadata/999999.root.json', 'metadata/timestamp.json', 'targets/absent-object'):
+    for name in names:
         conn = (http.client.HTTPSConnection(host, port, timeout=30, context=context) if scheme == 'https'
                 else http.client.HTTPConnection(host, port, timeout=30))
         conn.request('GET', base + name, headers={'Accept-Encoding': 'identity'})
