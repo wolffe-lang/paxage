@@ -102,6 +102,61 @@ SITE_DATA_CONTENT = [
     ('site-data-url', 'alpha', 'alpha', {'upstream_url': 'javascript:alert(1)'}),
 ]
 
+# The public plan the site-pages set signs; tools/check-site-pages renders the same plan unsigned first.
+SITE_PAGES_PLAN = Path(__file__).resolve().parent.parent / 'tests/site/site-pages-plan.json'
+
+
+def plan_text(value):
+    """A manifest string literal: the JSON spelling of the text."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def plan_objects(spec):
+    """One plan package's manifest, payload and buildinfo bytes. Pure: no key, file or subprocess.
+
+    The plan's rules: each `files` record is [path, type, mode, value], where value is a regular file's text or a
+    link's target; `generated` appends `count` regular files named PREFIX plus a four-digit index, each holding
+    that index and a line feed, mode 0644. Sources, owners and groups are fixed test values."""
+    provenance = package_objects('plan')[2][2]
+    records = [tuple(record) for record in spec['files']]
+    generated = spec.get('generated')
+    if generated:
+        records += [(f"{generated['prefix']}{i:04d}", 'file', 420, f'{i}\n') for i in range(generated['count'])]
+    files = []
+    for path, kind, mode, value in records:
+        if kind == 'file':
+            data = value.encode()
+            files.append(f'file {{ path: {plan_text(path)}, type: "file", mode: {mode}, owner: 0, group: 0, '
+                         f'length: {len(data)}, sha256: "{digest(data)}", target: "" }}')
+        else:
+            files.append(f'file {{ path: {plan_text(path)}, type: {plan_text(kind)}, mode: {mode}, owner: 0, '
+                         f'group: 0, length: 0, sha256: "", target: {plan_text(value)} }}')
+
+    def edges(items):
+        return ', '.join('dep {{ name: {}, op: {}, version: {}, arch: {}, slot: {} }}'.format(*map(plan_text, e))
+                         for e in items)
+
+    provides = ', '.join(f'provide {{ name: {plan_text(n)}, version: {plan_text(v)} }}' for n, v in spec['provides'])
+    zero = '0' * 64
+    manifest = (f'manifest {{ schema: 1, features: [], name: {plan_text(spec["name"])}, '
+                f'version: {plan_text(spec["version"])}, arch: {plan_text(spec["arch"])}, '
+                f'slot: {plan_text(spec["slot"])}, license: {plan_text(spec["license"])}, '
+                f'sources: [source {{ name: "test-source", sha256: "{zero}", length: 0 }}], '
+                f'buildinfo: "{digest(provenance)}", installed_bytes: {spec["installed"][0]}, '
+                f'installed_inodes: {spec["installed"][1]}, requires: [{edges(spec["requires"])}], '
+                f'optional: [{edges(spec["optional"])}], provides: [{provides}], conflicts: [], replaces: [], '
+                f'files: [{", ".join(files)}], configs: [{", ".join(plan_text(c) for c in spec["configs"])}], '
+                'actions: [] }\n').encode()
+    return [('manifest', 'manifest', manifest), ('payload', 'payload.tar', bytes(1024)),
+            ('buildinfo', 'buildinfo', provenance)]
+
+
+def plan_sidecar(spec, manifest_sha256):
+    """One plan package's site-data sidecar: its identity, manifest digest and summary. Pure."""
+    document = {'schema': 1, 'name': spec['name'], 'version': spec['version'], 'architecture': spec['arch'],
+                'slot': spec['slot'], 'manifest_sha256': manifest_sha256, 'summary': spec['summary']}
+    return json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+
 
 class Generator:
     def __init__(self, output, keys):
@@ -347,6 +402,51 @@ class Generator:
         (self.output / 'PUBLIC-INVENTORY.json').write_text(json.dumps(inventory, indent=2) + '\n')
         print(f'PASS site-data-public-vectors cases={len(cases)}')
 
+    def plan_target(self, repo, logical, custom, kind, data):
+        sha = digest(data)
+        (repo / 'targets' / f'{sha}.{logical}').write_bytes(data)
+        return {'length': len(data), 'hashes': {'sha256': sha}, 'custom': {**custom, 'kind': kind}}
+
+    def emit_site_pages(self):
+        """Public site-pages fixtures only: one complete repository per plan case, every case under the same two
+        roots and the baseline chain versions; private work stays in self.keys."""
+        plan = json.loads(SITE_PAGES_PLAN.read_bytes())
+        roots = {version: canonical(self.root(version)) for version in (1, 2)}
+        (self.output / 'pinned-root.json').write_bytes(roots[2])
+        cases = []
+        for case in plan['cases']:
+            repo = self.output / case['name']
+            (repo / 'metadata').mkdir(parents=True)
+            (repo / 'targets').mkdir()
+            for version, data in roots.items():
+                (repo / f'metadata/{version}.root.json').write_bytes(data)
+            entries = {}
+            for spec in case['packages']:
+                stem = f"{spec['name']}-{spec['version']}"
+                custom = {'name': spec['name'], 'version': spec['version'], 'architecture': spec['arch']}
+                objects = plan_objects(spec)
+                for kind, suffix, data in objects:
+                    entries[f'{stem}.{suffix}'] = self.plan_target(repo, f'{stem}.{suffix}', custom, kind, data)
+                if spec['summary'] is not None:
+                    sidecar = plan_sidecar(spec, digest(objects[0][2]))
+                    entries[f'{stem}.site-data'] = self.plan_target(repo, f'{stem}.site-data', custom,
+                                                                     'site-data', sidecar)
+            body = self.target_body(100)
+            body['targets'] = entries
+            self.chain(repo, target_body=body)
+            cases.append({'name': case['name'], 'repository': case['name'], 'refusal': case['refusal'], 'now': NOW})
+        (self.output / 'cases.json').write_text(json.dumps({'now': NOW, 'cases': cases}, indent=2) + '\n')
+        (self.output / 'signature-witnesses.json').write_text(json.dumps(self.witnesses, indent=2) + '\n')
+        (self.output / 'openssl-version.txt').write_bytes(command('version'))
+        inventory = []
+        for path in sorted(self.output.rglob('*')):
+            if path.is_file():
+                data = path.read_bytes()
+                inventory.append({'path': path.relative_to(self.output).as_posix(),
+                                  'length': len(data), 'sha256': digest(data)})
+        (self.output / 'PUBLIC-INVENTORY.json').write_text(json.dumps(inventory, indent=2) + '\n')
+        print(f'PASS site-pages-public-vectors cases={len(cases)}')
+
     def emit(self):
         base = self.output / 'baseline'
         (base / 'metadata').mkdir(parents=True); (base / 'targets').mkdir()
@@ -447,6 +547,7 @@ def main():
     sets = parser.add_mutually_exclusive_group()
     sets.add_argument('--index-only', action='store_true', help='emit separate public index fixtures')
     sets.add_argument('--site-data-only', action='store_true', help='emit separate public site-data fixtures')
+    sets.add_argument('--site-pages-only', action='store_true', help='emit separate public site-pages fixtures')
     args = parser.parse_args()
     if os.geteuid() == 0 or not Path('/run/.containerenv').exists() or os.environ.get('PXG_RIG_PROFILE') != 'linux-16core':
         raise SystemExit('FAIL generator-requires-unprivileged-profiled-container')
@@ -455,6 +556,8 @@ def main():
         generator.emit_index()
     elif args.site_data_only:
         generator.emit_site_data()
+    elif args.site_pages_only:
+        generator.emit_site_pages()
     else:
         generator.emit()
 
