@@ -402,7 +402,7 @@ pub fn newest_summary(versions: List[str], sidecars: List[Sidecar]) -> str {
     if versions.len == 0 || versions.len != sidecars.len { return not_supplied() }
     var newest = 0
     for i in 1..versions.len {
-        if version.compare(versions[i], versions[newest]) > 0 { newest = i }
+        if version.compare(versions[i], versions[newest]) < 0 { newest = i }
     }
     summary(sidecars[newest])
 }
