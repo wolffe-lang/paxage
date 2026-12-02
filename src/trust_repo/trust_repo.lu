@@ -1123,11 +1123,9 @@ fn site_tree(
         program: program(),
         cap: site_pages.output_limit(),
     }
-    let rendered = site_pages.render(input)
-    if rendered.error != "" { return copy rendered.error }
-    let written = site_pages.write(options.flag_value(o, "--out"), rendered)
-    if written != "" { return written }
-    print("pages {rendered.paths.len}")
+    let site = site_pages.publish(options.flag_value(o, "--out"), input)
+    if site.error != "" { return copy site.error }
+    print("pages {site.paths.len}")
     ""
 }
 
