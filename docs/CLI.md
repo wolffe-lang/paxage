@@ -185,6 +185,11 @@ attached, then placed.
   Each site-data sidecar is fetched through the same cache check and verified as the index verifies it
   ([Site data](SITE-DATA.md)), then counted in `verified targets N`.
   `file://` and `https://` repositories both work; the state and cache directories are scratch ones.
+  `--tls-roots FILE` applies to the update, every target fetch and the site-data fetch alike. For an
+  `https://` repository it also prints `network dials=D gets=G absent=A retries=R`: the connections it
+  dialled, the GET requests it made (retries included), the 404 or 410 answers and the retries it took,
+  counted by the transport over the whole check, on success and on a refusal. A `file://` repository sends
+  nothing and prints no such line.
 
 `repo index --repo file:///DOCROOT --state STATE --cache CACHE --out DIR [--base /PATH/] [--now UTC]`
 writes the existing repository web pages: a front page listing every package with its versions and its newest
