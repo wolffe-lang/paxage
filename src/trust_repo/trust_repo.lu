@@ -826,8 +826,53 @@ fn verify_all(o: options.Options, now: int) -> str {
         if error != "" { return error }
         count += 1
     }
+    error = verify_sites(o, now, loaded.value)
+    if error != "" { return error }
+    for e in loaded.value.targets.entries {
+        if e.kind == site_data.kind() { count += 1 }
+    }
     print("verified targets {count}")
     ""
+}
+
+/// Fetch every sidecar through the cache's whole-object check and verify it as the index does.
+/// The client's own fetch refuses a sidecar `target-kind`, so this path does not reuse it.
+fn verify_sites(o: options.Options, now: int, verified: state.State) -> str {
+    var listed = false
+    for e in verified.targets.entries {
+        if e.kind == site_data.kind() { listed = true }
+    }
+    if !listed { return "" }
+    let objects = options.flag_value(o, "--cache")
+    for path in [copy objects, "{objects}/.part", "{objects}/objects", "{objects}/objects/sha256"] {
+        let made = cache.directory(path)
+        if made != "" { return made }
+    }
+    let clock = io.lock(objects)
+    if clock < 0 { return "cache-locked" }
+    var r = transport.open(
+        options.flag_value(o, "--repo"),
+        transport.default_roots(),
+        now,
+        transport.shipped(),
+    )
+    var error = r.error
+    for e in verified.targets.entries {
+        if error != "" { break }
+        if e.kind != site_data.kind() { continue }
+        if e.length > site_data.limit() {
+            error = "site-data-byte-limit"
+        } else {
+            error = cache.fetch(mut r, objects, e)
+        }
+    }
+    if error == "" {
+        let sites = site_objects(objects, verified, now)
+        error = copy sites.error
+    }
+    transport.finish(mut r)
+    fs_close(clock) else |_| { if error == "" { error = "cache-close" } }
+    error
 }
 
 fn esc(text: str) -> str {
