@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The networked fetch-live step (run only in a record's networked step, never in CI) now bootstraps from the published repository's pinned root and expects `update ok`, then checks the names a published repository lacks; it no longer expects an unpublished repository. `tools/check-fetch-https` runs the same sequence against a loopback repository.
 - Fix `repo verify` over HTTPS reading the default TLS roots file for its target and site-data fetches: they now use its `--tls-roots`, as the update did. Without this the daily canary's `repo verify` would refuse `fetch: tls roots unreadable` on a host without PAX's roots file.
 - `repo verify` of an `https://` repository prints what it sent: `network dials=D gets=G absent=A retries=R`, counted by the transport. The canary adds its own requests to that line and prints `canary-requests sent=N not_found=N connections=N retries=N`, and on success the client's `verified targets N`.
 - Pin the published root for the daily canary (`ci/canary-root.json`, the same 2,305 bytes as the trust anchor), so its live check now runs: the certificate, the timestamp's remaining time, `repo verify` of the whole repository against that root, and the absence rows. On a published repository the timestamp is present, so the absence rows now check only the next root and an absent object.
