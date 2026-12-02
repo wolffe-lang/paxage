@@ -828,9 +828,6 @@ fn verify_all(o: options.Options, now: int) -> str {
     }
     error = verify_sites(o, now, loaded.value)
     if error != "" { return error }
-    for e in loaded.value.targets.entries {
-        if e.kind == site_data.kind() { count += 1 }
-    }
     print("verified targets {count}")
     ""
 }
