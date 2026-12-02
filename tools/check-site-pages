@@ -574,6 +574,9 @@ def main():
                           umask='077', cwd=work)
         good = p1.returncode == 0 and p2.returncode == 0 and len(tree(out1)) > 10 and tree(out1) == tree(out2)
         good = good and all((out1 / rel).read_bytes() == (out2 / rel).read_bytes() for rel in tree(out1))
+        # The inventory digests every other file, so equal lines from two hosts mean byte-identical trees.
+        if good:
+            print(f"INFO {row} inventory-sha256={sha((out1 / 'site-inventory.json').read_bytes())}", flush=True)
         check(good, row, repr((p1.stderr[:100], p2.stderr[:100])))
 
     def row_package_limit(row):
