@@ -912,7 +912,7 @@ fn page_head(title: str) -> str {
 fn index_objects(mut r: transport.Repo, dir: str, verified: state.State) -> str {
     for entry in verified.targets.entries {
         let sidecar = entry.kind == site_data.kind()
-        if !meta.known_kind(entry.kind) && !sidecar { continue }
+        if !meta.known_kind(entry.kind) { continue }
         if sidecar && entry.length > site_data.limit() { return "site-data-byte-limit" }
         let fetched = cache.fetch(mut r, dir, entry)
         if fetched != "" { return fetched }
