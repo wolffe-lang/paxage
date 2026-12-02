@@ -984,7 +984,6 @@ fn site_objects(dir: str, verified: state.State, now: int) -> Sites {
             return sites_refused("target-hash")
         }
         let s = site_data.parse(input.bytes, now)
-        if s.error != "" { return sites_refused(s.error) }
         var problem = site_data.identity(s, d)
         if problem == "" { problem = site_data.binding(s, manifest) }
         if problem == "" { problem = site_data.sources(s, d) }
