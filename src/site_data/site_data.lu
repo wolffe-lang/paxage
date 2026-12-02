@@ -349,7 +349,7 @@ fn entry(label: str, value: str) -> str { "<dt>{label}</dt><dd>{value}</dd>\n" }
 /// Multi-line text keeps its line breaks and nothing else.
 fn block(text: str) -> str {
     if text == "" { return not_supplied() }
-    let shown = html(text)
+    let shown = copy text
     "<pre>{shown}</pre>"
 }
 
