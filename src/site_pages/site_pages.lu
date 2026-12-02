@@ -594,7 +594,7 @@ pub fn render(input: Input) -> Output {
         if offers[top].payload >= 0 {
             download = "{input.entries[offers[top].payload].length} bytes"
         }
-        let d = input.manifests[offers[top].manifest]
+        let d = copy input.manifests[offers[top].manifest]
         let installed = schema.integer(d, 0, "installed_bytes")
         let inodes = schema.integer(d, 0, "installed_inodes")
         let link = "{esc(offers[g].name)}/{esc(offers[g].arch)}/{esc(offers[g].slot)}/index.html"
@@ -625,7 +625,7 @@ pub fn render(input: Input) -> Output {
                 offers[i].version,
             )
             let u = up(6)
-            let m = input.manifests[offers[i].manifest]
+            let m = copy input.manifests[offers[i].manifest]
             var page = "<p>{esc(offers[i].name)} {esc(offers[i].version)} for {esc(offers[i].arch)}/"
             page += "{esc(offers[i].slot)}. Status: {label(rank)}.</p>\n"
             if rank < 2 {
