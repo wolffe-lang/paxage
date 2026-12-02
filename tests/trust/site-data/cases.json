@@ -1,0 +1,95 @@
+{
+  "now": "2026-11-03T00:00:00Z",
+  "cases": [
+    {
+      "name": "site-data-ok",
+      "repository": "site-data-ok",
+      "refusal": null,
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-escaped",
+      "repository": "site-data-escaped",
+      "refusal": null,
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-tampered",
+      "repository": "site-data-tampered",
+      "refusal": "target-hash",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-short",
+      "repository": "site-data-short",
+      "refusal": "target-length",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-missing",
+      "repository": "site-data-missing",
+      "refusal": "target-file",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-name",
+      "repository": "site-data-name",
+      "refusal": "site-data-name",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-orphan",
+      "repository": "site-data-orphan",
+      "refusal": "site-data-orphan",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-identity-name",
+      "repository": "site-data-identity-name",
+      "refusal": "site-data-identity",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-identity-version",
+      "repository": "site-data-identity-version",
+      "refusal": "site-data-identity",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-identity-architecture",
+      "repository": "site-data-identity-architecture",
+      "refusal": "site-data-identity",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-identity-slot",
+      "repository": "site-data-identity-slot",
+      "refusal": "site-data-identity",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-binding",
+      "repository": "site-data-binding",
+      "refusal": "site-data-binding",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-schema",
+      "repository": "site-data-schema",
+      "refusal": "site-data-schema",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-url",
+      "repository": "site-data-url",
+      "refusal": "site-data-url",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-data-other-kind",
+      "repository": "site-data-other-kind",
+      "refusal": null,
+      "now": "2026-11-03T00:00:00Z"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "inventory_sha256": "ff18822b0c4db077e34772bb643c19a3b79548020fe14b7c15dac292fb2da139",
+  "archive_sha256": "73fcfdfef96b57c14d5f1794560fa8fb5c1196eff4126090c672f7b145b0397a",
+  "producer_script_sha256": "fae9f40d589702c9238f813e8100c2528964da2b80fc9358ff134cbe34d17937",
+  "wrapper_sha256": "0d1749771f7ec5d07928dc155b2bd7bf3351509d4ac1ec6896d5eb5c27350e1e",
+  "cases": 15,
+  "inventory_rows": 240,
+  "public_files": 241,
+  "provenance": "The repository's producer was run by its owner in an offline, unprivileged container. Only public outputs are committed."
+}
