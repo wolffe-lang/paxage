@@ -813,3 +813,13 @@ pub fn write(out: str, o: Output) -> str {
     }
     ""
 }
+
+/// Check and render the whole generation, then write it under `out`: the only order in which a site is made. A
+/// refusal from any check leaves nothing on disk.
+pub fn publish(out: str, input: Input) -> Output {
+    let o = render(input)
+    if o.error != "" { return o }
+    let error = write(out, o)
+    if error != "" { return refused(error) }
+    o
+}
