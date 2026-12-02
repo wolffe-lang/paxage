@@ -105,6 +105,21 @@ def bundle(where, packages, cap=1073741824, base='/pax/', names=None):
     return targets
 
 
+def plan_package(spec):
+    """One package of tests/site/site-pages-plan.json, expanded by the plan's documented rules."""
+    files = []
+    for path, kind, mode, value in spec['files']:
+        files.append(regular(path, value.encode(), mode) if kind == 'file' else other(path, kind, value, mode))
+    generated = spec.get('generated')
+    if generated:
+        files += [regular(f"{generated['prefix']}{i:04d}", f'{i}\n'.encode()) for i in range(generated['count'])]
+    return Package(spec['name'], spec['version'], arch=spec['arch'], slot=spec['slot'], license=spec['license'],
+                   requires=tuple(dep(*r) for r in spec['requires']), optional=tuple(dep(*o) for o in spec['optional']),
+                   provides=tuple(tuple(x) for x in spec['provides']), files=tuple(files), configs=tuple(spec['configs']),
+                   installed=tuple(spec['installed']),
+                   sidecar=None if spec['summary'] is None else {'summary': spec['summary']})
+
+
 def token(version):
     return 'v-' + sha(version.encode())
 
@@ -578,6 +593,25 @@ def main():
     def row_path(row):
         refused(row, [Package('alpha', '1-1')], 'site-path', names={('alpha', '1-1'): '..'})
 
+    def row_plan(row):
+        """Every case of the public plan the site-pages vector set signs, rendered unsigned first: a plan defect
+        shows here, before any signed fixture is made."""
+        plan = json.loads((ROOT / 'tests/site/site-pages-plan.json').read_bytes())
+        verdicts = {}
+        for case in plan['cases']:
+            p, out = render(f"{row}-{case['name']}", [plan_package(spec) for spec in case['packages']])
+            if case['refusal'] is None:
+                rows_ = first_table(out / 'packages/index.html') if p.returncode == 0 else []
+                identities = {(s['name'], s['arch'], s['slot']) for s in case['packages']}
+                verdicts[case['name']] = p.returncode == 0 and len(rows_) == len(identities) + 1
+            else:
+                verdicts[case['name']] = (p.returncode == 1 and not out.exists()
+                                          and p.stderr == f"site-probe: {case['refusal']}\n".encode())
+        names = [case['name'] for case in plan['cases']]
+        good = plan.get('schema') == 1 and names == ['site-pages-ok', 'site-pages-at-cap', 'site-pages-over-cap',
+                                                     'site-pages-missing-provider', 'site-pages-duplicate-version']
+        check(good and all(verdicts.values()), row, repr(verdicts))
+
     rows = [
         ('site-pages-tree', row_tree), ('site-catalogue-rows', row_catalogue),
         ('site-version-order', row_order), ('site-version-labels', row_labels), ('site-version-token', row_token),
@@ -590,7 +624,7 @@ def main():
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
         ('site-determinism', row_determinism), ('site-package-limit', row_package_limit),
-        ('site-output-limit', row_output_limit), ('site-path', row_path),
+        ('site-output-limit', row_output_limit), ('site-path', row_path), ('site-producer-plan', row_plan),
     ]
     names = [name for name, _ in rows]
     if args.row and args.row not in names:
