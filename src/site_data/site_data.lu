@@ -332,7 +332,7 @@ pub fn sources(s: Sidecar, manifest: literal.Data) -> str {
 pub fn not_supplied() -> str { "Not supplied" }
 
 /// Text as HTML element content or a quoted attribute value: nothing in it becomes markup.
-fn html(text: str) -> str {
+pub fn html(text: str) -> str {
     let a = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     a.replace("\"", "&quot;").replace("'", "&#39;")
 }
