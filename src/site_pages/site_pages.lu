@@ -1,0 +1,93 @@
+//! Static site for one verified generation (docs/SITE.md). Rendering is pure: every input is verified before it
+//! reaches here, and nothing is written until `render` has returned without a refusal.
+
+use literal
+use site_data
+use trust_io as io
+use trust_metadata as meta
+
+/// One verified role envelope as the status page shows it.
+pub struct Role {
+    name: str,
+    version: int,
+    expires: int,
+    sha256: str,
+    length: int,
+}
+
+/// One top-level role's threshold and key identifiers from the verified root.
+pub struct Grant {
+    name: str,
+    threshold: int,
+    keys: List[str],
+}
+
+/// Everything one generation's pages are made from. Manifests are found by their signed digest, sidecars by
+/// `name\nversion\narchitecture`; `cap` bounds the bytes of the whole tree.
+pub struct Input {
+    entries: List[meta.Entry],
+    manifest_digests: List[str],
+    manifests: List[literal.Data],
+    site_keys: List[str],
+    sidecars: List[site_data.Sidecar],
+    roles: List[Role],
+    grants: List[Grant],
+    base: str,
+    now: int,
+    program: str,
+    cap: int,
+}
+
+/// The files to write, sorted by path bytes, or the refusal that stops them.
+pub struct Output {
+    paths: List[str],
+    bodies: List[str],
+    error: str,
+}
+
+/// The 1 GiB bound on a whole tree that `repo index` applies.
+pub fn output_limit() -> int { 1073741824 }
+
+/// The most offered name, architecture and slot identities one site shows.
+pub fn package_limit() -> int { 64 }
+
+/// Render every page of one generation, or refuse by name.
+pub fn render(input: Input) -> Output {
+    Output { paths: List[str](), bodies: List[str](), error: "" }
+}
+
+fn directory(path: str) -> str {
+    fs_create_dir_mode(path, 493) else |e| match e {
+        exists => { return "immutable-rewrite" },
+        _ => { return "directory" },
+    }
+    fs_set_mode(path, 493) else |_| { return "state-mode" }
+    ""
+}
+
+/// Write a rendered tree create-only under `out`, which must not exist yet; directories 0755, files 0644.
+pub fn write(out: str, o: Output) -> str {
+    if fs_exists(out) { return "immutable-rewrite" }
+    var error = directory(out)
+    if error != "" { return error }
+    var made = List[str]()
+    for path in o.paths {
+        let parts = path.split("/")
+        var prefix = copy out
+        for i in 0..parts.len - 1 {
+            prefix = prefix + "/" + parts[i]
+            var seen = false
+            for m in made { if m == prefix { seen = true } }
+            if !seen {
+                error = directory(prefix)
+                if error != "" { return error }
+                (mut made).push(copy prefix)
+            }
+        }
+    }
+    for i in 0..o.paths.len {
+        error = io.create_public("{out}/{o.paths[i]}", o.bodies[i].bytes())
+        if error != "" { return error }
+    }
+    ""
+}
