@@ -12,8 +12,10 @@ Rows that need short retry waits or a short read deadline run through the
 test-only paxage-failpoint binary with PAXAGE_FETCH_KNOBS; the shipped binary's
 waits are fixed, and fetch-http-503-retry runs it at those waits.
 """
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
@@ -857,6 +859,29 @@ def verify_tally_local(e):
     p = repo_verify(e, e.repo.repo.as_uri(), 'fetch-verify-tally-local', e.pki.roots)
     ct.check(p.returncode == 0 and not any(l.startswith('network ') for l in p.stdout.splitlines()),
              'fetch-verify-tally-local', ct.describe(p))
+
+@row('fetch-live-handshake-published')
+def live_handshake_published(e):
+    # The networked step's own sequence, run against a published loopback repository: bootstrap from the pinned
+    # root, one update that must end `update ok`, then the absence rows for the names a published repository lacks.
+    loader = importlib.machinery.SourceFileLoader('fetch_live', str(ROOT / 'tools/check-fetch-live'))
+    spec = importlib.util.spec_from_loader('fetch_live', loader)
+    live = importlib.util.module_from_spec(spec)
+    loader.exec_module(live)
+    server, url = e.serve('livepub')
+    port = int(url.split(':')[2].split('/')[0])
+    import ssl as _ssl
+    ctx = _ssl.create_default_context(cafile=None)
+    ctx.load_verify_locations(cadata=_ssl.DER_cert_to_PEM_cert(e.pki.ca.der.read_bytes()))
+    live.BIN, live.WORK = BIN, e.fresh('live-handshake-published')
+    live.FAILED.clear()
+    with contextlib.redirect_stdout(io.StringIO()) as printed:
+        live.handshake(url, e.repo.pinned, e.pki.roots, 'localhost', port, '/livepub/', ctx, now=NOW)
+    rows = [l.split()[1] for l in printed.getvalue().splitlines() if l.startswith(('PASS ', 'FAIL '))]
+    ct.check(live.FAILED == [] and rows == ['fetch-live-bootstrap', 'fetch-live-handshake', 'fetch-live-absence-headers'],
+             'fetch-live-handshake-published', printed.getvalue()[-600:])
+    ct.check(server.connections == 3 and server.count('/livepub/metadata/2.root.json') == 1, 'fetch-live-handshake-published-load',
+             f'connections={server.connections} requests={len(server.log)}')
 
 @row('fetch-scheme-refused')
 def scheme_refused(e):
