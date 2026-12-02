@@ -52,10 +52,38 @@ pub fn knobs(text: str) -> Knobs {
 /// The TLS roots PAX ships: concatenated DER certificates.
 pub fn default_roots() -> str { "/etc/ssl/certs/ca-roots.der" }
 
+/// What a run sent over the network: connections dialled, GET requests made
+/// (retries included), 404 or 410 answers, and retries taken. A local
+/// repository sends nothing and keeps every count at zero.
+pub struct Tally { dials: int, gets: int, absent: int, retries: int }
+
+/// A tally with nothing sent.
+pub fn no_tally() -> Tally { Tally { dials: 0, gets: 0, absent: 0, retries: 0 } }
+
+/// Add one run's tally to a running total.
+pub fn add(mut total: Tally, one: Tally) {
+    total.dials += one.dials
+    total.gets += one.gets
+    total.absent += one.absent
+    total.retries += one.retries
+}
+
+/// The line `repo verify` prints for a network repository.
+pub fn tally_line(t: Tally) -> str {
+    "network dials={t.dials} gets={t.gets} absent={t.absent} retries={t.retries}"
+}
+
 /// One repository for one run: the name its trust state and database bind (a
 /// realpath for a local directory, the canonical URL for a network base) and,
-/// for a network base, the run's one connection.
-pub struct Repo { name: str, network: bool, conn: http.Connection, knobs: Knobs, error: str }
+/// for a network base, the run's one connection and what it sent.
+pub struct Repo {
+    name: str,
+    network: bool,
+    conn: http.Connection,
+    knobs: Knobs,
+    error: str,
+    tally: Tally,
+}
 
 fn canonical(c: http.Connection) -> str {
     var host = c.endpoint.host
@@ -73,7 +101,14 @@ fn canonical(c: http.Connection) -> str {
 /// literal loopback address. Anything else is "unsupported-transport", before
 /// any network.
 pub fn open(url: str, roots: str, now: int, k: Knobs) -> Repo {
-    var r = Repo { name: "", network: false, conn: http.idle(), knobs: copy k, error: "" }
+    var r = Repo {
+        name: "",
+        network: false,
+        conn: http.idle(),
+        knobs: copy k,
+        error: "",
+        tally: no_tally(),
+    }
     let raw = options.file_path(url)
     if raw != "" {
         let real = fs_realpath(raw) else |_| { "" }
@@ -108,7 +143,14 @@ pub fn open(url: str, roots: str, now: int, k: Knobs) -> Repo {
 /// or a canonical URL.
 pub fn named(name: str, roots: str, now: int, k: Knobs) -> Repo {
     if name.starts_with("/") {
-        return Repo { name, network: false, conn: http.idle(), knobs: copy k, error: "" }
+        return Repo {
+            name,
+            network: false,
+            conn: http.idle(),
+            knobs: copy k,
+            error: "",
+            tally: no_tally(),
+        }
     }
     open(name, roots, now, k)
 }
@@ -146,7 +188,19 @@ fn verdict(r: Repo, g: http.Got, target: bool) -> Verdict {
     Verdict { error: f, retry: false }
 }
 
+/// Count one GET about to be sent, and the connection it dials when none is open.
+fn sending(mut r: Repo) {
+    if r.conn.fd < 0 { r.tally.dials += 1 }
+    r.tally.gets += 1
+}
+
+/// Count an answer that says the file is absent.
+fn answered(mut r: Repo, g: http.Got) {
+    if g.refusal == "" && (g.status == 404 || g.status == 410) { r.tally.absent += 1 }
+}
+
 fn pause(mut r: Repo, attempt: int) {
+    r.tally.retries += 1
     http.close(mut r.conn)
     time_sleep_ms(r.knobs.waits[attempt])
 }
@@ -161,7 +215,9 @@ pub fn metadata(mut r: Repo, name: str, cap: int) -> io.Input {
     let target = "{r.conn.endpoint.path}/{name}"
     var attempt = 0
     loop {
+        sending(mut r)
         let g = http.request_bytes(mut r.conn, target, cap, false)
+        answered(mut r, g)
         if g.refusal == "" && g.status == 200 {
             out.bytes = copy g.body
             return out
@@ -192,7 +248,9 @@ pub fn object(mut r: Repo, dest: str, expected: meta.Entry) -> str {
             exists => { return "immutable-rewrite" },
             _ => { return "target-write" },
         }
+        sending(mut r)
         let g = http.request_file(mut r.conn, target, expected.length, fd)
+        answered(mut r, g)
         if g.refusal == "" && g.status == 200 {
             var error = ""
             if g.length != expected.length {
