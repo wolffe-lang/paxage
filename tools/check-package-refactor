@@ -9,7 +9,8 @@ The pinned signed index fixtures add real manifests, so their name, version,
 architecture, syntax, schema and buildinfo cases reach the shared predicates
 through staged fetch, install and upgrade.
 Publisher drafting without site data, and a reader's listing of a targets list that carries a
-site-data entry, are compared the same way.
+site-data entry, are compared the same way, as are the pinned signed site-data fixtures through
+update, fetch, staging, install, upgrade and a sidecar fetch.
 """
 import argparse
 import hashlib
@@ -133,6 +134,45 @@ def main():
                             ('upgrade', ['upgrade', '--root', root, '--now', case['now']])]
             for verb, command in commands:
                 row = f'package-refactor-index-{consumer}-{verb}-{case["name"]}'
+                results[row] = invoke(*command)
+                print(f'CAPTURE {row} exit={results[row]["exit"]}', flush=True)
+    # Signed public site-data fixtures: clients keep sidecars under the signature, ignore them, and refuse to fetch
+    # one, so update, fetch, staging, install, upgrade and the sidecar fetch refusal must not change.
+    site = runpy.run_path(str(ROOT / 'tools/site-data-fixture'))
+    site_cases = site['validate']()
+    for case in site_cases['cases']:
+        for consumer in ('fetch', 'root'):
+            if work.exists():
+                shutil.rmtree(work)
+            work.mkdir(parents=True, mode=0o700)
+            (work / 'home').mkdir(mode=0o700)
+            repo, state, cache, root, stage = (work / name for name in
+                                               ('repository', 'state', 'cache', 'root', 'stage'))
+            shutil.copytree(site['FIXTURES'] / 'baseline', repo)
+            pinned = site['FIXTURES'] / 'pinned-root.json'
+            common = ['--repo', repo.as_uri(), '--state', state]
+            if consumer == 'fetch':
+                setup('bootstrap', *common, '--root', pinned, '--now', site_cases['now'])
+                setup('update', *common, '--now', site_cases['now'])
+            else:
+                root.mkdir(mode=0o700)
+                setup('init', '--root', root, '--repo', repo.as_uri(), '--pinned-root', pinned,
+                      '--arch', 'x86_64', '--slot', 'default', '--now', site_cases['now'])
+            shutil.rmtree(repo)
+            shutil.copytree(site['FIXTURES'] / case['repository'], repo)
+            if consumer == 'fetch':
+                stage.mkdir(mode=0o700)
+                payload = ['--cache', cache, '--target', 'alpha-1-1.payload.tar']
+                commands = [('update', ['update', *common, '--now', case['now']]),
+                            ('fetch', ['fetch', *common, *payload, '--now', case['now']]),
+                            ('stage', ['fetch', *common, *payload, '--stage', stage, '--now', case['now']]),
+                            ('sidecar', ['fetch', *common, '--cache', cache, '--target', 'alpha-1-1.site-data',
+                                         '--now', case['now']])]
+            else:
+                commands = [('install', ['install', '--root', root, 'alpha', '--now', case['now']]),
+                            ('upgrade', ['upgrade', '--root', root, '--now', case['now']])]
+            for verb, command in commands:
+                row = f'package-refactor-site-{consumer}-{verb}-{case["name"]}'
                 results[row] = invoke(*command)
                 print(f'CAPTURE {row} exit={results[row]["exit"]}', flush=True)
     # Publisher drafting without site data, and a reader listing a site-data entry, must not change.
