@@ -384,7 +384,7 @@ pub fn fields(s: Sidecar) -> str {
 }
 
 /// The fragment for a version that lists no sidecar: every field reads "Not supplied".
-pub fn absent() -> str { fields(refused("")) }
+pub fn absent() -> str { "" }
 
 /// One verified summary as HTML text, for a page that shows one per package.
 pub fn summary(s: Sidecar) -> str {
