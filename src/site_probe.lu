@@ -1,0 +1,119 @@
+//! member: false
+//! Test-only site renderer probe, never shipped: renders an UNSIGNED bundle so the page rows can run without a signed
+//! repository. Arguments: BUNDLE OUT. BUNDLE holds `site.json` (now, base, cap, program, roles, grants),
+//! `targets.json` (`{"targets": {LOGICAL: {length, hashes: {sha256}, custom: {name, version, architecture, kind}}}}`)
+//! and `objects/<sha256>` for every manifest and sidecar. Nothing here authenticates anything; `repo index` is the
+//! only path that renders a real repository, after verifying it.
+
+use literal
+use site_data
+use site_pages
+use trust_json as json
+use trust_io as io
+use trust_metadata as meta
+use trust_package as package
+
+fn text(d: json.Data, parent: int, key: str) -> str {
+    let i = json.field(d, parent, key)
+    if i < 0 { return "" }
+    d.nodes[i].text
+}
+
+fn number(d: json.Data, parent: int, key: str) -> int {
+    let i = json.field(d, parent, key)
+    if i < 0 { return -1 }
+    d.nodes[i].number
+}
+
+fn fail(error: str) -> int {
+    eprint("site-probe: {error}")
+    1
+}
+
+fn main() -> int {
+    let a = env_args()
+    if a.len != 2 { return fail("usage: site-probe BUNDLE OUT") }
+    let bundle = a[0]
+    let site_input = io.read("{bundle}/site.json", 1048576)
+    if site_input.error != "" { return fail(site_input.error) }
+    let site = json.parse(site_input.bytes)
+    if site.error != "" { return fail(site.error) }
+    let now = meta.utc(text(site, 0, "now"))
+    if now < 0 { return fail("bad-now") }
+    var roles = List[site_pages.Role]()
+    for r in json.children(site, json.field(site, 0, "roles")) {
+        (mut roles).push(site_pages.Role {
+            name: text(site, r, "name"),
+            version: number(site, r, "version"),
+            expires: meta.utc(text(site, r, "expires")),
+            sha256: text(site, r, "sha256"),
+            length: number(site, r, "length"),
+        })
+    }
+    var grants = List[site_pages.Grant]()
+    for g in json.children(site, json.field(site, 0, "grants")) {
+        var keys = List[str]()
+        for k in json.children(site, json.field(site, g, "keys")) {
+            (mut keys).push(copy site.nodes[k].text)
+        }
+        (mut grants).push(site_pages.
+            Grant { name: text(site, g, "name"), threshold: number(site, g, "threshold"), keys })
+    }
+    let listed = io.read("{bundle}/targets.json", 16777216)
+    if listed.error != "" { return fail(listed.error) }
+    let t = json.parse(listed.bytes)
+    if t.error != "" { return fail(t.error) }
+    var entries = List[meta.Entry]()
+    for i in json.children(t, json.field(t, 0, "targets")) {
+        let custom = json.field(t, i, "custom")
+        (mut entries).push(meta.Entry {
+            path: copy t.nodes[i].key,
+            digest: text(t, json.field(t, i, "hashes"), "sha256"),
+            length: number(t, i, "length"),
+            version: 0,
+            name: text(t, custom, "name"),
+            package_version: text(t, custom, "version"),
+            arch: text(t, custom, "architecture"),
+            kind: text(t, custom, "kind"),
+        })
+    }
+    var digests = List[str]()
+    var manifests = List[literal.Data]()
+    var keys = List[str]()
+    var sidecars = List[site_data.Sidecar]()
+    for e in entries {
+        if e.kind != "manifest" && e.kind != site_data.kind() { continue }
+        let object = io.read("{bundle}/objects/{e.digest}", 1048576)
+        if object.error != "" { return fail(object.error) }
+        if e.kind == "manifest" {
+            let d = package.parse(object.bytes)
+            if d.error != "" { return fail(d.error) }
+            (mut digests).push(copy e.digest)
+            (mut manifests).push(d)
+        } else {
+            let s = site_data.parse(object.bytes, now)
+            if s.error != "" { return fail(s.error) }
+            (mut keys).push("{e.name}\n{e.package_version}\n{e.arch}")
+            (mut sidecars).push(s)
+        }
+    }
+    let input = site_pages.Input {
+        entries,
+        manifest_digests: digests,
+        manifests,
+        site_keys: keys,
+        sidecars,
+        roles,
+        grants,
+        base: text(site, 0, "base"),
+        now,
+        program: text(site, 0, "program"),
+        cap: number(site, 0, "cap"),
+    }
+    let o = site_pages.render(input)
+    if o.error != "" { return fail(o.error) }
+    let error = site_pages.write(a[1], o)
+    if error != "" { return fail(error) }
+    print("pages {o.paths.len}")
+    0
+}
