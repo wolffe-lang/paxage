@@ -56,7 +56,9 @@ fn direct(p: model.Package, n: model.Need) -> bool {
     p.name == n.name && p.arch == n.arch && p.slot == n.slot && constraint(p.version, n)
 }
 
-fn satisfies(p: model.Package, n: model.Need) -> bool {
+/// Whether package p meets edge n (F4): same architecture and slot, then the package itself or one of its
+/// versioned capabilities, by its advertised version.
+pub fn satisfies(p: model.Package, n: model.Need) -> bool {
     if p.arch != n.arch || p.slot != n.slot { return false }
     if direct(p, n) { return true }
     for o in p.provides { if o.name == n.name && constraint(o.version, n) { return true } }
