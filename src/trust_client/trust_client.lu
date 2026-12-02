@@ -211,27 +211,38 @@ fn fetch(mut r: transport.Repo, o: options.Options, s: state.State, now: int) ->
     error
 }
 
+/// A client command's refusal ("" on success) and what its run sent over the network.
+pub struct Counted { error: str, tally: transport.Tally }
+
 /// Execute a client command while holding its private trust-directory lock;
 /// k carries the test-only binary's overrides (transport.shipped() otherwise).
 pub fn run(verb: str, o: options.Options, now: int, k: transport.Knobs) -> str {
+    let c = run_counted(verb, o, now, k)
+    copy c.error
+}
+
+fn refused(error: str) -> Counted { Counted { error, tally: transport.no_tally() } }
+
+/// run, keeping the run's tally: `repo verify` adds every run's up and prints it.
+pub fn run_counted(verb: str, o: options.Options, now: int, k: transport.Knobs) -> Counted {
     var roots = options.flag_value(o, "--tls-roots")
     if roots == "" { roots = transport.default_roots() }
     var r = transport.open(options.flag_value(o, "--repo"), roots, now, k)
-    if r.error != "" { return r.error }
+    if r.error != "" { return refused(copy r.error) }
     let dir = options.flag_value(o, "--state")
-    if dir == "" { return "missing-state-directory" }
+    if dir == "" { return refused("missing-state-directory") }
     var error = ""
     if verb == "bootstrap" { error = cache.directory(dir) } else { error = io.private_dir(dir) }
-    if error != "" { return error }
+    if error != "" { return refused(error) }
     if verb == "bootstrap" {
-        let entries = fs_read_dir(dir) else |_| { return "directory" }
+        let entries = fs_read_dir(dir) else |_| { return refused("directory") }
         if entries.len != 0 {
-            if fs_exists("{dir}/current") { return "trust-state-exists" }
-            return "state-not-empty"
+            if fs_exists("{dir}/current") { return refused("trust-state-exists") }
+            return refused("state-not-empty")
         }
     }
     let lock = io.lock(dir)
-    if lock < 0 { return "state-locked" }
+    if lock < 0 { return refused("state-locked") }
     if verb == "bootstrap" {
         error = bootstrap(r, dir, o, now)
     } else if verb == "update" {
@@ -250,5 +261,5 @@ pub fn run(verb: str, o: options.Options, now: int, k: transport.Knobs) -> str {
     }
     transport.finish(mut r)
     fs_close(lock) else |_| { error = "state-close" }
-    error
+    Counted { error, tally: copy r.tally }
 }
