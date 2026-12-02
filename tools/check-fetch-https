@@ -792,6 +792,27 @@ def live_absence_check(e):
     ct.check(cache == [], 'fetch-live-absence-check-no-cache-ok', repr(cache))
 
 
+@row('fetch-live-absence-published')
+def live_absence_published(e):
+    # The canary's absence check on a repository that is published: the timestamp is there (200), so only the
+    # next root and an absent object are held to the absence rule. The unpublished set names the timestamp red.
+    loader = importlib.machinery.SourceFileLoader('fetch_live', str(ROOT / 'tools/check-fetch-live'))
+    spec = importlib.util.spec_from_loader('fetch_live', loader)
+    live = importlib.util.module_from_spec(spec)
+    loader.exec_module(live)
+    server, url = e.serve('published')
+    port = int(url.split(':')[2].split('/')[0])
+    import ssl as _ssl
+    ctx = _ssl.create_default_context(cafile=None)
+    ctx.load_verify_locations(cadata=_ssl.DER_cert_to_PEM_cert(e.pki.ca.der.read_bytes()))
+    unpublished = live.absence_headers('localhost', port, '/published/', context=ctx)
+    ct.check(unpublished == ['metadata/timestamp.json: status 200, not 404'], 'fetch-live-absence-published-timestamp-red',
+             repr(unpublished))
+    published = live.absence_headers('localhost', port, '/published/', context=ctx, names=live.ABSENT_PUBLISHED)
+    ct.check(published == [], 'fetch-live-absence-published-ok', repr(published))
+    ct.check(live.ABSENT_PUBLISHED == ('metadata/999999.root.json', 'targets/absent-object'),
+             'fetch-live-absence-published-names', repr(live.ABSENT_PUBLISHED))
+
 @row('fetch-scheme-refused')
 def scheme_refused(e):
     state = e.fresh('scheme') / 'state'
