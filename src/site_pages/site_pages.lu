@@ -790,8 +790,14 @@ fn directory(path: str) -> str {
 /// Write a rendered tree create-only under `out`, which must not exist yet; directories 0755, files 0644.
 pub fn write(out: str, o: Output) -> str {
     if fs_exists(out) { return "immutable-rewrite" }
-    var error = directory(out)
+    let error = directory(out)
     if error != "" { return error }
+    fill(out, o)
+}
+
+/// Place every directory and file of a rendered tree under an existing, empty `out`.
+fn fill(out: str, o: Output) -> str {
+    var error = ""
     var made = List[str]()
     for path in o.paths {
         let parts = text.split(path, "/")
