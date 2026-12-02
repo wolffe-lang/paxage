@@ -7,6 +7,7 @@ use schema
 use site_data
 use solver
 use std.list as list
+use std.str as text
 use std.time as time
 use trust_io as io
 use trust_metadata as meta
@@ -76,7 +77,7 @@ struct Offer {
 
 fn refused(error: str) -> Output { Output { paths: List[str](), bodies: List[str](), error } }
 
-fn esc(text: str) -> str { site_data.html(text) }
+fn esc(s: str) -> str { site_data.html(s) }
 
 fn utc(seconds: int) -> str {
     let full = time.to_iso8601(seconds * 1000)
@@ -272,7 +273,7 @@ fn reverse(offers: List[Offer], i: int, u: str) -> str {
 
 fn object_row(input: Input, k: int, kind: str) -> str {
     if k < 0 { return "" }
-    let e = input.entries[k].digest
+    let e = copy input.entries[k].digest
     let path = esc(input.entries[k].path)
     let link = "<a href=\"{esc(input.base)}targets/{e}.{path}\">{path}</a>"
     "<tr><td>{kind}</td><td>{link}</td><td>{input.entries[k].length}</td><td>{e}</td></tr>\n"
@@ -594,12 +595,12 @@ pub fn render(input: Input) -> Output {
             download = "{input.entries[offers[top].payload].length} bytes"
         }
         let d = input.manifests[offers[top].manifest]
-        let bytes = schema.integer(d, 0, "installed_bytes")
+        let installed = schema.integer(d, 0, "installed_bytes")
         let inodes = schema.integer(d, 0, "installed_inodes")
         let link = "{esc(offers[g].name)}/{esc(offers[g].arch)}/{esc(offers[g].slot)}/index.html"
         catalogue += "<tr><td><a href=\"{link}\">{esc(offers[g].name)}</a></td><td>{esc(offers[top].version)}</td>"
         catalogue += "<td>{esc(offers[g].arch)}</td><td>{esc(offers[g].slot)}</td><td>{summary}</td>"
-        catalogue += "<td>{download}</td><td>{bytes} bytes, {inodes} inodes</td></tr>\n"
+        catalogue += "<td>{download}</td><td>{installed} bytes, {inodes} inodes</td></tr>\n"
         var listed = false
         for n in names { if n == offers[g].name { listed = true } }
         if !listed { (mut names).push(copy offers[g].name) }
@@ -750,10 +751,10 @@ pub fn render(input: Input) -> Output {
     var total = 0
     for k in 0..order.len {
         let i = order[k]
-        let bytes = bodies[i].bytes()
-        total += bytes.len
+        let data = bodies[i].bytes()
+        total += data.len
         if k > 0 { inventory += "," }
-        inventory += "{{\"path\":{json_text(paths[i])},\"sha256\":\"{meta.digest(bytes)}\",\"size\":{bytes.len}}}"
+        inventory += "{{\"path\":{json_text(paths[i])},\"sha256\":\"{meta.digest(data)}\",\"size\":{data.len}}}"
     }
     inventory += "]}}\n"
     total += inventory.bytes().len
@@ -793,7 +794,7 @@ pub fn write(out: str, o: Output) -> str {
     if error != "" { return error }
     var made = List[str]()
     for path in o.paths {
-        let parts = path.split("/")
+        let parts = text.split(path, "/")
         var prefix = copy out
         for i in 0..parts.len - 1 {
             prefix = prefix + "/" + parts[i]
