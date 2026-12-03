@@ -126,7 +126,8 @@ fn pad(n: int) -> str {
     "{n}"
 }
 
-fn octal(m: int) -> str { "0{m / 64}{m / 8 % 8}{m % 8} ({m})" }
+/// A file mode as four octal digits, set-ID and sticky bits included, then in decimal.
+fn octal(m: int) -> str { "{m / 512}{m / 64 % 8}{m / 8 % 8}{m % 8} ({m})" }
 
 fn shell(title: str, at: int, now: str, deadline: str, body: str) -> str {
     let u = up(at)
