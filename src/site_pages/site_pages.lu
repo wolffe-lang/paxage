@@ -759,7 +759,7 @@ pub fn render(input: Input) -> Output {
     }
     inventory += "]}}\n"
     total += inventory.bytes().len
-    if total > input.cap { return refused("site-output-limit") }
+    if total > output_limit() { return refused("site-output-limit") }
     var out_paths = List[str]()
     var out_bodies = List[str]()
     var placed = false
