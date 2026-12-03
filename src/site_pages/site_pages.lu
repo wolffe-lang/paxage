@@ -750,7 +750,7 @@ pub fn render(input: Input) -> Output {
     }
     var inventory = "{{\"files\":["
     var total = 0
-    for k in 0..order.len {
+    for k in 0..order.len - 1 {
         let i = order[k]
         let data = bodies[i].bytes()
         total += data.len
