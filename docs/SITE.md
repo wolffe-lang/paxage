@@ -67,7 +67,7 @@ later step answers such paths from the root.
   capability judged by its advertised version. An optional edge with no provider reads "Not offered". The reverse
   list names the offered versions whose required or optional edges this version satisfies, marked direct or
   capability and required or optional; it says what may depend on a package, not what installs.
-- **Files.** Records sorted by the bytes of their paths, each with its type, octal mode (decimal in parentheses),
+- **Files.** Records sorted by the bytes of their paths, each with its type, four-digit octal mode with any set-ID digit (decimal in parentheses),
   numeric owner and group, length and SHA-256 for regular files, the target of a link and a config marker. A page
   holds at most 250 records and at most 256 KiB, whichever comes first, with previous and next links. A version
   with no files says so and has no file pages.
