@@ -647,7 +647,7 @@ pub fn render(input: Input) -> Output {
             } else {
                 page += site_data.absent()
             }
-            let licence = esc(schema.string(m, 0, "license"))
+            let licence = schema.string(m, 0, "license")
             page += "<h2>Licence</h2>\n<p>{licence}</p>\n"
             page += "<h2>Requires</h2>\n{edge_list(offers, offers[i].pkg.requires, u)}"
             page += "<h2>Optional</h2>\n{edge_list(offers, offers[i].pkg.optional, u)}"
