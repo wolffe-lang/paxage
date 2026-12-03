@@ -318,7 +318,7 @@ fn file_rows(d: literal.Data) -> List[str] {
 }
 
 fn file_page(title: str, now: str, deadline: str, k: int, n: str, rows: str, more: bool) -> str {
-    var body = "<p><a href=\"../../index.html\">Back to the version</a>. Page {k} of {n}.</p>\n<p>"
+    var body = "<p><a href=\"../index.html\">Back to the version</a>. Page {k} of {n}.</p>\n<p>"
     if k > 1 { body += "<a href=\"../{pad(k - 1)}/index.html\">Previous page</a> " }
     if more { body += "<a href=\"../{pad(k + 1)}/index.html\">Next page</a>" }
     body += "</p>\n"
