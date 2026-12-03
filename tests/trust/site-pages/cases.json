@@ -1,0 +1,35 @@
+{
+  "now": "2026-11-03T00:00:00Z",
+  "cases": [
+    {
+      "name": "site-pages-ok",
+      "repository": "site-pages-ok",
+      "refusal": null,
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-pages-at-cap",
+      "repository": "site-pages-at-cap",
+      "refusal": null,
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-pages-over-cap",
+      "repository": "site-pages-over-cap",
+      "refusal": "site-package-limit",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-pages-missing-provider",
+      "repository": "site-pages-missing-provider",
+      "refusal": "site-required-dependency-missing broken@x86_64/default=1-1 requires absent >= 1-1",
+      "now": "2026-11-03T00:00:00Z"
+    },
+    {
+      "name": "site-pages-duplicate-version",
+      "repository": "site-pages-duplicate-version",
+      "refusal": "duplicate-version",
+      "now": "2026-11-03T00:00:00Z"
+    }
+  ]
+}
