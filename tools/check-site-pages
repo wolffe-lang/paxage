@@ -57,17 +57,18 @@ def other(path, kind, target='', mode=493):
 class Package:
     def __init__(self, name, version, arch='x86_64', slot='default', license='test-only', requires=(),
                  optional=(), provides=(), files=(), configs=(), sources=(('source', ZERO, 0),),
-                 installed=(0, 0), sidecar=None, payload=1024):
+                 installed=(0, 0), sidecar=None, payload=1024, features=()):
         self.name, self.version, self.arch, self.slot = name, version, arch, slot
         self.license, self.requires, self.optional, self.provides = license, requires, optional, provides
         self.files, self.configs, self.sources, self.installed = files, configs, sources, installed
-        self.sidecar, self.payload = sidecar, payload
+        self.sidecar, self.payload, self.features = sidecar, payload, features
 
     def manifest(self):
         sources = ', '.join(f'source {{ name: {q(n)}, sha256: {q(d)}, length: {n_} }}'
                             for n, d, n_ in self.sources)
         provides = ', '.join(f'provide {{ name: {q(n)}, version: {q(v)} }}' for n, v in self.provides)
-        return (f'manifest {{ schema: 1, features: [], name: {q(self.name)}, version: {q(self.version)}, '
+        features = ', '.join(q(f) for f in self.features)
+        return (f'manifest {{ schema: 1, features: [{features}], name: {q(self.name)}, version: {q(self.version)}, '
                 f'arch: {q(self.arch)}, slot: {q(self.slot)}, license: {q(self.license)}, sources: [{sources}], '
                 f'buildinfo: {q(ZERO)}, installed_bytes: {self.installed[0]}, '
                 f'installed_inodes: {self.installed[1]}, requires: [{", ".join(self.requires)}], '
@@ -439,6 +440,14 @@ def main():
 
     long_path = 'usr/' + 'x' * 4092
 
+    def row_setid(row):
+        """A declared set-ID file shows its whole mode, the set-ID digit included."""
+        pkg = Package('setid', '1-1', features=('setid',), files=(other('bin', 'dir'), regular('bin/su', b'su', 2541)))
+        p, out = render(row, [pkg])
+        rows = first_table(out / version_dir(pkg) / 'files/0001/index.html') if p.returncode == 0 else []
+        want = ['bin/su', 'file', '4755 (2541)', '0', '0', '2', sha(b'su'), '', '']
+        check(want in rows, row, repr(rows[1:] or p.stderr[:200]))
+
     def row_long_path(row):
         pkg = Package('longpath', '1-1', files=(other('usr', 'dir'), regular(long_path, b'z')))
         p, out = render(row, [pkg])
@@ -624,7 +633,8 @@ def main():
         ('site-deps-wrong-slot', row_wrong_slot), ('site-required-dependency-missing', row_missing),
         ('site-optional-missing', row_optional), ('site-reverse-edges', row_reverse),
         ('site-files-empty', row_files_empty), ('site-files-kinds', row_kinds), ('site-files-pages', row_pages),
-        ('site-files-long-path', row_long_path), ('site-escape', row_escape), ('site-links-all', row_links),
+        ('site-files-long-path', row_long_path), ('site-files-setid', row_setid), ('site-escape', row_escape),
+        ('site-links-all', row_links),
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
         ('site-determinism', row_determinism), ('site-package-limit', row_package_limit),
