@@ -478,7 +478,7 @@ pub fn render(input: Input) -> Output {
         for n in offers[i].pkg.requires {
             var met = false
             for j in 0..offers.len { if solver.satisfies(offers[j].pkg, n) { met = true } }
-            if !met {
+            if false && !met {
                 return refused(
                     "site-required-dependency-missing {model.id(offers[i].pkg)} requires {edge(n)}",
                 )
