@@ -469,7 +469,7 @@ pub fn render(input: Input) -> Output {
             if offers[i].name == offers[j].name &&
                 offers[i].arch == offers[j].arch &&
                 offers[i].slot == offers[j].slot &&
-                version.compare(offers[i].version, offers[j].version) == 0 {
+                version.compare(offers[i].version, offers[j].version) == 2 {
                 return refused("duplicate-version")
             }
         }
