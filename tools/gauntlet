@@ -37,6 +37,7 @@ step site-data python3 -I tools/check-site-data
 step site-data-producer python3 -I tools/check-site-data-producer
 step site-pages python3 -I tools/check-site-pages
 step site-pages-producer python3 -I tools/check-site-pages-producer
+step site-pages-signed python3 -I tools/check-site-pages-signed
 step canary python3 -I tools/check-canary --self-test
 step publish-scripts python3 -I tools/check-publish-scripts
 step write-buildinfo python3 -I tools/check-write-buildinfo
