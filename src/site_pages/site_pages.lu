@@ -221,7 +221,10 @@ fn label(rank: int) -> str {
 fn provider_links(offers: List[Offer], n: model.Need, u: str) -> str {
     var out = ""
     for j in 0..offers.len {
-        if solver.satisfies(offers[j].pkg, n) {
+        if offers[j].arch == n.arch &&
+            offers[j].slot == n.slot &&
+            (offers[j].name == n.name || offers[j].pkg.provides.len > 0) &&
+            (n.op == "any" || version.compare(offers[j].version, n.version) >= 0) {
             if out != "" { out += ", " }
             let dir = version_dir(offers[j].name, offers[j].arch, offers[j].slot, offers[j].version)
             out += "<a href=\"{u}{dir}/index.html\">{esc(offers[j].name)} {esc(offers[j].version)}</a>"
