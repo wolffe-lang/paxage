@@ -1109,7 +1109,7 @@ fn site_tree(
         entries: copy verified.targets.entries,
         manifest_digests: digests,
         manifests,
-        site_keys: copy sites.keys,
+        site_keys: List[str](),
         sidecars: copy sites.found,
         roles: [
             role(verified.root),
