@@ -417,7 +417,7 @@ pub fn render(input: Input) -> Output {
         let v = copy input.entries[i].package_version
         let arch = copy input.entries[i].arch
         let slot = schema.string(input.manifests[m], 0, "slot")
-        if !schema.identity(name) || !schema.identity(arch) || !schema.identity(slot) {
+        if !schema.identity(arch) || !schema.identity(slot) {
             return refused("site-path")
         }
         var payload = -1
