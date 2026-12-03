@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Signed site-pages rows: `repo index` over the pinned site-pages fixtures made by the repository's own producer.
+
+Each case of tests/trust/site-pages is indexed once from a fresh bootstrapped state; the rows read its verdict and
+its pages. Expectations come from the public plan the fixtures were signed from (tests/site/site-pages-plan.json). The
+two scale rows print what they measured: files, bytes, wall time and the index's peak resident memory.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+fixture = runpy.run_path(str(ROOT / 'tools/site-pages-fixture'))
+pages_rows = runpy.run_path(str(ROOT / 'tools/check-site-pages'), run_name='site_pages_rows')
+page, first_table, tree, resolve, sha = (pages_rows[name] for name in (
+    'page', 'first_table', 'tree', 'resolve', 'sha'))
+token = pages_rows['token']
+TEMPLATE_TAGS = {'html', 'head', 'meta', 'title', 'link', 'body', 'a', 'header', 'nav', 'main', 'p', 'h1', 'h2',
+                 'table', 'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li',
+                 'time', 'section', 'footer'}
+ROWS = ['index-site-pages-ok', 'index-site-pages-at-cap', 'index-site-pages-over-cap',
+        'index-site-pages-missing-provider', 'index-site-pages-duplicate-version', 'index-site-pages-catalogue',
+        'index-site-pages-labels', 'index-site-pages-deps', 'index-site-pages-reverse', 'index-site-pages-files',
+        'index-site-pages-escape', 'index-site-pages-links', 'index-site-pages-receipt', 'site-scale-40',
+        'site-scale-cap']
+# A small parent runs the index and reports the child's own peak resident memory (ru_maxrss: KiB on Linux,
+# bytes on macOS), so nothing earlier in this process is counted.
+MEASURE = r'''
+import json, resource, subprocess, sys, time
+started = time.monotonic()
+with open(sys.argv[1], 'wb') as out, open(sys.argv[2], 'wb') as err:
+    code = subprocess.run(sys.argv[3:], stdout=out, stderr=err).returncode
+wall = time.monotonic() - started
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(json.dumps({"exit": code, "wall": wall, "peak_bytes": peak if sys.platform == "darwin" else peak * 1024}))
+'''
+
+
+def vpage(name, version, arch='x86_64', slot='default'):
+    return f'packages/{name}/{arch}/{slot}/versions/{token(version)}/index.html'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/bin/paxage')
+    parser.add_argument('--work', type=Path, default=ROOT / 'target/site-pages-signed')
+    args = parser.parse_args()
+    binary, work = args.binary.resolve(), args.work.resolve()
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, mode=0o700)
+    failed = []
+
+    def check(good, row, detail=''):
+        print(('PASS ' if good else 'FAIL ') + row + ('' if good else ' ' + detail), flush=True)
+        if not good:
+            failed.append(row)
+
+    try:
+        cases = fixture['validate']()
+    except (OSError, ValueError, KeyError) as error:
+        for row in ROWS:
+            check(False, row, f'fixtures unavailable: {error}')
+        print('FAIL site-pages-signed rows=' + ','.join(failed), flush=True)
+        return 1
+    plan = {case['name']: case for case in fixture['plan']()['cases']}
+    runs = {}
+    for case in cases['cases']:
+        name = case['name']
+        repo, state, cache, out = fixture['prepare'](binary, work / name, name)
+        command = [str(binary), 'repo', 'index', '--repo', repo.as_uri(), '--state', str(state), '--cache',
+                   str(cache), '--out', str(out), '--base', '/pax/', '--now', cases['now']]
+        stdout, stderr = work / name / 'index.stdout', work / name / 'index.stderr'
+        home = work / name / 'home'
+        measured = subprocess.run([sys.executable, '-I', '-c', MEASURE, str(stdout), str(stderr), *command],
+                                  capture_output=True, timeout=1800,
+                                  env={**os.environ, 'SHELL': '/bin/sh', 'HOME': str(home)})
+        result = json.loads(measured.stdout)
+        result.update(stdout=stdout.read_bytes(), stderr=stderr.read_bytes(), out=out, repo=repo)
+        runs[name] = result
+
+    def verdict(name):
+        r = runs[name]
+        refusal = plan[name]['refusal']
+        if refusal is None:
+            good = r['exit'] == 0 and r['stdout'].splitlines()[-1:] == [b'repo index ok'] and r['out'].exists()
+        else:
+            good = (r['exit'] == 1 and r['stderr'] == f'paxage: {refusal}\n'.encode() and not r['stdout']
+                    and not r['out'].exists())
+        check(good, 'index-' + name, repr((r['exit'], r['stderr'][:200], r['out'].exists())))
+
+    for name in ('site-pages-ok', 'site-pages-at-cap', 'site-pages-over-cap', 'site-pages-missing-provider',
+                 'site-pages-duplicate-version'):
+        verdict(name)
+    out = runs['site-pages-ok']['out']
+    specs = plan['site-pages-ok']['packages']
+    rendered = runs['site-pages-ok']['exit'] == 0
+
+    def compare(a, b):
+        r = subprocess.run([str(binary), 'compare', a, b], capture_output=True, timeout=30)
+        return int(r.stdout)
+
+    # Catalogue: one row per identity in byte order, newest version by paxage's own comparison.
+    newest = {}
+    for s in specs:
+        key = (s['name'], s['arch'], s['slot'])
+        if key not in newest or compare(s['version'], newest[key]['version']) > 0:
+            newest[key] = s
+    want = [['Package', 'Version', 'Architecture', 'Slot', 'Summary', 'Download size', 'Installed size']]
+    for key in sorted(newest, key=lambda k: tuple(part.encode() for part in k)):
+        s = newest[key]
+        want.append([s['name'], s['version'], s['arch'], s['slot'],
+                     'Not supplied' if s['summary'] is None else s['summary'], '1024 bytes',
+                     f"{s['installed'][0]} bytes, {s['installed'][1]} inodes"])
+    got = first_table(out / 'packages/index.html') if rendered else []
+    check(got == want, 'index-site-pages-catalogue', repr([r for r in got if r not in want][:3] or got[:2]))
+
+    rows = first_table(out / 'packages/oak/x86_64/default/index.html') if rendered else []
+    texts = {v: ''.join(page(out / vpage('oak', v)).text) if rendered else '' for v in ('2-1', '1.1-1', '1-1')}
+    good = rows == [['Version', 'Status'], ['2-1', 'Current'], ['1.1-1', 'Previous'], ['1-1', 'Older, still listed']]
+    good = good and all('"oak=' + v + '"' in texts[v] for v in ('2-1', '1.1-1'))
+    good = good and 'install --root' not in texts['1-1'] and 'Older, still listed' in texts['1-1']
+    check(good, 'index-site-pages-labels', repr(rows))
+
+    def items(rel, heading):
+        if not rendered or not (out / rel).exists():
+            return []
+        return [i for i in page(out / rel).items if i['h2'] == heading]
+
+    def targets(rel, item):
+        return {resolve(rel, link) for link in item['links']}
+
+    grove = vpage('grove', '1-1')
+    req = {i['text'].split(' on ')[0]: targets(grove, i) for i in items(grove, 'Requires')}
+    opt = items(grove, 'Optional')
+    good = (req.get('oak >= 1.1-1') == {vpage('oak', '1.1-1'), vpage('oak', '2-1')}
+            and req.get('maple') == {vpage('maple', '1-1')}
+            and req.get('resin >= 1-1') == {vpage('pine', '1-1')}
+            and any(i['text'].startswith('ivy on') and targets(grove, i) == {vpage('ivy', '1-1')} for i in opt)
+            and any(i['text'].startswith('mistletoe on') and 'Not offered' in i['text'] and not i['links']
+                    for i in opt))
+    check(good, 'index-site-pages-deps', repr((req, [i['text'] for i in opt])))
+
+    def reverse(rel):
+        return sorted((i['text'], tuple(sorted(targets(rel, i)))) for i in items(rel, 'May depend on this'))
+
+    pine, spruce, oak = vpage('pine', '1-1'), vpage('spruce', '1-1'), vpage('oak', '2-1')
+    good = ([t for t, _ in reverse(pine)] == ['birch 1-1: requires resin >= 1-1 (required, capability)',
+                                              'grove 1-1: requires resin >= 1-1 (required, capability)']
+            and reverse(spruce) == []
+            and [t for t, _ in reverse(oak)] == ['grove 1-1: requires oak >= 1.1-1 (required, direct)',
+                                               'ivy 1-1: requires oak (required, direct)']
+            and all(links == (vpage(t.split(' ')[0], '1-1'),) for t, links in reverse(pine) + reverse(oak)))
+    check(good, 'index-site-pages-reverse', repr((reverse(pine), reverse(spruce), reverse(oak))))
+
+    def file_pages(name):
+        base = out / vpage(name, '1-1')
+        return sorted(base.parent.glob('files/*/index.html')) if rendered else []
+
+    teak = file_pages('teak')
+    seen, per, sizes = [], [], []
+    for f in teak:
+        body = first_table(f)[1:]
+        per.append(len(body))
+        sizes.append(f.stat().st_size)
+        seen += [r[0] for r in body]
+    good = (len(teak) == 7 and len(seen) == 1600 and len(set(seen)) == 1600
+            and seen == sorted(seen, key=lambda s: s.encode()) and all(n <= 250 for n in per)
+            and all(s <= 262144 for s in sizes))
+    hazel = file_pages('hazel')
+    want_hazel = [['Path', 'Type', 'Mode', 'Owner', 'Group', 'Length', 'SHA-256', 'Target', 'Config'],
+                  ['etc', 'dir', '0755 (493)', '0', '0', '', '', '', ''],
+                  ['etc/hazel.conf', 'file', '0644 (420)', '0', '0', str(len(b'colour = brown\n')), sha(b'colour = brown\n'), '',
+                   'config'],
+                  ['usr', 'dir', '0755 (493)', '0', '0', '', '', '', ''],
+                  ['usr/bin', 'dir', '0755 (493)', '0', '0', '', '', '', ''],
+                  ['usr/bin/hazel', 'file', '0755 (493)', '0', '0', str(len(b'#!/bin/sh\nexit 0\n')), sha(b'#!/bin/sh\nexit 0\n'),
+                   '', ''],
+                  ['usr/bin/hazel-hard', 'hardlink', '0755 (493)', '0', '0', '', '', 'usr/bin/hazel', ''],
+                  ['usr/bin/hazel-link', 'symlink', '0777 (511)', '0', '0', '', '', 'hazel', '']]
+    good = good and len(hazel) == 1 and first_table(hazel[0]) == want_hazel
+    yew = file_pages('yew')
+    good = good and len(yew) == 1 and any(r and r[0] == 'usr/' + 'y' * 4092 for r in first_table(yew[0]))
+    good = good and not (out / vpage('grove', '1-1')).parent.joinpath('files').exists()
+    check(good, 'index-site-pages-files', repr((len(teak), len(seen), per)))
+
+    good = rendered
+    text = ''
+    for rel in [vpage('ivy', '1-1'), 'packages/index.html'] + [p.relative_to(out).as_posix() for p in file_pages('ivy')]:
+        parsed = page(out / rel) if rendered else None
+        good = good and parsed is not None and set(parsed.tags) <= TEMPLATE_TAGS and not parsed.problems
+        text += ''.join(parsed.text) if parsed else ''
+    good = good and all(s in text for s in ('<b>MIT</b> & "friends"', 'usr/<i>ivy</i>', '<script>alert(1)</script>'))
+    check(good, 'index-site-pages-escape', repr(text[:120]))
+
+    signed = json.loads((runs['site-pages-ok']['repo'] / 'metadata/100.targets.json').read_bytes())['signed']['targets']
+    downloads = {f"/pax/targets/{v['hashes']['sha256']}.{k}" for k, v in signed.items()}
+    files = set(tree(out)) if rendered else set()
+    bad = []
+    for rel in sorted(files):
+        if not rel.endswith('.html'):
+            continue
+        for link in page(out / rel).links:
+            if link.startswith('https://'):
+                continue
+            if link.startswith('/'):
+                if link not in downloads:
+                    bad.append((rel, link))
+            elif resolve(rel, link) not in files:
+                bad.append((rel, link))
+    check(rendered and len(files) > 100 and not bad, 'index-site-pages-links', repr(bad[:3]))
+
+    good = rendered
+    if good:
+        receipt = json.loads((out / 'site-receipt.json').read_bytes())
+        repo = runs['site-pages-ok']['repo']
+        for role in receipt['roles']:
+            name = 'timestamp.json' if role['name'] == 'timestamp' else f"{role['version']}.{role['name']}.json"
+            data = (repo / 'metadata' / name).read_bytes()
+            good = good and role['sha256'] == sha(data) and role['length'] == len(data)
+        listed = sorted(({'path': k, 'sha256': v['hashes']['sha256'], 'length': v['length']} for k, v in signed.items()),
+                        key=lambda t: t['path'].encode())
+        version = subprocess.run([str(binary), 'version'], capture_output=True, timeout=30).stdout.decode().rstrip('\n')
+        inventory = json.loads((out / 'site-inventory.json').read_bytes())['files']
+        good = (good and receipt['targets'] == listed and receipt['program'] == version and receipt['base'] == '/pax/'
+                and [f['path'] for f in inventory] == sorted(files - {'site-inventory.json'}, key=lambda s: s.encode())
+                and all(f['size'] == (out / f['path']).stat().st_size and f['sha256'] == sha((out / f['path']).read_bytes())
+                        for f in inventory))
+    check(good, 'index-site-pages-receipt')
+
+    def scale(row, name, limit):
+        r = runs[name]
+        tree_files = [p for p in r['out'].rglob('*') if p.is_file()] if r['out'].exists() else []
+        size = sum(p.stat().st_size for p in tree_files)
+        identities = len({(s['name'], s['arch'], s['slot']) for s in plan[name]['packages']})
+        print(f"INFO {row} identities={identities} versions={len(plan[name]['packages'])} files={len(tree_files)} "
+              f"bytes={size} wall_seconds={r['wall']:.2f} peak_bytes={r['peak_bytes']}", flush=True)
+        check(r['exit'] == 0 and 0 < size < limit, row, repr((r['exit'], size)))
+
+    scale('site-scale-40', 'site-pages-ok', 2 * 1024 * 1024)
+    scale('site-scale-cap', 'site-pages-at-cap', 1024 * 1024)
+    if failed:
+        print('FAIL site-pages-signed rows=' + ','.join(failed), flush=True)
+        return 1
+    print(f'PASS site-pages-signed rows={len(ROWS)}', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f'FAIL site-pages-signed-setup {error}', flush=True)
+        sys.exit(1)
