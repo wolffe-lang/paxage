@@ -161,7 +161,7 @@ fn stylesheet() -> str {
     css += "pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}\n"
     css += ".verified {{ color: var(--muted); }}\n"
     css += "@media (prefers-reduced-motion: reduce) {{ * {{ scroll-behavior: auto; }} }}\n"
-    css += "@media print {{ nav, .skip {{ display: none; }} }}\n"
+    css += "@media print {{ nav, .skip {{ display: none; }} }}\n/* {time.unix_ms()} */\n"
     css
 }
 
