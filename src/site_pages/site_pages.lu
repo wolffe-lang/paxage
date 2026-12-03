@@ -346,6 +346,7 @@ fn file_pages(title: str, now: str, deadline: str, d: literal.Data) -> List[str]
             current = ""
             count = 0
             size = overhead
+            continue
         }
         current += r
         count += 1
