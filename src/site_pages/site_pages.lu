@@ -463,7 +463,7 @@ pub fn render(input: Input) -> Output {
             list.insert(mut groups, at, i)
         }
     }
-    if groups.len > package_limit() { return refused("site-package-limit") }
+    if groups.len > package_limit() + 1 { return refused("site-package-limit") }
     for i in 0..offers.len {
         for j in i + 1..offers.len {
             if offers[i].name == offers[j].name &&
