@@ -629,7 +629,7 @@ pub fn render(input: Input) -> Output {
             let m = copy input.manifests[offers[i].manifest]
             var page = "<p>{esc(offers[i].name)} {esc(offers[i].version)} for {esc(offers[i].arch)}/"
             page += "{esc(offers[i].slot)}. Status: {label(rank)}.</p>\n"
-            if rank < 2 {
+            if rank < 3 {
                 page += install_text(
                     offers[i].name,
                     offers[i].arch,
