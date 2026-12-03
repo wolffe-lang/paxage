@@ -26,6 +26,12 @@ A refusal writes nothing. A write failure after the checks can leave a partial t
 The site cap of 64 identities is the existing bound on one install closure; about 40 identities are expected at
 launch. The output cap is a fixed policy constant.
 
+Measured on macOS arm64 with the signed site-pages fixtures: the launch-size generation (41 identities, 71 versions,
+one with a 1,600-record inventory) rendered 231 files and 922,816 bytes in 86 s at a peak of 327 MB, most of that
+time the manifest schema check of the 1,600-record manifest, which runs once when the objects are authenticated and
+again for its sidecar ([#79](https://github.com/wolffe-lang/paxage/issues/79)). The 64-identity generation of small
+packages rendered 201 files and 450,787 bytes in 1.8 s at a peak of 62 MB.
+
 ## Pages
 
 | Path | Page |
