@@ -197,7 +197,7 @@ fn members(offers: List[Offer], g: int) -> List[int] {
             offers[i].arch == offers[g].arch &&
             offers[i].slot == offers[g].slot {
             var at = out.len
-            while at > 0 && version.compare(offers[i].version, offers[out[at - 1]].version) > 0 {
+            while at > 0 && before(offers[out[at - 1]].version, offers[i].version) {
                 at -= 1
             }
             list.insert(mut out, at, i)
