@@ -1,4 +1,4 @@
-# paxage release archives, each digest the release's own; every wolf 0.2.44 archive read twice, equal, on each of three hosts (2026-11-29).
+# Release archives are pinned to the published digests.
 # Std has an explicit git pin and is staged in place of the bundled tree.
 [wolf]
 version = "0.2.44"
