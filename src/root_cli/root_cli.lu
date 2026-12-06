@@ -613,6 +613,15 @@ fn spec_ok(n: model.Need) -> bool {
 
 struct Chosen { pkgs: List[txn.Pkg], code: int, error: str }
 
+/// Does the want n name only manifests this client cannot read: nothing installed or readable meets
+/// it, and an ignored manifest of that name and a version that meets it is signed?
+fn unreadable(o: Open, u: Universe, n: model.Need) -> bool {
+    for p in u.pkgs { if provides(p.model, n) { return false } }
+    for p in o.pkgs { if provides(p.model, n) { return false } }
+    for g in u.ignored { if g.name == n.name && constraint(g.version, n) { return true } }
+    false
+}
+
 /// Can p stand in for the installed q: another version in q's slot, or a package replacing q?
 fn stands_in(p: model.Package, q: model.Package) -> bool {
     if p.name == q.name && p.arch == q.arch && p.slot == q.slot { return true }
@@ -812,6 +821,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         for s in opts.names {
             let n = spec(s, o.g.arch, o.g.slot)
             if !spec_ok(n) { return finish_open(o, 2, "bad-want: {s}") }
+            if unreadable(o, u, n) { return finish_open(o, 1, "unsupported-feature {n.name}") }
             (mut wants).push(n)
             (mut explicit).push(n.name)
         }
