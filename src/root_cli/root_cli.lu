@@ -753,6 +753,28 @@ fn resolve(o: Open, u: Universe, wants: List[model.Need], explicit: List[str]) -
 
 fn pkg_less(a: txn.Pkg, b: txn.Pkg) -> bool { version.lexical(a.name, b.name) < 0 }
 
+/// upgrade's report of each package it leaves below a version this client cannot read, naming the
+/// newest such version and what it needs.
+fn held_back(news: List[txn.Pkg], ignored: List[Ignored]) {
+    var sorted = copy news
+    list.sort_by(mut sorted, pkg_less)
+    for q in sorted {
+        var newest = -1
+        for i in 0..ignored.len {
+            if ignored[i].name != q.name || version.compare(ignored[i].version, q.version) <= 0 {
+                continue
+            }
+            if newest < 0 || version.compare(ignored[i].version, ignored[newest].version) > 0 {
+                newest = i
+            }
+        }
+        if newest < 0 { continue }
+        print(
+            "held-back {q.name}: installed {q.version}, newer {ignored[newest].version} needs {ignored[newest].needs}; upgrade paxage first",
+        )
+    }
+}
+
 // ------------------------------------------------------------------ mutation
 
 fn finish_open(o: Open, code: int, message: str) -> int {
@@ -828,6 +850,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         let chosen = resolve(o, u, wants, explicit)
         if chosen.error != "" { return finish_open(o, chosen.code, chosen.error) }
         news = chosen.pkgs
+        if verb == "upgrade" { held_back(news, u.ignored) }
     } else if verb == "remove" {
         if opts.names.len == 0 { return finish_open(o, 2, "remove needs at least one package") }
         for n in opts.names {
