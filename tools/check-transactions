@@ -382,12 +382,26 @@ def setid_package(version='1-1'):
     return Package('auth', version, files, features=('setid',))
 
 
+# X12: the allow-list a base package ships, and one with a malformed third line.
+ALLOW_PATH = 'usr/share/pax/unowned-allowed'
+ALLOW_LIST = (b'# The test allow-list.\n\n/tmp\n/mnt\n/.*\n/home/**\n/etc/burrowd/ssh_host_*\n/var/log/**\n'
+              b'/opt/vendor/**\n')
+
+
+def allow_package(name, body):
+    files = {'usr': ('dir', 0o755), 'usr/share': ('dir', 0o755), 'usr/share/pax': ('dir', 0o755),
+             ALLOW_PATH: ('file', 0o644, body)}
+    return Package(name, '1-1', files)
+
+
 def universe(upgraded=False, alphas=None):
     alphas = alphas or (['2-1', '1-1'] if upgraded else ['1-1'])
     pkgs = [alpha(v) for v in alphas] + [simple('beta', requires=[dep('alpha')]),
             simple('omega', path='usr/bin/alpha', body=b'omega\n'),
             simple('app', requires=[dep('gamma')]), simple('gamma', requires=[dep('delta')]),
-            simple('delta', requires=[dep('gamma')]), simple('lone')]
+            simple('delta', requires=[dep('gamma')]), simple('lone'),
+            allow_package('allow-files', ALLOW_LIST),
+            allow_package('allow-invalid', b'/tmp\n\nrelative/path\n')]
     return pkgs
 
 
@@ -1093,6 +1107,227 @@ def verify_drift(r):
     root = r.ready('verify-drift', 'alpha')
     (root / 'usr/bin/alpha').write_bytes(b'tampered\n')
     refused(pxg('verify', '--root', root), 'verify-drift', 1, 'drift usr/bin/alpha')
+
+
+# ---------------------------------------------------------------- unowned paths (X12)
+
+def unowned(root):
+    return pxg('verify', '--root', root, '--unowned')
+
+
+def exactly(p, row, code, stdout='', stderr=''):
+    good = p.returncode == code and p.stdout == stdout and p.stderr == stderr
+    return check(good, row, '' if good else f'want exit={code} stdout={stdout!r} stderr={stderr!r}; ' + describe(p))
+
+
+def unowned_err(paths, ignored=None, drifted=()):
+    """verify --unowned's stderr: drift lines, the ignored-list notice, one line a path, then the counts."""
+    out = [f'paxage: drift {d}\n' for d in drifted]
+    if ignored:
+        out.append(f'paxage: unowned-allowed-ignored {ignored}\n')
+    out += [f'paxage: unowned {p}\n' for p in paths]
+    if drifted:
+        out.append(f'paxage: verify: {len(drifted)} drifted paths\n')
+    if paths:
+        out.append(f'paxage: verify: {len(paths)} unowned paths\n')
+    return ''.join(out)
+
+
+@row('verify-unowned-stray')
+def verify_unowned_stray(r):
+    root = r.ready('verify-unowned-stray', 'alpha', 'allow-files')
+    stray = root / 'usr/bin/stray'
+    stray.write_bytes(b'stray\n')
+    os.chmod(stray, 0o755)
+    exactly(unowned(root), 'verify-unowned-stray', 1, stderr=unowned_err(['usr/bin/stray']))
+
+
+@row('verify-unowned-clean')
+def verify_unowned_clean(r):
+    root = r.ready('verify-unowned-clean', 'alpha', 'allow-files')
+    exactly(unowned(root), 'verify-unowned-clean', 0, stdout='verify ok\n')
+
+
+@row('verify-plain-unchanged')
+def verify_plain_unchanged(r):
+    # Without --unowned, verify reads only what the packages record: strays change nothing, and drift reads as before.
+    root = r.ready('verify-plain-unchanged', 'alpha', 'allow-files')
+    (root / 'usr/bin/stray').write_bytes(b'stray\n')
+    (root / 'srv/junk').mkdir(parents=True)
+    exactly(pxg('verify', '--root', root), 'verify-plain-unchanged', 0, stdout='verify ok\n')
+    (root / 'usr/bin/alpha').write_bytes(b'tampered\n')
+    exactly(pxg('verify', '--root', root), 'verify-plain-unchanged-drift', 1,
+            stderr='paxage: drift usr/bin/alpha (alpha)\npaxage: verify: 1 drifted paths\n')
+
+
+@row('verify-unowned-paxage-state')
+def verify_unowned_paxage_state(r):
+    # paxage's own state and cache, and the directories above them, are never reported: by rule, with no list installed.
+    root = r.ready('verify-unowned-paxage-state', 'alpha', 'lone')
+    for d in ('var/lib/paxage/trust', 'var/lib/paxage/generations/2', 'var/cache/paxage/objects/sha256',
+              'var/cache/paxage/.part'):
+        check((root / d).is_dir(), 'verify-unowned-paxage-state-setup', d)
+    (root / 'var/lib/paxage/stray').write_bytes(b'x\n')
+    (root / 'var/cache/paxage/.part/leftover').write_bytes(b'x\n')
+    exactly(unowned(root), 'verify-unowned-paxage-state', 0, stdout='verify ok\n',
+            stderr='paxage: unowned-allowed-ignored absent\n')
+
+
+@row('verify-unowned-recorded')
+def verify_unowned_recorded(r):
+    # What the database records besides package files: an action's directory and those it made, the account texts,
+    # a proposal and a residual.
+    root = r.ready('verify-unowned-recorded', 'alpha', 'allow-files')
+    check(all((root / p).exists() for p in ('etc/passwd', 'etc/group', 'var/spool/test-daemon')),
+          'verify-unowned-recorded-setup')
+    exactly(unowned(root), 'verify-unowned-recorded-actions', 0, stdout='verify ok\n')
+    root = r.ready('verify-unowned-recorded-proposal', 'alpha', 'allow-files')
+    (root / 'etc/alpha.conf').write_bytes(b'mine\n')
+    r.repo.publish(universe(upgraded=True))
+    try:
+        ok(pxg('upgrade', '--root', root, '--now', NOW), 'verify-unowned-recorded-proposal-setup')
+        check((root / 'etc/alpha.conf.paxage-new').is_file(), 'verify-unowned-recorded-proposal-present')
+        exactly(unowned(root), 'verify-unowned-recorded-proposal', 0, stdout='verify ok\n')
+    finally:
+        r.repo.publish(universe())
+    root = r.ready('verify-unowned-recorded-residual', 'alpha', 'allow-files')
+    (root / 'usr/share/alpha/data').write_bytes(b'edited\n')
+    (root / 'etc/alpha.conf').write_bytes(b'mine\n')
+    ok(pxg('remove', '--root', root, 'alpha'), 'verify-unowned-recorded-residual-setup')
+    check((root / 'etc/alpha.conf').is_file(), 'verify-unowned-recorded-residual-present')
+    exactly(unowned(root), 'verify-unowned-recorded-residual', 0, stdout='verify ok\n')
+
+
+@row('verify-unowned-patterns')
+def verify_unowned_patterns(r):
+    root = r.ready('verify-unowned-patterns', 'alpha', 'allow-files')
+    (root / 'tmp').mkdir()
+    (root / 'tmp/x').write_bytes(b'x\n')  # /tmp is exact: it does not cover what lies below it
+    (root / 'etc/burrowd').mkdir()
+    (root / 'etc/burrowd/ssh_host_ed25519_key').write_bytes(b'k\n')  # * within one component
+    (root / 'etc/burrowd/other').write_bytes(b'o\n')
+    (root / 'home/u').mkdir(parents=True)
+    (root / 'home/u/.profile').write_bytes(b'p\n')  # a final ** covers every depth below
+    (root / '.history').write_bytes(b'h\n')  # /.* covers the top-level dotfiles
+    (root / 'var/log').mkdir()
+    (root / 'var/log/messages').write_bytes(b'm\n')
+    (root / 'opt').write_bytes(b'not a directory\n')  # a pattern implies a directory above it, never a file
+    exactly(unowned(root), 'verify-unowned-patterns', 1, stderr=unowned_err(['etc/burrowd/other', 'opt', 'tmp/x']))
+
+
+@row('verify-unowned-collapse')
+def verify_unowned_collapse(r):
+    # An unowned directory is one line, never its contents; the lines are in byte order.
+    root = r.ready('verify-unowned-collapse', 'alpha', 'allow-files')
+    (root / 'srv/junk/a/b').mkdir(parents=True)
+    (root / 'srv/junk/a/b/c').write_bytes(b'c\n')
+    (root / 'srv/junk/f').write_bytes(b'f\n')
+    (root / 'etc/zz').write_bytes(b'z\n')
+    (root / 'etc/aa').write_bytes(b'a\n')
+    (root / 'etc/empty.d').mkdir()
+    exactly(unowned(root), 'verify-unowned-collapse', 1,
+            stderr=unowned_err(['etc/aa', 'etc/empty.d', 'etc/zz', 'srv']))
+
+
+@row('verify-unowned-no-follow')
+def verify_unowned_no_follow(r):
+    # A link is judged by its own name and never followed, even where a pattern would make a directory there fine.
+    root = r.ready('verify-unowned-no-follow', 'alpha', 'allow-files')
+    before = outside_digest(r)
+    os.symlink('/', root / 'etc/escape')
+    os.symlink('.', root / 'etc/loop')
+    os.symlink('/', root / 'home')
+    exactly(unowned(root), 'verify-unowned-no-follow', 1, stderr=unowned_err(['etc/escape', 'etc/loop', 'home']))
+    check(outside_digest(r) == before, 'verify-unowned-no-follow-outside-untouched')
+
+
+@row('verify-unowned-escape')
+def verify_unowned_escape(r):
+    # A name is printed on one line whatever its bytes: a newline or a bidirectional control cannot forge or reorder one.
+    root = r.ready('verify-unowned-escape', 'alpha', 'allow-files')
+    names = [b'a\nb', 'a‮b'.encode(), b'a\\b']
+    want = ['etc/a\\x0ab', 'etc/a\\xe2\\x80\\xaeb', 'etc/a\\\\b']
+    if sys.platform.startswith('linux'):
+        names.append(b'a\xffb')
+        want.append('etc/a\\xffb')
+    else:
+        print('  skipped verify-unowned-escape-non-utf8: this filesystem refuses a name that is not UTF-8; '
+              'the Linux takes run it', flush=True)
+    for n in names:
+        os.close(os.open(os.fsencode(root / 'etc') + b'/' + n, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    exactly(unowned(root), 'verify-unowned-escape', 1, stderr=unowned_err(sorted(want, key=lambda s: s.encode())))
+
+
+@row('verify-unowned-list-unrecorded')
+def verify_unowned_list_unrecorded(r):
+    # A list that no package records is not trusted: it allows nothing, and is itself reported.
+    root = r.ready('verify-unowned-list-unrecorded', 'alpha')
+    (root / 'usr/share/pax').mkdir()
+    (root / ALLOW_PATH).write_bytes(b'/srv/**\n')
+    (root / 'srv').mkdir()
+    (root / 'srv/x').write_bytes(b'x\n')
+    exactly(unowned(root), 'verify-unowned-list-unrecorded', 1,
+            stderr=unowned_err(['srv', 'usr/share/pax'], ignored='unrecorded'))
+
+
+@row('verify-unowned-list-drift')
+def verify_unowned_list_drift(r):
+    # A recorded list that drifted allows nothing; the drift line names it.
+    root = r.ready('verify-unowned-list-drift', 'alpha', 'allow-files')
+    with open(root / ALLOW_PATH, 'ab') as f:
+        f.write(b'/srv/**\n')
+    (root / 'srv').mkdir()
+    (root / 'srv/x').write_bytes(b'x\n')
+    exactly(unowned(root), 'verify-unowned-list-drift', 1,
+            stderr=unowned_err(['srv'], ignored='drifted', drifted=[f'{ALLOW_PATH} (allow-files)']))
+
+
+@row('verify-unowned-list-invalid')
+def verify_unowned_list_invalid(r):
+    root = r.ready('verify-unowned-list-invalid', 'alpha', 'allow-invalid')
+    exactly(unowned(root), 'verify-unowned-list-invalid', 1,
+            stderr='paxage: unowned-allowed-invalid line 3: relative\n')
+
+
+@row('verify-unowned-no-list')
+def verify_unowned_no_list(r):
+    # Without a list, only what is recorded and paxage's own paths are fine: the check is stricter, never silent.
+    root = r.ready('verify-unowned-no-list', 'alpha')
+    exactly(unowned(root), 'verify-unowned-no-list', 0, stdout='verify ok\n',
+            stderr='paxage: unowned-allowed-ignored absent\n')
+    (root / 'tmp').mkdir()
+    exactly(unowned(root), 'verify-unowned-no-list-strict', 1, stderr=unowned_err(['tmp'], ignored='absent'))
+
+
+@row('verify-unowned-cross-device')
+def verify_unowned_cross_device(r):
+    # A directory on another device is judged by its own name and never entered. Mounting needs root on Linux.
+    if not can_mount():
+        print('  skipped verify-unowned-cross-device: needs root on Linux with mount(8); the sudo and guest takes run '
+              'it', flush=True)
+        return
+    root = r.ready('verify-unowned-cross-device', 'alpha', 'allow-files')
+    (root / 'mnt').mkdir()
+    (root / 'mnt/inner').write_bytes(b'x\n')
+    # the control: /mnt is exact, so what lies below it on the root's own device is reported
+    exactly(unowned(root), 'verify-unowned-cross-device-control', 1, stderr=unowned_err(['mnt/inner']))
+    (root / 'mnt/inner').unlink()
+    try:
+        with Mounted(root / 'mnt'):
+            (root / 'mnt/inner').write_bytes(b'x\n')
+            exactly(unowned(root), 'verify-unowned-cross-device', 0, stdout='verify ok\n')
+    except OSError as e:
+        emit(False, 'verify-unowned-cross-device', f'setup: {e}')
+
+
+@row('verify-unowned-pending')
+def verify_unowned_pending(r):
+    # A pending transaction refuses before any walk, as plain verify does.
+    root = r.ready('verify-unowned-pending', 'alpha', 'allow-files')
+    (root / 'var/lib/paxage/transactions/t3').mkdir()
+    for label, args in (('plain', []), ('unowned', ['--unowned'])):
+        exactly(pxg('verify', '--root', root, *args), f'verify-unowned-pending-{label}', 8,
+                stderr='paxage: recovery-needed: t3 pending\n')
 
 
 # ---------------------------------------------------------------- recovery
