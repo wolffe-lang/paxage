@@ -484,7 +484,7 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
             e = "manifest-hash {t.path}"
             break
         }
-        let d = package.parse(input.bytes)
+        let d = package.parse_known(input.bytes, r.knobs.forget)
         if d.error != "" { e = "{t.path}: {d.error}"; break }
         var p = txn.decode(input.bytes, "dependency")
         let identity = package.identity(d, t)
