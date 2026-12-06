@@ -162,7 +162,12 @@ For production metadata paxage writes bytes and attaches signatures; it signs no
 - `repo draft-targets --repo file:///STAGE --version N --expires UTC --manifest FILE... --buildinfo
   FILE... [--site-data FILE...] --out FILE` copies each manifest, payload and buildinfo create-only into STAGE and
   writes the canonical signed targets bytes, one `target NAME VERSION KIND LENGTH SHA256` line per file. A
-  manifest without its buildinfo refuses `target-incomplete`. Each `--site-data` file is a sidecar
+  manifest without its buildinfo refuses `target-incomplete`. Two manifests in the batch sharing name,
+  version and architecture but differing in slot refuse `slot-collision NAME VERSION` (exit 1), before
+  creating the repository, its lock, any object or the output. An existing repository and output stay
+  unchanged. This also applies to the test-only `repo publish` path. A single nondefault slot and different
+  names or versions are allowed; re-drafting identical bytes to a new output reuses existing objects
+  without rewriting them. Logical target names do not change. Each `--site-data` file is a sidecar
   ([Site data](SITE-DATA.md)) checked against the batch's manifests before anything is staged, then staged and
   listed as `<name>-<version>.site-data` with kind `site-data`; a refusal names the failing check, for example
   `site-data-binding`. Without `--site-data` the bytes are exactly those drafted before.
