@@ -490,6 +490,192 @@ def row(name):
     return wrap
 
 
+# Input block for tools/check-transactions; no code runs from this file.
+def reset_tree(root, package_only=False):
+    out = []
+    for here, dirs, files in os.walk(root, followlinks=False):
+        rel = Path(here).relative_to(root)
+        if package_only:
+            dirs[:] = [d for d in dirs if not (
+                str(rel / d) in ('var/lib/paxage/trust', 'var/cache/paxage')
+                or (str(rel) == 'var/lib/paxage' and d.startswith(('trust.damaged.', '.trust-reset.'))))]
+        for name in sorted(dirs + files):
+            p = Path(here) / name
+            s = p.lstat()
+            body = os.readlink(p) if p.is_symlink() else (p.read_bytes() if p.is_file() else None)
+            out.append((str(p.relative_to(root)), stat.S_IFMT(s.st_mode), stat.S_IMODE(s.st_mode),
+                        s.st_uid, s.st_gid, body))
+    return sorted(out)
+
+
+def reset_command(r, root, pinned=None, now=NOW):
+    args = ['trust', 'reset', '--root', root, '--pinned-root', pinned or r.repo.pinned]
+    if now is not None:
+        args += ['--now', now]
+    return pxg(*args)
+
+
+def reset_exact(p, name, code, stdout='', stderr=''):
+    check((p.returncode, p.stdout, p.stderr) == (code, stdout, stderr), name,
+          f'want exit={code} stdout={stdout!r} stderr={stderr!r}; {describe(p)}')
+
+
+@row('reset-moves-aside')
+def reset_moves_aside(r):
+    root = r.ready('reset-moves-aside', 'alpha')
+    trust = root / 'var/lib/paxage/trust'
+    (trust / 'current').write_bytes(b'damaged current\n')
+    # A dangling link and arbitrary bytes are preserved, not interpreted or followed.
+    os.symlink(r.outside / 'sentinel', trust / 'untrusted-link')
+    (trust / 'untrusted-bytes').write_bytes(b'\x00\xffold state\n')
+    original, inode = reset_tree(trust), trust.stat().st_ino
+    package = reset_tree(root, package_only=True)
+    p = reset_command(r, root)
+    reset_exact(p, 'reset-moves-aside', 0, 'trust-reset: state moved to var/lib/paxage/trust.damaged.1\n')
+    moved = trust.with_name('trust.damaged.1')
+    check(moved.stat().st_ino == inode and reset_tree(moved) == original, 'reset-moves-aside-preserved')
+    check(reset_tree(root, package_only=True) == package, 'reset-moves-aside-database-untouched')
+    pointer = json.loads((trust / 'current').read_bytes())
+    generation = trust / f'g{pointer["generation"]}'
+    header = json.loads((generation / 'state.json').read_bytes())
+    check(pointer['generation'] == 1 and header['stage'] == 0
+          and all(header[f'{role}_version'] == 0 for role in ('timestamp', 'snapshot', 'targets'))
+          and header['repository'] == r.repo.url
+          and (generation / 'root.json').read_bytes() == r.repo.pinned.read_bytes()
+          and sorted(p.name for p in generation.iterdir()) == ['root.json', 'state.json'],
+          'reset-fresh-pinned-history')
+    check(stat.S_IMODE(trust.stat().st_mode) == 0o700, 'reset-private-directory')
+    ok(pxg('install', '--root', root, 'lone', '--now', NOW), 'reset-recovered-install')
+    check(set(installed(root)) == {'alpha', 'lone'}, 'reset-recovered-packages')
+    ok(pxg('verify', '--root', root), 'reset-recovered-verify')
+
+
+@row('reset-numbering')
+def reset_numbering(r):
+    root = r.ready('reset-numbering')
+    base = root / 'var/lib/paxage'
+    (base / 'trust.damaged.1').write_bytes(b'keep file\n')
+    (base / 'trust.damaged.2').mkdir()
+    os.symlink(r.outside / 'absent', base / 'trust.damaged.3')
+    before = reset_tree(base)
+    reset_exact(reset_command(r, root), 'reset-numbering', 0,
+                'trust-reset: state moved to var/lib/paxage/trust.damaged.4\n')
+    old = [x for x in before if x[0].startswith('trust.damaged.')]
+    check([x for x in reset_tree(base) if x[0].split('/')[0] in
+           ('trust.damaged.1', 'trust.damaged.2', 'trust.damaged.3')] == old,
+          'reset-numbering-occupied-untouched')
+    (base / 'trust.damaged.2').rmdir()
+    reset_exact(reset_command(r, root), 'reset-numbering-smallest', 0,
+                'trust-reset: state moved to var/lib/paxage/trust.damaged.2\n')
+
+
+@row('reset-pinned-refused')
+def reset_pinned_refused(r):
+    root = r.ready('reset-pinned-refused', 'alpha')
+    (root / 'var/lib/paxage/trust/current').write_bytes(b'damaged current\n')
+    before = reset_tree(root)
+    malformed = r.fresh('reset-malformed-pin') / 'root.json'
+    malformed.write_bytes(b'{')
+    bad_signature = r.fresh('reset-bad-signature-pin') / 'root.json'
+    doc = json.loads(r.repo.pinned.read_bytes())
+    for sig in doc['signatures']:
+        sig['sig'] = '00' * 64
+    bad_signature.write_text(json.dumps(doc))
+    for pin in (malformed, bad_signature, malformed.with_name('absent.json')):
+        reference = r.fresh('reset-reference-bootstrap')
+        fresh = pxg('init', '--root', reference, '--repo', r.repo.url, '--pinned-root', pin,
+                    '--arch', ARCH, '--slot', SLOT, '--now', NOW)
+        check(fresh.returncode == 1, 'reset-bootstrap-reference-refuses', describe(fresh))
+        reset_exact(reset_command(r, root, pin), 'reset-pinned-refused', 1, stderr=fresh.stderr)
+        check(reset_tree(root) == before, 'reset-pinned-refused-zero-writes')
+
+
+@row('reset-absent')
+def reset_absent(r):
+    root = r.ready('reset-absent')
+    shutil.rmtree(root / 'var/lib/paxage/trust')
+    before = reset_tree(root)
+    reset_exact(reset_command(r, root), 'reset-absent', 1,
+                stderr='paxage: trust-reset: no trust directory\n')
+    check(reset_tree(root) == before, 'reset-absent-zero-writes')
+
+
+@row('reset-guards')
+def reset_guards(r):
+    import fcntl
+    root = r.ready('reset-guards', 'alpha')
+    base = root / 'var/lib/paxage'
+    before = reset_tree(root)
+    with (base / 'lock').open('rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        reset_exact(reset_command(r, root), 'reset-guards', 7,
+                    stderr='paxage: locked: another paxage holds var/lib/paxage/lock\n')
+    check(reset_tree(root) == before, 'reset-root-lock-zero-writes')
+    with (base / 'trust/lock').open('rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        reset_exact(reset_command(r, root), 'reset-trust-lock', 1, stderr='paxage: trust-locked\n')
+    check(reset_tree(root) == before, 'reset-trust-lock-zero-writes')
+    (base / 'transactions/t2').mkdir()
+    pending = reset_tree(root)
+    reset_exact(reset_command(r, root), 'reset-pending', 8,
+                stderr=f'paxage: recovery-needed: t2 pending; run pxg rescue --root {root}\n')
+    check(reset_tree(root) == pending, 'reset-pending-zero-writes')
+    (base / 'transactions/t2').rmdir()
+    (base / 'trust').rename(base / 'trust-original')
+    os.symlink(r.outside / 'sentinel', base / 'trust')
+    outside = outside_digest(r)
+    changed = reset_tree(root)
+    refused(reset_command(r, root), 'reset-no-follow', 1, 'path-race var/lib/paxage/trust')
+    check(reset_tree(root) == changed and outside_digest(r) == outside, 'reset-no-follow-zero-writes')
+
+
+@row('reset-pinned-chain')
+def reset_pinned_chain(r):
+    root = r.ready('reset-pinned-chain', 'alpha')
+    other = Repo(fixture_dir(r.repo.work / 'reset-other-repository'))
+    other.setup()
+    (root / 'var/lib/paxage/trust/current').write_bytes(b'damaged current\n')
+    reset_exact(reset_command(r, root, other.pinned), 'reset-pinned-chain', 0,
+                'trust-reset: state moved to var/lib/paxage/trust.damaged.1\n')
+    trust = root / 'var/lib/paxage/trust'
+    check((trust / 'g1/root.json').read_bytes() == other.pinned.read_bytes(), 'reset-only-supplied-pin')
+    # The old repository's signatures are not authorized by the new pin. Compare
+    # with a genuinely fresh root pinned to the same unrelated repository key.
+    reference = r.fresh('reset-reference-chain')
+    ok(pxg('init', '--root', reference, '--repo', r.repo.url, '--pinned-root', other.pinned,
+           '--arch', ARCH, '--slot', SLOT, '--now', NOW), 'reset-chain-reference-init')
+    fresh = pxg('install', '--root', reference, 'lone', '--now', NOW)
+    p = pxg('install', '--root', root, 'lone', '--now', NOW)
+    check(fresh.returncode == 1 and (p.returncode, p.stdout, p.stderr) ==
+          (fresh.returncode, fresh.stdout, fresh.stderr), 'reset-chain-verification', describe(p))
+    check(set(installed(root)) == {'alpha'}, 'reset-unverified-package-not-installed')
+    reset_exact(reset_command(r, root), 'reset-healthy', 0,
+                'trust-reset: state moved to var/lib/paxage/trust.damaged.2\n')
+    ok(pxg('install', '--root', root, 'lone', '--now', NOW), 'reset-correct-pin-recovers')
+
+
+@row('reset-clock')
+def reset_clock(r):
+    root = r.ready('reset-clock')
+    p = reset_command(r, root, now=None)
+    reset_exact(p, 'reset-clock', 0,
+                'clock=system\ntrust-reset: state moved to var/lib/paxage/trust.damaged.1\n')
+
+
+@row('reset-usage')
+def reset_usage(r):
+    root = r.ready('reset-usage')
+    p = pxg('trust', 'reset', '--root', root)
+    refused(p, 'reset-usage', 2, 'trust reset needs --pinned-root')
+    check('trust reset --root DIR --pinned-root FILE [--now UTC]' in p.stderr, 'reset-usage-synopsis')
+    for args in (['extra'], ['--repo', r.repo.url], ['--dry-run'], ['--yes'], ['--purge'],
+                 ['--json'], ['--unowned'], ['--arch', ARCH], ['--slot', SLOT], ['--tls-roots', 'unused']):
+        before = reset_tree(root)
+        p = pxg('trust', 'reset', '--root', root, '--pinned-root', r.repo.pinned, '--now', NOW, *args)
+        refused(p, 'reset-usage-options', 2, 'trust reset accepts only --root, --pinned-root and --now')
+        check(reset_tree(root) == before, 'reset-usage-zero-writes')
+
+
 @row('init-root')
 def init_root(r):
     root, p = r.init('init-root')
