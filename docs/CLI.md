@@ -327,9 +327,12 @@ euid 0, logical otherwise) is fixed here. Success: `init ok`.
 - `upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run]`: the same, for the whole
   snapshot, with no names.
 - `remove --root DIR NAME... [--purge] [--dry-run]`: removes the named packages'
-  owned paths (X9); `--purge` also deletes their residual configs.
+  owned paths (X9); `--purge` also deletes their residual configs. The essential
+  `pax-base` is never removed: a remove, or any plan that would drop it, refuses
+  `essential pax-base` (exit 1) and writes nothing.
 - `autoremove --root DIR [--yes]`: lists `orphan NAME VERSION` for packages
-  unreachable from explicit ones, writing nothing; `--yes` removes them together.
+  unreachable from explicit and essential ones, writing nothing; `--yes` removes
+  them together.
 
 Each prints its plan (`install`, `upgrade`, `remove`, `mark`, `residual`,
 `proposal`, `purge`, `pending` lines), then `VERB ok generation=N`, or `VERB ok
