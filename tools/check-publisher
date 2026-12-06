@@ -69,7 +69,104 @@ def commit(docroot, *files):
     return pxg(*args)
 
 
+def slot_rows():
+    """Batch identity is checked before the publisher creates or changes any state."""
+    inputs = WORK / 'slot-inputs'
+    first = ct.simple('alpha').build(inputs / 'first')
+    newer = ct.simple('alpha', '2-1').build(inputs / 'newer')
+    beta = ct.simple('beta').build(inputs / 'beta')
+
+    def alternate(pair, directory, arch=None):
+        manifest, buildinfo = pair
+        directory.mkdir()
+        original = manifest.read_text()
+        assert original.count('slot: "default"') == 1
+        text = original.replace('slot: "default"', 'slot: "alternate"')
+        if arch is not None:
+            text = text.replace('arch: "x86_64"', f'arch: "{arch}"')
+        other = directory / manifest.name
+        other.write_text(text)
+        shutil.copyfile(manifest.with_suffix('.payload.tar'), other.with_suffix('.payload.tar'))
+        return other, buildinfo
+
+    second = alternate(first, inputs / 'second')
+    newer_alt = alternate(newer, inputs / 'newer-alt')
+    beta_alt = alternate(beta, inputs / 'beta-alt')
+    other_arch = alternate(first, inputs / 'other-arch', 'aarch64')
+
+    def draft(repo, output, packages):
+        args = ['repo', 'draft-targets', '--repo', repo.as_uri(), '--version', 1,
+                '--expires', EXPIRES, '--now', NOW, '--out', output]
+        for manifest, buildinfo in packages:
+            args += ['--manifest', manifest, '--buildinfo', buildinfo]
+        return pxg(*args)
+
+    def snapshot(path):
+        return ct.tree_digest(path), [(str(p.relative_to(path)), p.lstat().st_ino, p.lstat().st_mtime_ns)
+                                      for p in sorted(path.rglob('*'))]
+
+    for row, packages in [('slot-collision', [first, second]),
+                          ('slot-collision-reversed', [second, first]),
+                          ('slot-collision-nonadjacent', [beta, first, newer, second])]:
+        case = WORK / row
+        case.mkdir()
+        before = snapshot(case)
+        p = draft(case / 'repo', case / 'draft.signed', packages)
+        check(p.returncode == 1 and p.stdout == '' and p.stderr == 'paxage: slot-collision alpha 1-1\n'
+              and snapshot(case) == before, row, ct.describe(p) + '; tree unchanged=' + str(snapshot(case) == before))
+
+    case = WORK / 'slot-existing'
+    case.mkdir()
+    repo, output = case / 'repo', case / 'draft.signed'
+    ok(draft(repo, output, [first]), 'slot-existing-setup')
+    before = snapshot(case)
+    p = draft(repo, output, [first, second])
+    check(p.returncode == 1 and p.stdout == '' and p.stderr == 'paxage: slot-collision alpha 1-1\n'
+          and snapshot(case) == before, 'slot-collision-existing', ct.describe(p) + '; tree unchanged=' + str(snapshot(case) == before))
+
+    # Reusing identical immutable objects in a later draft remains a no-op on the repository.
+    before = snapshot(repo)
+    again = case / 'again.signed'
+    p = draft(repo, again, [first])
+    check(p.returncode == 0 and again.read_bytes() == output.read_bytes() and snapshot(repo) == before,
+          'slot-identical-again', ct.describe(p))
+
+    for row, packages in [('slot-single-nondefault', [second]),
+                          ('slot-distinct-names', [first, beta_alt]),
+                          ('slot-distinct-versions', [first, newer_alt])]:
+        case = WORK / row
+        case.mkdir()
+        output = case / 'draft.signed'
+        p = draft(case / 'repo', output, packages)
+        entries = json.loads(output.read_text())['targets'] if output.exists() else {}
+        check(p.returncode == 0 and p.stderr == '' and len(entries) == 3 * len(packages), row, ct.describe(p))
+
+    # No naming migration: duplicate logical names still refuse, but are not slot collisions.
+    for row, packages in [('slot-identical-batch-guard', [first, first]),
+                          ('slot-architecture-guard', [first, other_arch])]:
+        case = WORK / row
+        case.mkdir()
+        p = draft(case / 'repo', case / 'draft.signed', packages)
+        check(p.returncode == 1 and p.stdout == '' and p.stderr == 'paxage: duplicate-key\n', row, ct.describe(p))
+
+    # The test-only signing path shares the same admission rule; fixture keys only.
+    keys = WORK / 'slot-test-keys'
+    ok(pxg('repo', 'keygen', '--keys', keys, '--now', NOW), 'slot-publish-keygen')
+    case = WORK / 'slot-publish'
+    case.mkdir()
+    repo = case / 'repo'
+    ok(pxg('repo', 'init', '--repo', repo.as_uri(), '--keys', keys, '--now', NOW), 'slot-publish-init')
+    before = snapshot(case)
+    args = ['repo', 'publish', '--repo', repo.as_uri(), '--keys', keys, '--version', 1, '--now', NOW]
+    for manifest, buildinfo in [first, second]:
+        args += ['--manifest', manifest, '--buildinfo', buildinfo]
+    p = pxg(*args)
+    check(p.returncode == 1 and p.stdout == '' and p.stderr == 'paxage: slot-collision alpha 1-1\n'
+          and snapshot(case) == before, 'slot-collision-publish', ct.describe(p) + '; tree unchanged=' + str(snapshot(case) == before))
+
+
 def rows():
+    slot_rows()
     names = ('r1', 'r2', 'r3', 'tg', 'sn', 'ts', 'stranger')
     k = {n: oc.Key(n) for n in names}
     r1, r2, r3, tg, sn, ts, stranger = (k[n] for n in names)
