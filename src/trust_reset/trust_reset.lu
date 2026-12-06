@@ -1,0 +1,142 @@
+//! Replace trust with a fresh pinned history, retaining the old directory whole.
+//! The caller holds the package-root lock and has verified the pin and database.
+
+use walk
+use trust_state as state
+use trust_store as store
+
+/// A retained directory is reported even if a later publication or sync fails.
+pub struct Done { moved: str, error: str }
+
+struct Reserved { name: str, dev: int, ino: int, error: str }
+
+// Reserve a name create-only, so even an empty directory or dangling link counts
+// as occupied. Only our own empty reservation may be replaced by a rename.
+fn reserve(r: walk.Root, parent: walk.Dir, prefix: str) -> Reserved {
+    var out = Reserved { name: "", dev: 0, ino: 0, error: "" }
+    var n = 1
+    while n < 1000000000 {
+        let name = "{prefix}{n}"
+        var occupied = false
+        fs_create_dir_at(parent.fd, name, 448) else |e| match e {
+            exists => { occupied = true },
+            _ => { out.error = walk.because("trust-reset: reserve"); return out },
+        }
+        if !occupied {
+            let d = walk.dir(r, "{parent.rel}/{name}")
+            if d.error != "" { out.error = d.error; return out }
+            let stat = fs_fstat_record(d.fd) else |_| {
+                walk.close(d)
+                out.error = "trust-reset: reserve-stat"
+                return out
+            }
+            walk.close(d)
+            out.name = name
+            out.dev = stat[9]
+            out.ino = stat[10]
+            return out
+        }
+        n += 1
+    }
+    out.error = "trust-reset: name-limit"
+    out
+}
+
+fn same(parent: walk.Dir, name: str, dev: int, ino: int) -> bool {
+    let s = fs_lstat_at(parent.fd, name) else |_| { return false }
+    s[0] == 1 && s[9] == dev && s[10] == ino
+}
+
+// Never create or rewrite a lock inside the old directory. An absent lock is
+// normal after init; the package-root lock still serializes all root verbs.
+fn old_lock(d: walk.Dir) -> int {
+    let fd = fs_open_at(d.fd, "lock", 21, 0) else |e| match e {
+        not_found => { return -2 },
+        _ => { return -1 },
+    }
+    let stat = fs_fstat_record(fd) else |_| { fs_close(fd) else |_| {}; return -1 }
+    if stat[0] != 0 { fs_close(fd) else |_| {}; return -1 }
+    fs_lock(fd, 2) else |_| { fs_close(fd) else |_| {}; return -1 }
+    fd
+}
+
+fn stage(r: walk.Root, d: walk.Dir, s: state.State) -> str {
+    let pinned = walk.pin(r, d)
+    if pinned != "" { walk.unpin(r); return pinned }
+    var e = ""
+    fs_set_mode_fd(d.fd, 448) else |_| { e = "trust-reset: mode" }
+    if e == "" {
+        let fd = fs_open_at(d.fd, "lock", 20, 384) else |_| {
+            walk.unpin(r)
+            return "trust-reset: create-lock"
+        }
+        fs_set_mode_fd(fd, 384) else |_| { e = "trust-reset: lock-mode" }
+        if e == "" { fs_sync(fd) else |_| { e = "trust-reset: lock-sync" } }
+        fs_close(fd) else |_| { e = "trust-reset: lock-close" }
+    }
+    if e == "" { e = store.save(".", s, 0) }
+    walk.unpin(r)
+    e
+}
+
+fn replace(r: walk.Root, parent: walk.Dir, old: walk.Dir, s: state.State) -> Done {
+    var out = Done { moved: "", error: "" }
+    let fresh = reserve(r, parent, ".trust-reset.")
+    if fresh.error != "" { out.error = fresh.error; return out }
+    let d = walk.dir(r, "{parent.rel}/{fresh.name}")
+    if d.error != "" { out.error = d.error; return out }
+    out.error = stage(r, d, s)
+    walk.close(d)
+    if out.error != "" { return out }
+    let backup = reserve(r, parent, "trust.damaged.")
+    if backup.error != "" { out.error = backup.error; return out }
+    let held = fs_fstat_record(old.fd) else |_| { out.error = "trust-reset: old-stat"; return out }
+    if !same(parent, "trust", held[9], held[10]) ||
+        !same(parent, backup.name, backup.dev, backup.ino) ||
+        !same(parent, fresh.name, fresh.dev, fresh.ino) {
+        out.error = "path-race var/lib/paxage/trust"
+        return out
+    }
+    out.error = walk.rename(r, parent, "trust", backup.name)
+    if out.error != "" { return out }
+    out.moved = "{parent.rel}/{backup.name}"
+    out.error = walk.sync(parent)
+    if out.error != "" { return out }
+    let absent = walk.look(r, parent, "trust", false)
+    if absent.kind != "absent" {
+        out.error = "path-race var/lib/paxage/trust"
+        return out
+    }
+    out.error = walk.rename(r, parent, fresh.name, "trust")
+    if out.error == "" { out.error = walk.sync(parent) }
+    out
+}
+
+/// Do not read the old current, role files or any other old trust contents.
+pub fn reset(r: walk.Root, s: state.State) -> Done {
+    let parent = walk.dir(r, "var/lib/paxage")
+    if parent.error != "" { return Done { moved: "", error: parent.error } }
+    let old = walk.dir(r, "var/lib/paxage/trust")
+    if old.error != "" {
+        walk.close(parent)
+        if walk.missing(old) { return Done { moved: "", error: "trust-reset: no trust directory" } }
+        return Done { moved: "", error: old.error }
+    }
+    let far = walk.cross_device(r, old)
+    if far != "" {
+        walk.close(old)
+        walk.close(parent)
+        return Done { moved: "", error: "cross-filesystem {far}" }
+    }
+    let lock = old_lock(old)
+    if lock == -1 {
+        walk.close(old)
+        walk.close(parent)
+        return Done { moved: "", error: "trust-locked" }
+    }
+    let out = replace(r, parent, old, s)
+    if lock >= 0 { fs_close(lock) else |_| {} }
+    walk.close(old)
+    walk.close(parent)
+    out
+}
