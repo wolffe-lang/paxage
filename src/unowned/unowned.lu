@@ -301,6 +301,7 @@ fn judge(
         return
     }
     let rel = walk.join(up, named)
+    if rel == "usr" { return }
     let kind = r.recorded[rel] else 0
     if kind == 2 || allowed(r, parts, true) { return }
     var missing = false
