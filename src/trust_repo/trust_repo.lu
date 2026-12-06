@@ -140,6 +140,38 @@ fn add_file(repo: str, source: str, e: meta.Entry) -> str {
     cache.copy_verified(source, path, e)
 }
 
+/// The identity that must fit under one logical name in a publisher batch.
+struct SlotIdentity { name: str, version: str, arch: str, slot: str }
+
+/// Check the complete batch before creating the repository, its lock or any staged object.
+fn batch_slots(o: options.Options) -> str {
+    var seen = List[SlotIdentity]()
+    for source in o.manifests {
+        let input = io.read(source, 1048576)
+        if input.error != "" { return input.error }
+        let d = literal.parse(input.bytes)
+        if d.error != "" { return d.error }
+        let error = schema.manifest(d, 0)
+        if error != "" { return error }
+        let identity = SlotIdentity {
+            name: schema.string(d, 0, "name"),
+            version: schema.string(d, 0, "version"),
+            arch: schema.string(d, 0, "arch"),
+            slot: schema.string(d, 0, "slot"),
+        }
+        for previous in seen {
+            if previous.name == identity.name &&
+                previous.version == identity.version &&
+                previous.arch == identity.arch &&
+                previous.slot != identity.slot {
+                return "slot-collision {identity.name} {identity.version}"
+            }
+        }
+        (mut seen).push(identity)
+    }
+    ""
+}
+
 /// Staged target entries, or the refusal that stopped the staging.
 pub struct Staged { entries: List[meta.Entry], error: str }
 
@@ -1153,6 +1185,10 @@ pub fn run_with(verb: str, o: options.Options, now: int, f: failpoint.Fail) -> s
     }
     let raw = options.file_path(options.flag_value(o, "--repo"))
     if raw == "" { return "unsupported-transport" }
+    if (verb == "draft-targets" || verb == "publish") && o.manifests.len == o.buildinfos.len {
+        let slots = batch_slots(o)
+        if slots != "" { return slots }
+    }
     let error = cache.directory(raw)
     if error != "" { return error }
     let repo = fs_realpath(raw) else |_| { return "directory" }
