@@ -25,7 +25,24 @@ def run(args,code=0,out=None,err=None,binary=BINARY):
     if err is not None: assert p.stderr==err.encode(), (args,'stderr',p.stderr,err)
     return p
 
-usage='Usage: paxage (pxg) version | check-manifest FILE | compare V1 V2 | resolve --snapshot DIR --want SPEC... [--json]\nPayload: pack SOURCE TEMPLATE OUTDIR --epoch N | verify-payload FILE --length N [--manifest FILE] | list-payload FILE --length N [--json] | stage FILE --length N --sha256 HEX --manifest FILE --into DIR\nTrust: repo keygen|init|rotate|publish ... | repo key-id --public FILE | repo draft-root ... | repo attach ... | repo draft-targets ... | repo draft-snapshot ... | repo draft-timestamp ... | repo commit ... | repo verify ... | repo index ... | repo inspect --file FILE [--root FILE] [--now UTC] | bootstrap --repo URL --root FILE --state DIR | update --repo URL --state DIR | fetch --repo URL --state DIR --cache DIR --target NAME [--stage DIR] [--tls-roots FILE] [--now UTC]\nRoot: init --root DIR --repo URL --pinned-root FILE --arch A --slot S | install --root DIR SPEC... [--tls-roots FILE] | remove --root DIR NAME... [--purge] | upgrade --root DIR | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR | rescue --root DIR\n'
+usage='Usage: paxage (pxg) version | check-manifest FILE | compare V1 V2 | resolve --snapshot DIR --want SPEC... [--json]\nPayload: pack SOURCE TEMPLATE OUTDIR --epoch N | verify-payload FILE --length N [--manifest FILE] | list-payload FILE --length N [--json] | stage FILE --length N --sha256 HEX --manifest FILE --into DIR\nTrust: repo keygen|init|rotate|publish ... | repo key-id --public FILE | repo draft-root ... | repo attach ... | repo draft-targets ... | repo draft-snapshot ... | repo draft-timestamp ... | repo commit ... | repo verify ... | repo index ... | repo inspect --file FILE [--root FILE] [--now UTC] | bootstrap --repo URL --root FILE --state DIR | update --repo URL --state DIR | fetch --repo URL --state DIR --cache DIR --target NAME [--stage DIR] [--tls-roots FILE] [--now UTC]\nRoot: init --root DIR --repo URL --pinned-root FILE --arch A --slot S | install --root DIR SPEC... [--tls-roots FILE] | remove --root DIR NAME... [--purge] | upgrade --root DIR | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR [--unowned] | rescue --root DIR\n'
+# CLI C14: the usage names verify --unowned; without a root, or on another verb, it is a usage error that touches nothing.
+def verify_unowned_usage(binary):
+    try:
+        p=run(['--help'],binary=binary)
+        assert b'verify --root DIR [--unowned]' in p.stdout, 'usage lacks verify --root DIR [--unowned]'
+        p=run(['verify','--unowned'],2,out='',binary=binary)
+        assert p.stderr.startswith(b'paxage: --root DIR is required\n'), p.stderr[:200]
+        for verb,names in (('install',['alpha']),('status',[])):
+            p=run([verb,'--root','/do-not-touch',*names,'--unowned'],2,out='',binary=binary)
+            assert p.stderr.startswith(b'paxage: --unowned is only for verify\n'), p.stderr[:200]
+        assert not Path('/do-not-touch').exists(), 'a root was created'
+    except AssertionError as e:
+        print(f'FAIL verify-unowned-usage {binary.name}: {e}',flush=True)
+        sys.exit(1)
+    print(f'PASS verify-unowned-usage-{binary.name}')
+
+for binary in [BINARY,LINK]: verify_unowned_usage(binary)
 for binary in [BINARY,LINK]:
     run(['version'],out='paxage 0.2.1 (pxg; format v1, file trust, pack and stage, linux transactions)\n',err='',binary=binary)
     run(['--version'],out='paxage 0.2.1 (pxg; format v1, file trust, pack and stage, linux transactions)\n',err='',binary=binary)
