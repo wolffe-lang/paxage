@@ -63,6 +63,15 @@ pub fn directory(name: str) -> Directory {
     Directory { name, path: "", mode: 0, uid: 0, gid: 0, error: "unknown-action directory {name}" }
 }
 
+/// The packages no transaction may remove: the base meta-package, which requires the rest of the base.
+pub fn essentials() -> List[str] { ["pax-base"] }
+
+/// Whether name is an essential package.
+pub fn essential(name: str) -> bool {
+    for e in essentials() { if e == name { return true } }
+    false
+}
+
 /// Whether a cache rebuild named name is registered. Caches are recorded pending, never run.
 pub fn cache(name: str) -> str {
     if name == "test-index" { return "" }
