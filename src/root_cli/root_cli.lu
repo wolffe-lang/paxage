@@ -560,7 +560,7 @@ fn candidate_allowed(p: model.Package, installed: List[txn.Pkg], wants: List[mod
         if p.name != q.name ||
             p.arch != q.arch ||
             p.slot != q.slot ||
-            version.compare(p.version, q.version) >= 0 {
+            version.compare(p.version, q.version) >= -1 {
             continue
         }
         var requested = false
