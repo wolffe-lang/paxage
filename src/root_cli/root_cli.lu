@@ -454,10 +454,24 @@ fn reset_trust(opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
 
 // ------------------------------------------------------------------ universe
 
-struct Universe { pkgs: List[txn.Pkg], entries: List[meta.Entry], error: str }
+/// A signed manifest of the root's architecture that this client cannot read (FORMAT F3): left out
+/// of the universe and reported. Its name and version are the signed target's.
+struct Ignored { name: str, version: str, needs: str }
+
+struct Universe {
+    pkgs: List[txn.Pkg],
+    entries: List[meta.Entry],
+    ignored: List[Ignored],
+    error: str,
+}
 
 fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
-    var u = Universe { pkgs: List[txn.Pkg](), entries: List[meta.Entry](), error: "" }
+    var u = Universe {
+        pkgs: List[txn.Pkg](),
+        entries: List[meta.Entry](),
+        ignored: List[Ignored](),
+        error: "",
+    }
     let c = o.c
     let guard = check_state(c)
     if guard != "" { u.error = guard; return u }
@@ -475,6 +489,7 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
     u.entries = copy loaded.value.targets.entries
     let clock = io.lock(cache_dir(c))
     if clock < 0 { u.error = "cache-locked"; return u }
+    let known = package.known(r.knobs.forget)
     for t in loaded.value.targets.entries {
         if t.kind != "manifest" { continue }
         e = cache.fetch(mut r, cache_dir(c), t)
@@ -484,7 +499,18 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
             e = "manifest-hash {t.path}"
             break
         }
-        let d = package.parse_known(input.bytes, r.knobs.forget)
+        let why = package.unread(input.bytes, known)
+        if package.ignored(why) {
+            if t.arch == o.g.arch {
+                (mut u.ignored).push(Ignored {
+                    name: t.name,
+                    version: t.package_version,
+                    needs: package.needs(why),
+                })
+            }
+            continue
+        }
+        let d = package.parse(input.bytes)
         if d.error != "" { e = "{t.path}: {d.error}"; break }
         var p = txn.decode(input.bytes, "dependency")
         let identity = package.identity(d, t)
@@ -772,6 +798,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         if r.error != "" { return finish_open(o, 1, r.error) }
         let u = universe(o, now, mut r)
         if u.error != "" { return finish_open(o, 1, u.error) }
+        for g in u.ignored { print("ignored {g.name} {g.version}: needs {g.needs}") }
         entries = copy u.entries
         var wants = List[model.Need]()
         var explicit = List[str]()
