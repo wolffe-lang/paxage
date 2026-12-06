@@ -215,8 +215,10 @@ def dep(name, op='any', version=''):
 
 
 class Package:
-    def __init__(self, name, version, files, requires=(), configs=(), actions=(), provides=(), features=()):
+    def __init__(self, name, version, files, requires=(), configs=(), actions=(), provides=(), features=(),
+                 replaces=()):
         self.name, self.version = name, version
+        self.replaces = replaces
         self.files = files            # path -> ('file', mode, bytes) | ('dir', mode) | ('symlink', target) | ('hardlink', path)
         self.requires, self.configs, self.actions, self.provides = requires, configs, actions, provides
         self.features = features
@@ -257,7 +259,7 @@ class Package:
             f'sources: [source {{ name: "source", sha256: "{ZERO}", length: 0 }}], '
             f'buildinfo: "{hashlib.sha256(buildinfo.read_bytes()).hexdigest()}", installed_bytes: 0, '
             f'installed_inodes: 0, requires: [{", ".join(self.requires)}], optional: [], '
-            f'provides: [{provides}], conflicts: [], replaces: [], files: [{records}], '
+            f'provides: [{provides}], conflicts: [], replaces: [{", ".join(self.replaces)}], files: [{records}], '
             f'configs: [{configs}], actions: [{actions}] }}\n')
         tpath = work / f'{self.name}-{self.version}.template'
         tpath.write_text(template)
@@ -394,6 +396,16 @@ def allow_package(name, body):
     return Package(name, '1-1', files)
 
 
+def pax_base(version='1-1'):
+    # The base meta-package: no files of its own, only what it requires.
+    return Package('pax-base', version, {}, requires=[dep('alpha'), dep('lone')])
+
+
+def pax_base_successor():
+    # Provides and replaces pax-base, so a plan that installs it would drop the meta-package.
+    return Package('pax-base-ng', '1-1', {}, provides=[('pax-base', '1-1')], replaces=[dep('pax-base')])
+
+
 def universe(upgraded=False, alphas=None):
     alphas = alphas or (['2-1', '1-1'] if upgraded else ['1-1'])
     pkgs = [alpha(v) for v in alphas] + [simple('beta', requires=[dep('alpha')]),
@@ -401,7 +413,8 @@ def universe(upgraded=False, alphas=None):
             simple('app', requires=[dep('gamma')]), simple('gamma', requires=[dep('delta')]),
             simple('delta', requires=[dep('gamma')]), simple('lone'),
             allow_package('allow-files', ALLOW_LIST),
-            allow_package('allow-invalid', b'/tmp\n\nrelative/path\n')]
+            allow_package('allow-invalid', b'/tmp\n\nrelative/path\n'),
+            pax_base(), simple('base-user', requires=[dep('pax-base')])]
     return pkgs
 
 
@@ -1100,6 +1113,67 @@ def orphan_cycle(r):
     check(installed(root) == {}, 'orphan-cycle-collected', json.dumps(status(root)))
     s = status(root) or {}
     check(s.get('generation') == 3, 'orphan-cycle-one-generation', json.dumps(s))
+
+
+# ---------------------------------------------------------------- the essential meta-package (X9)
+
+@row('essential-pax-base')
+def essential_pax_base(r):
+    # The base meta-package is never removed: remove, with --purge or --dry-run too, refuses by name and writes nothing.
+    root = r.ready('essential-pax-base', 'pax-base')
+    want = {'pax-base': ('1-1', 'explicit'), 'alpha': ('1-1', 'dependency'), 'lone': ('1-1', 'dependency')}
+    check(installed(root) == want, 'essential-pax-base-setup', json.dumps(status(root)))
+    before = tree_digest(root)
+    for label, args in (('', []), ('-purge', ['--purge']), ('-dry-run', ['--dry-run'])):
+        exactly(pxg('remove', '--root', root, *args, 'pax-base'), f'essential-pax-base{label}', 1,
+                stderr='paxage: essential pax-base\n')
+    check(tree_digest(root) == before and installed(root) == want, 'essential-pax-base-no-writes')
+    exactly(pxg('verify', '--root', root), 'essential-pax-base-verify', 0, stdout='verify ok\n')
+
+
+@row('essential-autoremove')
+def essential_autoremove(r):
+    # A pax-base that only another package required is kept: autoremove never offers it, nor what it requires.
+    root = r.ready('essential-autoremove', 'base-user')
+    check(installed(root).get('pax-base') == ('1-1', 'dependency'), 'essential-autoremove-setup',
+          json.dumps(status(root)))
+    ok(pxg('remove', '--root', root, 'base-user'), 'essential-autoremove-remove-user')
+    exactly(pxg('autoremove', '--root', root), 'essential-autoremove', 0, stdout='autoremove ok nothing to do\n')
+    exactly(pxg('autoremove', '--root', root, '--yes'), 'essential-autoremove-yes', 0,
+            stdout='autoremove ok nothing to do\n')
+    check(set(installed(root)) == {'pax-base', 'alpha', 'lone'}, 'essential-autoremove-kept', json.dumps(status(root)))
+
+
+@row('essential-replaced')
+def essential_replaced(r):
+    # A plan that would replace pax-base, by a package that provides and replaces it, refuses as a removal does.
+    root = r.ready('essential-replaced', 'pax-base')
+    r.repo.publish(universe() + [pax_base_successor()])
+    try:
+        before = tree_digest(root)
+        exactly(pxg('install', '--root', root, 'pax-base-ng', '--now', NOW), 'essential-replaced', 1,
+                stderr='paxage: essential pax-base\n')
+        check(tree_digest(root) == before and 'pax-base' in installed(root), 'essential-replaced-no-writes')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('essential-guards')
+def essential_guards(r):
+    # What the essential rule leaves alone: an upgrade of pax-base itself, and the refusals that come before it.
+    root = r.ready('essential-guards', 'pax-base')
+    r.repo.publish(universe() + [pax_base('1-2')])
+    try:
+        ok(pxg('upgrade', '--root', root, '--now', NOW), 'essential-guards-upgrade', last='upgrade ok generation=2')
+        check(installed(root).get('pax-base') == ('1-2', 'explicit'), 'essential-guards-upgraded',
+              json.dumps(status(root)))
+    finally:
+        r.repo.publish(universe())
+    refused(pxg('remove', '--root', root, 'alpha'), 'essential-guards-required-by', 1,
+            'remove alpha refused: required-by pax-base')
+    bare = r.ready('essential-guards-bare', 'lone')
+    exactly(pxg('remove', '--root', bare, 'pax-base'), 'essential-guards-not-installed', 1,
+            stderr='paxage: not-installed pax-base\n')
 
 
 @row('verify-drift')
