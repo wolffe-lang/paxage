@@ -350,6 +350,20 @@ non-config path with its manifest record (on a logical root, owners and set-ID b
 excluded, since they are recorded and never applied); drift prints `drift PATH (NAME)` and
 exits 1. Success: `verify ok`.
 
+`verify --root DIR --unowned` does the same, then walks the whole root (TRANSACTIONS
+X12) and prints `unowned PATH` for each path that no record of the current generation
+names, that is not paxage's own state or cache, that is not a directory above one of
+those or above an allow-list pattern, and that no pattern in
+`usr/share/pax/unowned-allowed` allows. An unowned directory is one line, without its
+contents. The lines follow any drift lines, in byte order, then `verify: N drifted paths`
+and `verify: M unowned paths` for each kind found, and the exit is 1. A list that is
+absent, recorded by no package or drifted is ignored and named first
+(`unowned-allowed-ignored absent`, `unrecorded` or `drifted`). A malformed list refuses
+`unowned-allowed-invalid line N: WHY`, and a walk that cannot finish refuses
+`unowned-depth PATH`, `unowned-limit 65536`, `walk-denied PATH` or `path-race PATH`,
+each exit 1. `--unowned` on another verb is a usage error. Without it `verify` is
+unchanged.
+
 ## C15 — rescue
 
 `rescue --root DIR` finishes a committed transaction, discards one whose intent
