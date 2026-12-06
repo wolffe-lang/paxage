@@ -501,14 +501,8 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
         }
         let why = package.unread(input.bytes, known)
         if package.ignored(why) {
-            if t.arch == o.g.arch {
-                (mut u.ignored).push(Ignored {
-                    name: t.name,
-                    version: t.package_version,
-                    needs: package.needs(why),
-                })
-            }
-            continue
+            e = "{t.path}: unsupported-feature"
+            break
         }
         let d = package.parse(input.bytes)
         if d.error != "" { e = "{t.path}: {d.error}"; break }
