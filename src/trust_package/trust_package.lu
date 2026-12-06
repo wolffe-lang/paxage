@@ -70,17 +70,6 @@ pub fn needs(u: Unread) -> str {
     s
 }
 
-/// parse(), for a client that lacks the features in forget (the test-only executable's knob): a
-/// manifest that declares one refuses unsupported-feature, as a client built without it would.
-pub fn parse_known(bytes: List[byte], forget: List[str]) -> literal.Data {
-    var d = parse(bytes)
-    if d.error != "" || forget.len == 0 { return d }
-    for c in literal.children(d, literal.field(d, 0, "features")) {
-        for f in forget { if d.nodes[c].text == f { d.error = "unsupported-feature" } }
-    }
-    d
-}
-
 /// Match the three identity fields carried by signed target metadata.
 pub fn identity(d: literal.Data, target: meta.Entry) -> str {
     if schema.string(d, 0, "name") != target.name ||
