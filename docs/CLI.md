@@ -19,6 +19,7 @@ Diagnostics start `paxage:` regardless of invocation name. Usage names both.
 - `repo`, `bootstrap`, `update`, `fetch`: C8–C11 below; test-only keys made in paxage, external signing through the draft and attach verbs, and `file://` and `https://` transport.
 - `init`, `status`, `verify`, `install`, `remove`, `upgrade`, `autoremove`, `rescue`: C12–C16,
   transactions over a synthetic root (docs/TRANSACTIONS.md).
+- `trust reset`: C17 below, explicit replacement of a root's trust history from a caller-supplied pin.
 - `--help` / `help`: usage, exit 0; `--version` aliases version.
 
 ## C2 — Refusals and exits
@@ -302,7 +303,8 @@ A damaged current pointer, generation header or role file refuses `state-invalid
 without repair writes or selection of an older generation. The diagnostic says
 `re-bootstrap into a new, empty state directory from a caller-supplied pinned root`.
 That explicit operator action leaves the damaged directory alone; it is not an
-automatic recovery feature. `recover-offline` refuses `offline-recovery-refused`.
+automatic recovery feature. For trust inside an initialized package root, C17 provides the explicit
+`trust reset` operation without changing its package database. `recover-offline` refuses `offline-recovery-refused`.
 See TRUST T19 for the distinction between candidate fuzz and committed corruption.
 
 ## C12 — init
@@ -386,3 +388,48 @@ undone t<N>`. It refuses, exit 9, with `rescue-unknown-state PATH`,
 the read deadline, the free space the preflight sees and a stand-in system clock);
 the shipped executables keep TRUST T21's fixed values.
 
+
+## C17 — Trust reset on a root
+
+`trust reset --root DIR --pinned-root FILE [--now UTC]`
+
+Use only with an independently authenticated pinned root. This is an explicit
+operator decision to discard the old trust history, not automatic repair or a
+fallback to metadata supplied by the repository. It may replace damaged or
+healthy but abandoned trust. The package database, installed files and repository
+URL stay unchanged. The live root `/` is still refused as in C2.
+
+The command holds the package-root lock, refuses pending transactions, requires a
+qualified filesystem and the recorded ownership mode, and validates FILE using
+the same structural and self-signature checks as `init`. It never interprets or
+repairs the old trust metadata. An existing old trust lock is acquired without
+creating or rewriting it; a busy one refuses `trust-locked`.
+
+A new private history is staged from FILE alone, with no accepted timestamp,
+snapshot, targets or old rollback marks. The entire old trust directory is moved
+to `var/lib/paxage/trust.damaged.N`, where N is the smallest unused positive integer.
+Files, directories and dangling links at those names all count as occupied and
+are never overwritten. The retained directory keeps its contents and metadata.
+The staged history is then published as `var/lib/paxage/trust`. Subsequent install
+and upgrade must authenticate metadata through the normal pinned-root chain;
+reset does not fetch metadata or authorize a package.
+
+Success is exit 0 with this stdout line, substituting the chosen number:
+
+```text
+trust-reset: state moved to var/lib/paxage/trust.damaged.N
+```
+
+Without `--now`, the existing `clock=system` line precedes it. With `--now`, only
+the moved-state line is printed. Missing trust refuses exit 1 with exactly
+`paxage: trust-reset: no trust directory` on stderr. An invalid pin keeps the
+existing bootstrap refusal and moves nothing. Root-lock contention is exit 7;
+a pending transaction is exit 8, as for other root mutations. Options other than
+`--root`, `--pinned-root` and `--now`, or extra positional arguments, are usage
+errors (exit 2).
+
+If publication or a sync fails after the move, the retained path is still printed
+and the error exits 1; the old directory is never restored or rewritten silently.
+An interrupted staging operation can leave private `.trust-reset.N` directories
+or an empty reserved backup name. They are not accepted trust and are not selected
+as fallback state. Keep the named backup for inspection; reset does not delete it.
