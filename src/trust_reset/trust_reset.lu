@@ -85,7 +85,7 @@ fn replace(r: walk.Root, parent: walk.Dir, old: walk.Dir, s: state.State) -> Don
     if fresh.error != "" { out.error = fresh.error; return out }
     let d = walk.dir(r, "{parent.rel}/{fresh.name}")
     if d.error != "" { out.error = d.error; return out }
-    out.error = stage(r, d, s)
+    out.error = stage(r, old, s)
     walk.close(d)
     if out.error != "" { return out }
     let backup = reserve(r, parent, "trust.damaged.")
