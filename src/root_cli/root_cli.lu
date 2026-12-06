@@ -557,12 +557,22 @@ fn stands_in(p: model.Package, q: model.Package) -> bool {
 /// installed version. Dependency edges and requests for a provided capability cannot authorize it.
 fn candidate_allowed(p: model.Package, installed: List[txn.Pkg], wants: List[model.Need]) -> bool {
     for q in installed {
-        if p.name != q.name || p.arch != q.arch || p.slot != q.slot ||
-            version.compare(p.version, q.version) >= 0 { continue }
+        if p.name != q.name ||
+            p.arch != q.arch ||
+            p.slot != q.slot ||
+            version.compare(p.version, q.version) >= 0 {
+            continue
+        }
         var requested = false
         for w in wants {
-            if w.name == p.name && w.arch == p.arch && w.slot == p.slot && w.op != "any" &&
-                constraint(p.version, w) && !constraint(q.version, w) { requested = true }
+            if w.name == p.name &&
+                w.arch == p.arch &&
+                w.slot == p.slot &&
+                w.op != "any" &&
+                constraint(p.version, w) &&
+                !constraint(q.version, w) {
+                requested = true
+            }
         }
         if !requested { return false }
     }
@@ -592,7 +602,9 @@ fn closure(all: List[txn.Pkg], installed: List[txn.Pkg], wants: List[model.Need]
             if !inside[i] { continue }
             for r in 0..all[i].model.requires.len {
                 for j in 0..all.len {
-                    if allowed[j] && !inside[j] && provides(all[j].model, all[i].model.requires[r]) {
+                    if allowed[j] &&
+                        !inside[j] &&
+                        provides(all[j].model, all[i].model.requires[r]) {
                         inside[j] = true
                         grew = true
                     }
