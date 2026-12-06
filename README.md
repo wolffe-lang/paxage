@@ -125,8 +125,8 @@ refused; live-root writes still require the separate maintenance/recovery path.
   clock/version floors, atomic generations, verified cache and test-only keys.
 - [TRANSACTIONS](docs/TRANSACTIONS.md): the lock inode, qualification (ext3/ext4
   with an active journal), the descriptor walk, generations, the intent, undo and
-  rescue, actions, ownership and config rules, the old-or-new check, and the
-  power-cut witness (X11).
+  rescue, actions, ownership and config rules, the old-or-new check, the
+  power-cut witness (X11) and the unowned-path check (X12).
 - [CLI](docs/CLI.md): verbs, request syntax and exit codes.
 - [ARCHIVE-SINK](docs/ARCHIVE-SINK.md): a controller-owned borrowed-handle writer
   and explicit reader/writer resource profiles for reusable bounded framing.
