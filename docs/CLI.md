@@ -420,7 +420,7 @@ A new private history is staged from FILE alone, with no accepted timestamp,
 snapshot, targets or old rollback marks. The entire old trust directory is moved
 to `var/lib/paxage/trust.damaged.N`, where N is the smallest unused positive integer.
 Files, directories and dangling links at those names all count as occupied and
-are never overwritten. The retained directory keeps its contents and metadata.
+are never overwritten. The retained directory keeps its bytes, modes, owners and links.
 The staged history is then published as `var/lib/paxage/trust`. Subsequent install
 and upgrade must authenticate metadata through the normal pinned-root chain;
 reset does not fetch metadata or authorize a package.

@@ -1,5 +1,5 @@
 //! The root verbs (CLI C12-C17): init, status, verify, install, remove, upgrade,
-//! autoremove and rescue over a synthetic root. Mutation runs only under the
+//! autoremove, rescue and trust reset over a synthetic root. Mutation runs only under the
 //! root's persistent lock, after qualification, and never while a transaction
 //! is pending.
 
