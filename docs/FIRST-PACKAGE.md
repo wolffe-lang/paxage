@@ -70,7 +70,7 @@ pem = Path('cacert.pem').read_bytes()
 if hashlib.sha256(pem).hexdigest() != '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe':
     raise SystemExit('STOP: public CA download does not match')
 blocks = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----',
-                    pem.decode('ascii'), re.S)
+                    pem.decode('utf-8'), re.S)
 if len(blocks) != 118:
     raise SystemExit('STOP: unexpected public certificate count')
 der = b''.join(ssl.PEM_cert_to_DER_cert(block) for block in blocks)
