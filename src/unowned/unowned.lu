@@ -1,0 +1,344 @@
+//! Unowned paths (TRANSACTIONS X12): what `verify --unowned` reports. A path is fine when the
+//! current generation records it, when it lies in paxage's own state or cache, when it is a
+//! directory that a fine path or an allow-list pattern lies below, or when an allow-list pattern
+//! matches it. The walk reaches every name from the held root handle (X3), never follows a link,
+//! never enters another device, and reports an unowned directory once, without its contents.
+
+use walk
+use version
+use std.list as list
+
+/// The allow-list's root-relative path.
+pub fn list_path() -> str { "usr/share/pax/unowned-allowed" }
+
+const LIST_BYTES: int = 65536
+
+const LIST_PATTERNS: int = 1024
+
+const LINE_BYTES: int = 4096
+
+const DEPTH: int = 256
+
+const REPORTED: int = 65536
+
+/// One allow-list pattern: its leading components, and whether a final `**` follows them.
+pub struct Pattern { parts: List[List[byte]], rest: bool }
+
+/// An allow-list's patterns, or why it is refused.
+pub struct Allowed { patterns: List[Pattern], error: str }
+
+/// What the walk decides by: recorded paths (1) and paxage's own trees (2), the directories
+/// they lie below, and the patterns.
+pub struct Rules { recorded: Map[str, int], implied: Map[str, bool], patterns: List[Pattern] }
+
+/// The unowned paths as printed, in byte order, or the refusal that stopped the walk.
+pub struct Found { paths: List[str], error: str }
+
+struct Parsed { parts: List[List[byte]], rest: bool, error: str }
+
+fn refuse(line: int, why: str) -> Allowed {
+    let code = "unowned-allowed-invalid"
+    Allowed { patterns: List[Pattern](), error: "{code} line {line}: {why}" }
+}
+
+fn same(b: List[byte], s: str) -> bool {
+    let t = s.bytes()
+    if b.len != t.len { return false }
+    for i in 0..b.len { if b[i] != t[i] { return false } }
+    true
+}
+
+fn double_star(b: List[byte]) -> bool {
+    var i = 0
+    while i + 1 < b.len {
+        if b[i] == 42 as byte && b[i + 1] == 42 as byte { return true }
+        i += 1
+    }
+    false
+}
+
+/// One line of the list: nothing for a blank line or a comment, else one pattern or why it is refused.
+fn pattern(line: List[byte]) -> Parsed {
+    var out = Parsed { parts: List[List[byte]](), rest: false, error: "" }
+    if line.len == 0 || line[0] == 35 as byte { return out }
+    if line.len > LINE_BYTES { out.error = "length"; return out }
+    for b in line {
+        let c = b as int
+        if c < 32 || c > 126 { out.error = "byte"; return out }
+    }
+    if line[0] == 32 as byte || line[line.len - 1] == 32 as byte { out.error = "space"; return out }
+    if line[0] != 47 as byte { out.error = "relative"; return out }
+    var comps = List[List[byte]]()
+    var start = 1
+    let end = line.len + 1
+    for k in 1..end {
+        if k < line.len && line[k] != 47 as byte { continue }
+        (mut comps).push(line[start..k])
+        start = k + 1
+    }
+    for k in 0..comps.len {
+        let c = copy comps[k]
+        if c.len == 0 || same(c, ".") || same(c, "..") { out.error = "component"; return out }
+        for b in c {
+            let x = b as int
+            if x == 92 || x == 63 || x == 91 || x == 93 { out.error = "reserved"; return out }
+        }
+        if double_star(c) {
+            if !same(c, "**") || k + 1 != comps.len { out.error = "double-star"; return out }
+            if k == 0 { out.error = "everything"; return out }
+            out.rest = true
+            continue
+        }
+        (mut out.parts).push(c)
+    }
+    out
+}
+
+/// The patterns of an allow-list's bytes, or why it is refused (TRANSACTIONS X12 gives the grammar).
+pub fn parse(bytes: List[byte]) -> Allowed {
+    var out = Allowed { patterns: List[Pattern](), error: "" }
+    if bytes.len > LIST_BYTES {
+        var at = 1
+        for i in 0..LIST_BYTES { if bytes[i] == 10 as byte { at += 1 } }
+        return refuse(at, "size")
+    }
+    var line = 1
+    var start = 0
+    let end = bytes.len + 1
+    for i in 0..end {
+        if i < bytes.len && bytes[i] != 10 as byte { continue }
+        let one = pattern(bytes[start..i])
+        if one.error != "" { return refuse(line, one.error) }
+        if one.parts.len > 0 {
+            if out.patterns.len == LIST_PATTERNS { return refuse(line, "count") }
+            (mut out.patterns).push(Pattern { parts: copy one.parts, rest: one.rest })
+        }
+        start = i + 1
+        line += 1
+    }
+    out
+}
+
+/// Whether a name matches one pattern component: `*` stands for any run of bytes, even an empty one.
+pub fn glob(p: List[byte], name: List[byte]) -> bool {
+    var i = 0
+    var j = 0
+    var star = -1
+    var mark = 0
+    while j < name.len {
+        if i < p.len && p[i] == 42 as byte {
+            star = i
+            mark = j
+            i += 1
+        } else if i < p.len && p[i] == name[j] {
+            i += 1
+            j += 1
+        } else if star >= 0 {
+            i = star + 1
+            mark += 1
+            j = mark
+        } else {
+            return false
+        }
+    }
+    while i < p.len && p[i] == 42 as byte { i += 1 }
+    i == p.len
+}
+
+/// Whether a pattern allows the path whose components are parts.
+pub fn matches(p: Pattern, parts: List[List[byte]]) -> bool {
+    if p.rest {
+        if parts.len <= p.parts.len { return false }
+    } else if parts.len != p.parts.len {
+        return false
+    }
+    for i in 0..p.parts.len { if !glob(p.parts[i], parts[i]) { return false } }
+    true
+}
+
+/// Whether parts is a proper prefix of the paths a pattern allows: a directory it implies.
+pub fn implies(p: Pattern, parts: List[List[byte]]) -> bool {
+    var full = p.parts.len
+    if p.rest { full += 1 }
+    if parts.len >= full { return false }
+    for i in 0..parts.len { if !glob(p.parts[i], parts[i]) { return false } }
+    true
+}
+
+/// Rules with these patterns and nothing recorded yet.
+pub fn rules(patterns: List[Pattern]) -> Rules {
+    Rules { recorded: Map[str, int](), implied: Map[str, bool](), patterns: copy patterns }
+}
+
+/// Record a path, or one of paxage's own trees (own: nothing below it is ever reported), and the
+/// directories it lies below.
+pub fn record(mut r: Rules, path: str, own: bool) {
+    var kind = 1
+    if own { kind = 2 }
+    let had = r.recorded[path] else 0
+    if kind > had { r.recorded[path] = kind }
+    var up = walk.parent_of(path)
+    while up != "" {
+        r.implied[up] = true
+        up = walk.parent_of(up)
+    }
+}
+
+/// A name as printed: printable ASCII stays, a backslash doubles, and any other byte is \xHH.
+pub fn escape(name: List[byte]) -> str {
+    let hex = "0123456789abcdef".bytes()
+    var out = List[byte]()
+    for b in name {
+        let c = b as int
+        if c == 92 {
+            (mut out).push(92 as byte)
+            (mut out).push(92 as byte)
+        } else if c >= 32 && c <= 126 {
+            (mut out).push(b)
+        } else {
+            (mut out).push(92 as byte)
+            (mut out).push(120 as byte)
+            (mut out).push(hex[c / 16])
+            (mut out).push(hex[c % 16])
+        }
+    }
+    str_from_utf8(out) else |_| { "" }
+}
+
+/// A path as printed, from its components.
+fn shown(parts: List[List[byte]]) -> str {
+    if parts.len == 0 { return "." }
+    var s = ""
+    for i in 0..parts.len {
+        if i > 0 { s += "/" }
+        s += escape(parts[i])
+    }
+    s
+}
+
+fn allowed(r: Rules, parts: List[List[byte]], rest: bool) -> bool {
+    for p in r.patterns { if p.rest == rest && matches(p, parts) { return true } }
+    false
+}
+
+fn implied_by_pattern(r: Rules, parts: List[List[byte]]) -> bool {
+    for p in r.patterns { if implies(p, parts) { return true } }
+    false
+}
+
+fn unowned_less(a: str, b: str) -> bool { version.lexical(a, b) < 0 }
+
+fn report(parts: List[List[byte]], mut out: Found) {
+    if out.paths.len == REPORTED {
+        let code = "unowned-limit"
+        out.error = "{code} {REPORTED}"
+        return
+    }
+    (mut out.paths).push(shown(parts))
+}
+
+/// Walk the whole root from its handle and report every unowned path (see the module comment).
+pub fn walk_root(root: walk.Root, r: Rules) -> Found {
+    var out = Found { paths: List[str](), error: "" }
+    let top = fs_open_at(root.fd, ".", 48, 0) else |_| {
+        out.error = "path-race ."
+        return out
+    }
+    let held = fs_fstat_record(top) else |_| {
+        fs_close(top) else |_| {}
+        out.error = "walk-stat ."
+        return out
+    }
+    if held[9] != root.dev || held[10] != root.ino {
+        fs_close(top) else |_| {}
+        out.error = "path-race ."
+        return out
+    }
+    visit(root, r, top, "", List[List[byte]](), 0, mut out)
+    fs_close(top) else |_| {}
+    if out.error != "" { return out }
+    list.sort_by(mut out.paths, unowned_less)
+    out
+}
+
+fn visit(
+    root: walk.Root,
+    r: Rules,
+    fd: int,
+    rel: str,
+    parts: List[List[byte]],
+    depth: int,
+    mut out: Found,
+) {
+    let rows = fs_read_dir_entries_at(fd) else |_| {
+        out.error = "walk-read {shown(parts)}"
+        return
+    }
+    for row in rows {
+        if out.error != "" { return }
+        let name = row[1..row.len]
+        var below = copy parts
+        (mut below).push(copy name)
+        judge(root, r, fd, rel, name, below, depth, mut out)
+    }
+}
+
+/// Decide one entry of a held directory, and enter it when its contents need judging.
+fn judge(
+    root: walk.Root,
+    r: Rules,
+    fd: int,
+    up: str,
+    name: List[byte],
+    parts: List[List[byte]],
+    depth: int,
+    mut out: Found,
+) {
+    let named = str_from_utf8(name) else |_| { "" }
+    if named == "" {
+        // Not UTF-8: no record can name it and the walk never enters it; only a pattern allows it.
+        if !allowed(r, parts, true) && !allowed(r, parts, false) { report(parts, mut out) }
+        return
+    }
+    let rel = walk.join(up, named)
+    let kind = r.recorded[rel] else 0
+    if kind == 2 || allowed(r, parts, true) { return }
+    var missing = false
+    let s = fs_lstat_at(fd, named) else |e| match e {
+        not_found => { missing = true; List[int]() },
+        _ => { List[int]() },
+    }
+    if missing { return }
+    if s.len == 0 { out.error = "walk-stat {shown(parts)}"; return }
+    let dir = s[0] == 1
+    let fine = kind == 1 || allowed(r, parts, false)
+    let implied = dir && ((r.implied[rel] else false) || implied_by_pattern(r, parts))
+    if !fine && !implied { report(parts, mut out); return }
+    if !dir || s[9] != root.dev { return }
+    if depth + 1 >= DEPTH {
+        let code = "unowned-depth"
+        out.error = "{code} {shown(parts)}"
+        return
+    }
+    var gone = false
+    var why = ""
+    let child = fs_open_at(fd, named, 48, 0) else |e| match e {
+        not_found => { gone = true; -1 },
+        denied => { why = "walk-denied"; -1 },
+        _ => { why = "path-race"; -1 },
+    }
+    if gone { return }
+    if child < 0 { out.error = "{why} {shown(parts)}"; return }
+    let held = fs_fstat_record(child) else |_| {
+        fs_close(child) else |_| {}
+        out.error = "walk-stat {shown(parts)}"
+        return
+    }
+    if held[9] != s[9] || held[10] != s[10] {
+        fs_close(child) else |_| {}
+        out.error = "path-race {shown(parts)}"
+        return
+    }
+    visit(root, r, child, rel, parts, depth + 1, mut out)
+    fs_close(child) else |_| {}
+}
