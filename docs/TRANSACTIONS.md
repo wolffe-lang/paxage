@@ -387,13 +387,14 @@ A list that breaks a rule refuses `unowned-allowed-invalid`, followed by
 handle (X3). Directory names are read as bytes, so a name that is not UTF-8 is
 seen too; no record can name such a name, and the walk never enters it. A link
 is judged by its own name and never followed. A directory on another device than
-the root is judged and never entered. The walk enters only recorded and implied
-directories: an unowned directory is reported once, without its contents, and a
-directory that a final `**` covers is not entered at all. It refuses
-`unowned-depth` with the path rather than enter a directory 256 components
-deep, `unowned-limit` past 65,536 unowned paths, `walk-denied PATH` for a
-directory it must enter but cannot read, and `path-race PATH` when a directory
-changes identity while it is opened.
+the root is judged and never entered. The walk enters the directories that are
+recorded, implied, or allowed by a pattern without a final `**`, since what lies
+below those is judged on its own. An unowned directory is reported once,
+without its contents, and a directory that a final `**` covers is not entered
+at all. The walk refuses `unowned-depth` with the path rather than enter a
+directory 256 components deep, `unowned-limit` past 65,536 unowned paths,
+`walk-denied PATH` for a directory it must enter but cannot read, and
+`path-race PATH` when a directory changes identity while it is opened.
 
 **The output.** After any `drift` lines, `verify` prints `unowned PATH` on stderr
 for each unowned path, root-relative and in byte order. Printable ASCII stays as
