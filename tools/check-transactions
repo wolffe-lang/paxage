@@ -1014,7 +1014,7 @@ def downgrade_packages():
     return [old, simple('modern', '2-1')]
 
 
-def downgrade_refusal(r, name, transitive=False, virtual=False):
+def downgrade_refusal(r, name, transitive=False, virtual=False, want='modern', virtual_want=False):
     modern = downgrade_packages()
     anchor = simple('modern-user', requires=[dep('modern')])
     try:
@@ -1026,13 +1026,15 @@ def downgrade_refusal(r, name, transitive=False, virtual=False):
         app = simple('downgrade-app', requires=[dep('downgrade-helper')] if transitive else [need])
         r.repo.publish(modern + [anchor, helper, app])
         # A bare name is not permission to downgrade, even when explicitly requested now.
-        args = ['downgrade-app'] if transitive else ['modern', 'downgrade-app']
+        args = ['downgrade-app'] if transitive else [want, 'downgrade-app']
+        if virtual_want:
+            args = ['virtual-modern=1-1']
         p = pxg('install', '--root', root, *args, '--now', NOW)
         owner = 'downgrade-helper' if transitive else 'downgrade-app'
         required = 'virtual-modern' if virtual else 'modern'
-        exactly(p, name, 3, stderr=(
-            f'paxage: unsatisfiable: exhaustive proof; dependency {owner}@{ARCH}/{SLOT}=1-1 '
-            f'{required}@{ARCH}/{SLOT}=1-1\n'))
+        why = (f'want  virtual-modern@{ARCH}/{SLOT}=1-1' if virtual_want else
+               f'dependency {owner}@{ARCH}/{SLOT}=1-1 {required}@{ARCH}/{SLOT}=1-1')
+        exactly(p, name, 3, stderr=f'paxage: unsatisfiable: exhaustive proof; {why}\n')
         check(tree_digest(root) == before, name + '-unchanged')
     finally:
         r.repo.publish(universe())
@@ -1051,6 +1053,16 @@ def implicit_downgrade_transitive(r):
 @row('implicit-downgrade-provider')
 def implicit_downgrade_provider(r):
     downgrade_refusal(r, 'implicit-downgrade-provider', virtual=True)
+
+
+@row('implicit-downgrade-broad-constraint')
+def implicit_downgrade_broad_constraint(r):
+    downgrade_refusal(r, 'implicit-downgrade-broad-constraint', want='modern>=1-1')
+
+
+@row('implicit-downgrade-virtual-want')
+def implicit_downgrade_virtual_want(r):
+    downgrade_refusal(r, 'implicit-downgrade-virtual-want', virtual_want=True)
 
 
 @row('explicit-downgrade')
