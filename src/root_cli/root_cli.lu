@@ -22,6 +22,7 @@ use trust_cache as cache
 use trust_client
 use trust_package as package
 use trust_options
+use trust_reset as reset
 use transport
 use unowned
 use registry
@@ -126,7 +127,7 @@ fn parse(a: List[str]) -> Opts {
 fn usage(message: str) -> int {
     eprint("paxage: {message}")
     eprint(
-        "Usage: paxage (pxg) init --root DIR --repo URL --pinned-root FILE --arch A --slot S [--now UTC] | install --root DIR SPEC... [--tls-roots FILE] [--now UTC] [--dry-run] | remove --root DIR NAME... [--purge] [--dry-run] | upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run] | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR [--unowned] | rescue --root DIR",
+        "Usage: paxage (pxg) init --root DIR --repo URL --pinned-root FILE --arch A --slot S [--now UTC] | install --root DIR SPEC... [--tls-roots FILE] [--now UTC] [--dry-run] | remove --root DIR NAME... [--purge] [--dry-run] | upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run] | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR [--unowned] | rescue --root DIR | trust reset --root DIR --pinned-root FILE [--now UTC]",
     )
     2
 }
@@ -406,6 +407,49 @@ fn init(o: Opts, k: transport.Knobs) -> int {
     if e != "" { return fail("init: {e}") }
     print("init ok")
     0
+}
+
+// ------------------------------------------------------------------ trust reset
+
+fn reset_trust(opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
+    let c = open_root(opts.root, fp)
+    if c.root.error != "" { return fail(c.root.error) }
+    var o = take_lock(c)
+    if o.code != 0 {
+        walk.close_root(c.root)
+        eprint("paxage: {o.error}")
+        return o.code
+    }
+    let guard = check_state(c)
+    if guard != "" { return finish_open(o, 1, guard) }
+    let pend = txn.pending(c)
+    if pend.error != "" { return finish_open(o, 1, pend.error) }
+    if pend.name != "" {
+        return finish_open(
+            o,
+            8,
+            "recovery-needed: {pend.name} pending; run pxg rescue --root {c.root.path}",
+        )
+    }
+    let qualified = qualify.root(c.root.path)
+    if qualified.error != "" { return finish_open(o, 1, qualified.error) }
+    load(mut o)
+    if o.error != "" { return finish_open(o, o.code, o.error) }
+    let now = now_of(opts, k)
+    if now < 0 { return finish_open(o, 1, "metadata-time") }
+    let early = trust_options.build_refusal(opts.now != "", now)
+    if early != "" { return finish_open(o, 1, early) }
+    let input = io.read(opts.pinned, 65536)
+    if input.error != "" { return finish_open(o, 1, "pinned-root: {input.error}") }
+    let pinned = meta.parse(input.bytes, "root")
+    let verified = state.bootstrap_error(pinned, now)
+    if verified != "" { return finish_open(o, 1, verified) }
+    var s = state.initial(pinned, now)
+    s.repository = o.g.repository
+    let done = reset.reset(c.root, s)
+    if done.moved != "" { print("trust-reset: state moved to {done.moved}") }
+    if done.error != "" { return finish_open(o, 1, done.error) }
+    finish_open(o, 0, "")
 }
 
 // ------------------------------------------------------------------ universe
@@ -1125,9 +1169,32 @@ pub fn run(a: List[str], fp: failpoint.Fail) -> int { run_with(a, fp, transport.
 
 /// The root verbs with the test-only binary's transport overrides.
 pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
-    let opts = parse(a)
-    if opts.error != "" { return usage(opts.error) }
     let verb = a[0]
+    var args = copy a
+    if verb == "trust" {
+        if a.len < 2 || a[1] != "reset" { return usage("trust needs reset") }
+        args = List[str]()
+        (mut args).push("trust")
+        for i in 2..a.len { (mut args).push(a[i]) }
+    }
+    let opts = parse(args)
+    if opts.error != "" { return usage(opts.error) }
+    if verb == "trust" {
+        if opts.names.len != 0 ||
+            opts.repo != "" ||
+            opts.arch != "" ||
+            opts.slot != "" ||
+            opts.tls_roots != "" ||
+            opts.dry_run ||
+            opts.purge ||
+            opts.yes ||
+            opts.as_json ||
+            opts.unowned {
+            return usage("trust reset accepts only --root, --pinned-root and --now")
+        }
+        if opts.pinned == "" { return usage("trust reset needs --pinned-root") }
+        return reset_trust(opts, fp, k)
+    }
     if opts.unowned && verb != "verify" { return usage("--unowned is only for verify") }
     if verb == "init" { return init(opts, k) }
     if verb == "status" { return status(opts) }
@@ -1148,5 +1215,6 @@ pub fn owns(verb: str) -> bool {
         verb == "install" ||
         verb == "remove" ||
         verb == "upgrade" ||
-        verb == "autoremove"
+        verb == "autoremove" ||
+        verb == "trust"
 }
