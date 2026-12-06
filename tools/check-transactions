@@ -1022,15 +1022,18 @@ def downgrade_refusal(r, name, transitive=False, virtual=False, want='modern', v
         root = r.ready(name, 'modern-user' if transitive else 'modern')
         before = tree_digest(root)
         need = dep('virtual-modern' if virtual else 'modern', '=', '1-1')
-        helper = simple('downgrade-helper', requires=[need])
-        app = simple('downgrade-app', requires=[dep('downgrade-helper')] if transitive else [need])
+        # Repo caches immutable package identities across row groups: distinct manifests
+        # must use distinct names, not reuse the direct row's name and version.
+        prefix = 'transitive' if transitive else 'provider' if virtual else 'downgrade'
+        helper = simple(prefix + '-helper', requires=[need])
+        app = simple(prefix + '-app', requires=[dep(helper.name)] if transitive else [need])
         r.repo.publish(modern + [anchor, helper, app])
         # A bare name is not permission to downgrade, even when explicitly requested now.
-        args = ['downgrade-app'] if transitive else [want, 'downgrade-app']
+        args = [app.name] if transitive else [want, app.name]
         if virtual_want:
             args = ['virtual-modern=1-1']
         p = pxg('install', '--root', root, *args, '--now', NOW)
-        owner = 'downgrade-helper' if transitive else 'downgrade-app'
+        owner = helper.name if transitive else app.name
         required = 'virtual-modern' if virtual else 'modern'
         why = (f'want  virtual-modern@{ARCH}/{SLOT}=1-1' if virtual_want else
                f'dependency {owner}@{ARCH}/{SLOT}=1-1 {required}@{ARCH}/{SLOT}=1-1')
