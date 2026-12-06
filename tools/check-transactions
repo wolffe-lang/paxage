@@ -1509,6 +1509,67 @@ def verify_drift(r):
     refused(pxg('verify', '--root', root), 'verify-drift', 1, 'drift usr/bin/alpha')
 
 
+# ---------------------------------------------------------------- manifests a client cannot read (FORMAT F3)
+
+def older(*args):
+    """A client that lacks the setid feature: the test-only executable, told to forget it."""
+    return pxg(*args, binary=FPBIN, env={'PAXAGE_FETCH_KNOBS': 'forget=setid'})
+
+
+def auth_plain(version):
+    # The same name with no set-ID file and no feature: a version every client reads. The fixture
+    # builds once per name and version, so these versions are ones no set-ID auth uses.
+    return Package('auth', version, {'bin': ('dir', 0o755), 'bin/su': ('file', 0o755, f'su {version}\n'.encode())})
+
+
+@row('U-unread-ignored')
+def unread_ignored(r):
+    # One manifest the client cannot read is left out and reported; the rest of the universe still installs.
+    r.repo.publish(universe() + [setid_package()])
+    try:
+        root = r.ready('unread-ignored')
+        exactly(older('install', '--root', root, 'lone', '--now', NOW), 'U-unread-ignored', 0,
+                stdout='ignored auth 1-1: needs feature setid\ninstall lone 1-1 (explicit)\ninstall ok generation=1\n')
+        check(installed(root) == {'lone': ('1-1', 'explicit')}, 'U-unread-ignored-database', json.dumps(status(root)))
+        # the shipped client knows the feature, so it ignores nothing
+        p = pxg('install', '--root', root, 'auth', '--now', NOW)
+        check(p.returncode == 0 and 'ignored' not in p.stdout, 'U-unread-ignored-shipped-reads-it', describe(p))
+    finally:
+        r.repo.publish(universe())
+
+
+@row('U-held-back')
+def unread_held_back(r):
+    # An installed package whose newer version the client cannot read stays where it is, and upgrade says why.
+    r.repo.publish(universe() + [auth_plain('0.1-1')])
+    try:
+        root = r.ready('held-back', 'auth')
+        check(installed(root) == {'auth': ('0.1-1', 'explicit')}, 'U-held-back-setup', json.dumps(status(root)))
+        r.repo.publish(universe() + [auth_plain('0.1-1'), setid_package('0.1-2')])
+        before = tree_digest(root)
+        exactly(older('upgrade', '--root', root, '--now', NOW), 'U-held-back', 0,
+                stdout='ignored auth 0.1-2: needs feature setid\n'
+                       'held-back auth: installed 0.1-1, newer 0.1-2 needs feature setid; upgrade paxage first\n'
+                       'upgrade ok nothing to do\n')
+        check(installed(root) == {'auth': ('0.1-1', 'explicit')} and tree_digest(root) == before, 'U-held-back-kept')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('U-unread-install-refused')
+def unread_install_refused(r):
+    # Installing by name a package none of whose manifests the client can read refuses by name and writes nothing.
+    r.repo.publish(universe() + [setid_package()])
+    try:
+        root = r.ready('unread-install-refused')
+        before = tree_digest(root)
+        exactly(older('install', '--root', root, 'auth', '--now', NOW), 'U-unread-install-refused', 1,
+                stdout='ignored auth 1-1: needs feature setid\n', stderr='paxage: unsupported-feature auth\n')
+        check(tree_digest(root) == before and installed(root) == {}, 'U-unread-install-refused-no-writes')
+    finally:
+        r.repo.publish(universe())
+
+
 # ---------------------------------------------------------------- unowned paths (X12)
 
 def unowned(root):
