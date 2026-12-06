@@ -340,3 +340,66 @@ guest. It cuts the power at every durable step and checks what the disk holds.
   `unqualified-filesystem`.
 - **The matrix.** `tools/check-transactions --all` runs as root in the guest on
   each filesystem.
+
+## X12 — Unowned paths
+
+`verify --root DIR --unowned` walks the whole root after the drift check and
+reports every path nothing accounts for. A path is fine when one of these holds:
+
+- **Recorded.** A record of the current generation names it: a file, directory,
+  link or config of an installed package, a directory an action made (with the
+  ancestors it made), a proposal, or a residual. While the generation records an
+  account, `etc/passwd` and `etc/group` are recorded too, since an account action
+  rewrites them whole (X7).
+- **paxage's own.** `var/lib/paxage` and `var/cache/paxage`, and everything below
+  them. This rule is built in and does not depend on the list.
+- **Implied.** It is a directory above a recorded path, above paxage's own, or
+  above what an allow-list pattern matches. A file at such a name is not.
+- **Allowed.** A pattern of the allow-list matches it.
+
+Anything else is unowned. The ownership mode plays no part, so a logical root
+and a privileged one give the same answer for the same tree.
+
+**The allow-list** is `usr/share/pax/unowned-allowed`. It counts only when an
+installed package records it as a regular file and the live file is that record.
+A list that is absent, recorded by no package, or drifted is ignored, and
+`verify` says so first with `unowned-allowed-ignored` and the reason: `absent`,
+`unrecorded` or `drifted`. Only recorded paths and paxage's own are then fine,
+so a missing list makes the check stricter, never weaker. The grammar:
+
+- ASCII text: bytes 0x20 to 0x7E and newlines. At most 65,536 bytes, 1,024
+  patterns and 4,096 bytes a line. Blank lines and lines that start with `#` are
+  ignored.
+- A pattern starts with `/` and names components separated by `/`. A component
+  is never empty, `.` or `..`, and holds none of `\`, `?`, `[` and `]`, which are
+  reserved. A pattern has no leading or trailing space.
+- A pattern without `*` matches that path only: `/tmp` does not cover `/tmp/x`.
+- `*` matches any run of bytes inside one component, including none: `/.*`
+  covers the top-level dotfiles, `/etc/burrowd/ssh_host_*` the host keys.
+- `**`, only as a whole last component after at least one other, matches every
+  path strictly below what comes before it. `/**` alone is refused.
+
+A list that breaks a rule refuses `unowned-allowed-invalid`, followed by
+`line N:` and the reason: `relative`, `component`, `reserved`, `double-star`,
+`everything`, `space`, `byte`, `length`, `count` or `size`.
+
+**The walk** reaches every name one component at a time from the held root
+handle (X3). Directory names are read as bytes, so a name that is not UTF-8 is
+seen too; no record can name such a name, and the walk never enters it. A link
+is judged by its own name and never followed. A directory on another device than
+the root is judged and never entered. The walk enters only recorded and implied
+directories: an unowned directory is reported once, without its contents, and a
+directory that a final `**` covers is not entered at all. It refuses
+`unowned-depth` with the path rather than enter a directory 256 components
+deep, `unowned-limit` past 65,536 unowned paths, `walk-denied PATH` for a
+directory it must enter but cannot read, and `path-race PATH` when a directory
+changes identity while it is opened.
+
+**The output.** After any `drift` lines, `verify` prints `unowned PATH` on stderr
+for each unowned path, root-relative and in byte order. Printable ASCII stays as
+it is, a backslash is doubled, and every other byte is written `\xHH`, so a name
+with a newline or a control prints on one line and cannot pass for another. The
+counts follow, `verify: N drifted paths` and `verify: M unowned paths`, each only
+when nonzero, and the exit is 1. With nothing to report it prints `verify ok`
+and exits 0. Every refusal also exits 1. `verify` without `--unowned` is
+unchanged.
