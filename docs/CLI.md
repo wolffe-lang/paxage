@@ -324,6 +324,12 @@ euid 0, logical otherwise) is fixed here. Success: `init ok`.
   every explicit installed package against the trusted targets, stages and
   applies the plan (X5). The solver is handed only the closure FORMAT F3 defines,
   at most 64 packages; past that, install and upgrade refuse `snapshot-limit`.
+  Neither verb implicitly downgrades an installed name, architecture and slot.
+  A downgrade needs a direct version constraint matching the older version and
+  excluding the installed one, such as `install --root DIR foo=1-1` or
+  `install --root DIR 'foo<2-1'` for an installed `foo 2-1`. A dependency or a
+  request for a differently named provided capability does not grant permission;
+  an incompatible plan refuses `unsatisfiable` (exit 3) before printing a plan.
 - `upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run]`: the same, for the whole
   snapshot, with no names.
 - `remove --root DIR NAME... [--purge] [--dry-run]`: removes the named packages'
