@@ -58,10 +58,18 @@ bytes, excluding `.` and `..`. Licence is a nonempty descriptive string, at most
 when spelling differs. Maximum snapshot packages: 64 (`snapshot-limit`).
 
 install and upgrade do not hand the solver every trusted package. They hand it the
-closure: the packages that can meet a request, every installed package and those
-that can stand in for one (another version in its slot, or a package that replaces
-it), and then whatever can meet a requirement of a package already in it. The plan
-is the one the whole set would give. If the closure passes 64 packages, install and
+closure: eligible packages that can meet a request, every installed package and
+eligible packages that can stand in for one (another version in its slot, or a
+package that replaces it), and then eligible packages meeting a requirement of a
+package already in it. A version older than an installed package of the same name,
+architecture and slot is ineligible unless a direct versioned request for that
+name matches the older version and excludes the installed version. For example,
+`install foo=1-1` or `install 'foo<2-1'` can downgrade an installed `foo 2-1`;
+`install foo`, `install 'foo>=1-1'`, a dependency edge or a request for a differently
+named provided capability cannot authorize that downgrade. The eligibility rule
+applies at every step of closure expansion, not just its initial set. Thus an
+incompatible dependency refuses `unsatisfiable` instead of implicitly downgrading.
+The plan is the one the whole eligible set would give. If the closure passes 64 packages, install and
 upgrade refuse `snapshot-limit` and change nothing. An installed generation record
 holds at most 256 packages (`database-invalid snapshot-limit`), so a root can hold
 more packages than one install may hand the solver: on such a root `status`,
