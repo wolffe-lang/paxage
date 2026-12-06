@@ -24,6 +24,7 @@ use trust_package as package
 use trust_options
 use transport
 use unowned
+use registry
 use std.json as json
 use std.str as text
 use std.list as list
@@ -742,7 +743,9 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         if opts.purge { purge = opts.names }
     } else if verb == "autoremove" {
         var reach = List[str]()
-        for p in o.pkgs { if p.reason == "explicit" { (mut reach).push(p.name) } }
+        for p in o.pkgs {
+            if p.reason == "explicit" || registry.essential(p.name) { (mut reach).push(p.name) }
+        }
         var grew = true
         while grew {
             grew = false
@@ -775,6 +778,14 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
             )
             return finish_open(o, 0, "")
         }
+    }
+    // An essential package stays installed, whatever the verb: removed, purged or replaced, it refuses here,
+    // before the plan is printed or anything is written.
+    for p in o.pkgs {
+        if !registry.essential(p.name) { continue }
+        var kept = false
+        for q in news { if q.name == p.name { kept = true } }
+        if !kept { return finish_open(o, 1, "essential {p.name}") }
     }
     var plan = txn.plan(c, o.g, o.pkgs, news, purge)
     if plan.error != "" { return finish_open(o, 1, plan.error) }
