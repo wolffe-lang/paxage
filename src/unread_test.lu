@@ -1,0 +1,76 @@
+//! F3 units: the manifests a client cannot read but need not refuse the whole update for, and
+//! how the report names what they need.
+
+use trust_package as package
+use std.str as text
+
+fn check_row(ok: bool, row: str) -> bool {
+    if !ok { fs_write(2, "FAIL {row}\n") else |_| {} }
+    ok
+}
+
+fn expect(got: str, want: str, row: str) -> bool {
+    check_row(got == want, "{row}: want '{want}', got '{got}'")
+}
+
+/// What the classifier makes of a document, as the report would say it: "" when it is not ignored.
+fn verdict(doc: str, known: List[str]) -> str {
+    let u = package.unread(doc.bytes(), known)
+    if !package.ignored(u) { return "" }
+    package.needs(u)
+}
+
+fn main() -> int {
+    let setid = ["setid"]
+    let none = List[str]()
+    let cases = [
+        ["manifest {{ schema: 1, features: [\"future\"], name: \"x\" }}", "feature future"],
+        [
+            "manifest {{ schema: 1, features: [\"future\", \"later\"], name: \"x\" }}",
+            "feature future,later",
+        ],
+        ["manifest {{ schema: 1, features: [\"setid\"], name: \"x\" }}", ""],
+        [
+            "manifest {{ schema: 1, features: [\"setid\", \"future\"], name: \"x\" }}",
+            "feature future",
+        ],
+        ["manifest {{ schema: 1, features: [], name: \"x\" }}", ""],
+        [
+            "manifest {{ schema: 1, features: [\"future\"], layers: [], name: \"x\" }}",
+            "feature future",
+        ],
+        ["manifest {{ schema: 2, layers: [] }}", "schema 2"],
+        ["manifest {{ schema: 3, features: [\"future\"] }}", "schema 3"],
+        ["manifest {{ schema: 1, features: [1] }}", ""],
+        ["manifest {{ schema: 1, features: [\"Bad Word\"] }}", ""],
+        ["manifest {{ schema: 1, features: \"future\" }}", ""],
+        ["manifest {{ schema: \"2\", features: [] }}", ""],
+        ["manifest {{ schema: 0, features: [\"future\"] }}", ""],
+        ["manifest {{ features: [\"future\"] }}", ""],
+        ["buildinfo {{ schema: 2 }}", ""],
+        ["manifest {{ schema: 2", ""],
+        [
+            "manifest {{ schema: 1, features: [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\"] }}",
+            "feature a,b,c,d,e,f,g,h,i",
+        ],
+    ]
+    for c in cases {
+        if !expect(verdict(c[0], setid), c[1], "F3-unread {c[0]}") { return 1 }
+    }
+    // A client without setid reads a setid manifest as one it cannot read.
+    if !expect(
+        verdict("manifest {{ schema: 1, features: [\"setid\"] }}", none),
+        "feature setid",
+        "F3-unread-forgotten-setid",
+    ) {
+        return 1
+    }
+    // The known features are the client's, less what the caller forgets; nothing can be added.
+    if !expect(text.join(",", package.known(none)), "setid", "F3-known-shipped") { return 1 }
+    if !expect(text.join(",", package.known(["setid"])), "", "F3-known-forget-setid") { return 1 }
+    if !expect(text.join(",", package.known(["future"])), "setid", "F3-known-cannot-add") {
+        return 1
+    }
+    print("unit-unread ok")
+    0
+}
