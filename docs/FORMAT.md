@@ -77,6 +77,17 @@ more packages than one install may hand the solver: on such a root `status`,
 refuse until the closure is back within 64. Raising 64 is a later change; it needs
 the solver's and the planner's memory measured at the larger size first.
 
+A signed manifest this client cannot read does not stop install or upgrade for the
+rest of the repository. A manifest whose `schema` is an integer above 1, or whose
+`schema` is 1 and whose `features` is a list of identifier strings naming a feature
+this client lacks, is fetched and checked against its signed digest like any other,
+kept in the cache, and left out of the packages the solver can choose from. Nothing
+else in it is read. For the root's architecture, install and upgrade print
+`ignored NAME VERSION: needs feature F` (several features joined by commas) or
+`ignored NAME VERSION: needs schema N` on stdout, with NAME and VERSION from the signed
+target. Any other manifest that fails these rules still refuses the whole update,
+named by its target path. The features this client reads are `setid` (F5.1).
+
 ## F4 — Dependency edges
 
 `dep { name, op, version, arch, slot }`: strings. Operators are `any`, `=`, `!=`,
