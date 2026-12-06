@@ -149,6 +149,10 @@ unjournalled filesystem. Tests exercise recovery to the old or the new generatio
 after process and power cuts. Trusted local state must not be coherently
 replaced by an actor able to write it; T20 documents this limit. Malformed state
 refuses without repair, directing an explicit re-bootstrap into a new empty directory.
+For trust inside an initialized package root, `trust reset --root ROOT --pinned-root ROOT.json`
+([CLI C17](docs/CLI.md)) moves the old directory aside and names it, establishes a fresh
+history only from the caller's independently authenticated pin, and leaves the package database
+and installed files unchanged. Subsequent metadata still requires normal verification.
 A root's state lives in `ROOT/var/lib/paxage/` and its cache in
 `ROOT/var/cache/paxage/`; `.paxage-new` names config proposals. `/etc/paxage/`
 remains reserved and unwritten.
