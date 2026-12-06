@@ -11,6 +11,65 @@ pub fn parse(bytes: List[byte]) -> literal.Data {
     d
 }
 
+/// Why a client cannot read a manifest that need not refuse the whole update: the newer schema it
+/// declares (0 if none), or the format features it declares that the client lacks. Both are empty
+/// for a manifest the client reads and for one too malformed to say; parse() refuses the latter.
+pub struct Unread { schema: int, features: List[str] }
+
+/// The format features this client reads, less any in forget (the test-only executable's knob);
+/// forget can only take a feature away.
+pub fn known(forget: List[str]) -> List[str] {
+    var out = List[str]()
+    for f in ["setid"] {
+        var gone = false
+        for x in forget { if x == f { gone = true } }
+        if !gone { (mut out).push(f) }
+    }
+    out
+}
+
+/// Classify an authenticated manifest before it is validated: a manifest document with a schema
+/// above 1, or with schema 1 and features of which some are not in known, is one this client cannot
+/// read. Its features must be a list of identifier strings; anything else is malformed.
+pub fn unread(bytes: List[byte], known: List[str]) -> Unread {
+    var out = Unread { schema: 0, features: List[str]() }
+    let d = literal.parse(bytes)
+    if d.error != "" || d.nodes.len == 0 { return out }
+    if d.nodes[0].kind != "object" || d.nodes[0].text != "manifest" { return out }
+    let s = literal.field(d, 0, "schema")
+    if s < 0 || d.nodes[s].kind != "int" { return out }
+    let n = d.nodes[s].number
+    if n > 1 { out.schema = n; return out }
+    if n != 1 { return out }
+    let f = literal.field(d, 0, "features")
+    if f < 0 || d.nodes[f].kind != "list" { return out }
+    let words = literal.children(d, f)
+    var unknown = List[str]()
+    for w in words {
+        if d.nodes[w].kind != "string" || !schema.identity(d.nodes[w].text) { return out }
+        var have = false
+        for k in known { if k == d.nodes[w].text { have = true } }
+        if !have { (mut unknown).push(d.nodes[w].text) }
+    }
+    out.features = unknown
+    out
+}
+
+/// Whether the classifier found the manifest unreadable to this client.
+pub fn ignored(u: Unread) -> bool { u.schema > 0 || u.features.len > 0 }
+
+/// What an unreadable manifest needs, as the report says it: "feature F" (several joined by
+/// commas) or "schema N".
+pub fn needs(u: Unread) -> str {
+    if u.schema > 0 { return "schema {u.schema}" }
+    var s = "feature "
+    for i in 0..u.features.len {
+        if i > 0 { s += "," }
+        s += u.features[i]
+    }
+    s
+}
+
 /// parse(), for a client that lacks the features in forget (the test-only executable's knob): a
 /// manifest that declares one refuses unsupported-feature, as a client built without it would.
 pub fn parse_known(bytes: List[byte], forget: List[str]) -> literal.Data {
