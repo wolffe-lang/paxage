@@ -15,14 +15,17 @@ use trust_options as options
 use trust_metadata as meta
 
 /// Test-only overrides. The shipped binary passes shipped(); only the
-/// test-only paxage-failpoint binary reads PAXAGE_FETCH_KNOBS.
-pub struct Knobs { waits: List[int], read_ms: int, free: int, clock: int }
+/// test-only paxage-failpoint binary reads PAXAGE_FETCH_KNOBS. forget names
+/// format features the client acts as if it lacked; nothing can add one.
+pub struct Knobs { waits: List[int], read_ms: int, free: int, clock: int, forget: List[str] }
 
 /// The shipped values: retries after 10 s and 30 s, 30 s for every read, the
 /// filesystem's own free space, the system clock.
-pub fn shipped() -> Knobs { Knobs { waits: [10000, 30000], read_ms: 30000, free: -1, clock: -1 } }
+pub fn shipped() -> Knobs {
+    Knobs { waits: [10000, 30000], read_ms: 30000, free: -1, clock: -1, forget: List[str]() }
+}
 
-/// Parse "waits=MS,MS read=MS free=BYTES clock=UNIX" over shipped(); an
+/// Parse "waits=MS,MS read=MS free=BYTES clock=UNIX forget=WORD,WORD" over shipped(); an
 /// unknown word is ignored and a malformed number keeps the shipped value.
 pub fn knobs(text: str) -> Knobs {
     var k = shipped()
@@ -44,6 +47,10 @@ pub fn knobs(text: str) -> Knobs {
             k.free = options.integer(value)
         } else if key == "clock" {
             k.clock = options.integer(value)
+        } else if key == "forget" {
+            var forget = List[str]()
+            for part in value.split(",") { if part != "" { (mut forget).push(part) } }
+            k.forget = forget
         }
     }
     k
