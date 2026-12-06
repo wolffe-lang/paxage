@@ -347,6 +347,15 @@ euid 0, logical otherwise) is fixed here. Success: `init ok`.
   unreachable from explicit and essential ones, writing nothing; `--yes` removes
   them together.
 
+A signed manifest this client cannot read (FORMAT F3) is left out of the closure, and
+install and upgrade first print `ignored NAME VERSION: needs feature F` for it. upgrade
+then prints `held-back NAME: installed V, newer W needs feature F; upgrade paxage
+first` for each package it leaves at V below such a version W, naming the newest W,
+and goes on with the rest (exit 0). `install NAME`, when only such manifests carry a
+version of NAME that meets the request and none is installed, refuses
+`unsupported-feature NAME` (exit 1) and writes nothing in the root. For a newer
+schema, `needs feature F` reads `needs schema N`.
+
 Each prints its plan (`install`, `upgrade`, `remove`, `mark`, `residual`,
 `proposal`, `purge`, `pending` lines), then `VERB ok generation=N`, or `VERB ok
 nothing to do`. `--dry-run` prints the plan and writes nothing but trust and
@@ -395,9 +404,11 @@ undone t<N>`. It refuses, exit 9, with `rescue-unknown-state PATH`,
 `target/bin/paxage-failpoint` accepts only the root verbs and reads
 `PAXAGE_FAILPOINT` (X8). It is built for the transaction rows and never installed;
 `paxage` and `pxg` carry no failpoint input. For the fetch rows it also reads
-`PAXAGE_FETCH_KNOBS` (`waits=MS,MS read=MS free=BYTES clock=UNIX`: the retry waits,
-the read deadline, the free space the preflight sees and a stand-in system clock);
-the shipped executables keep TRUST T21's fixed values.
+`PAXAGE_FETCH_KNOBS` (`waits=MS,MS read=MS free=BYTES clock=UNIX forget=WORD,WORD`:
+the retry waits, the read deadline, the free space the preflight sees, a stand-in
+system clock, and format features to act as if it lacked, so that the rows can
+show how a client without one reads its manifests (FORMAT F3); nothing adds a
+feature); the shipped executables keep TRUST T21's fixed values and every feature.
 
 
 ## C17 — Trust reset on a root
