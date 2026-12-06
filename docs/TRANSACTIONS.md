@@ -255,12 +255,19 @@ The shipped `paxage` passes an inert hook set. The test-only `paxage-failpoint`
   when empty and no remaining package owns it. `--purge` deletes the named
   packages' residual configs, printing `purge PATH`. Removing a package another
   one requires refuses `required-by`.
+- **Essential packages.** `pax-base`, the base meta-package, is on a list
+  compiled into paxage, and no transaction takes it away. A plan that would
+  remove it refuses `essential pax-base` (exit 1) before it prints anything or
+  writes anything: `remove`, with `--purge` or `--dry-run` too, and an install or
+  upgrade that would replace it. `autoremove` counts it among the packages it
+  keeps, with everything it requires, so it never offers it as an orphan. An
+  upgrade to a newer `pax-base` is unaffected.
 - **Upgrade.** Upgrade replaces a modified non-config owned file; its preimage is
   backed up until the commit.
 - **Reasons and orphans.** Named packages are explicit; their closure is
-  dependency. `autoremove` previews the packages unreachable from explicit ones
-  over required edges (provides included). `--yes` removes them, cycles
-  included, in one generation.
+  dependency. `autoremove` previews the packages unreachable from explicit and
+  essential ones over required edges (provides included). `--yes` removes them,
+  cycles included, in one generation.
 - **Whole-snapshot upgrade.** `upgrade` resolves every explicit package against
   the trusted targets.
 
