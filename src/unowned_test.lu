@@ -1,0 +1,159 @@
+//! X12 units: the allow-list's grammar and bounds, how a pattern matches and what it implies, and
+//! how a name is printed.
+
+use unowned
+use std.str as text
+
+fn check_row(ok: bool, row: str) -> bool {
+    if !ok { fs_write(2, "FAIL {row}\n") else |_| {} }
+    ok
+}
+
+fn expect(got: str, want: str, row: str) -> bool {
+    check_row(got == want, "{row}: want '{want}', got '{got}'")
+}
+
+fn parts(path: str) -> List[List[byte]] {
+    var out = List[List[byte]]()
+    for c in text.split(path, "/") { (mut out).push(c.bytes()) }
+    out
+}
+
+/// The single pattern of a one-line list.
+fn one(line: str) -> unowned.Pattern {
+    let a = unowned.parse(line.bytes())
+    if a.error != "" || a.patterns.len != 1 {
+        return unowned.Pattern { parts: List[List[byte]](), rest: false }
+    }
+    copy a.patterns[0]
+}
+
+fn refusal(list: str) -> str { unowned.parse(list.bytes()).error }
+
+fn repeat(s: str, n: int) -> str {
+    var out = ""
+    for _ in 0..n { out += s }
+    out
+}
+
+fn main() -> int {
+    // The test list the transaction rows install parses whole.
+    let good = unowned.parse(
+        "# a comment\n\n/tmp\n/mnt\n/.*\n/home/**\n/etc/burrowd/ssh_host_*\n/var/log/**\n/opt/vendor/**\n".
+            bytes(),
+    )
+    if !expect(good.error, "", "X12-list-accepted") { return 1 }
+    if !check_row(good.patterns.len == 7, "X12-list-pattern-count") { return 1 }
+
+    // Each refusal names its line and its reason.
+    let cases = [
+        ["relative/path\n", "unowned-allowed-invalid line 1: relative"],
+        ["/tmp\n\n# c\n/a//b\n", "unowned-allowed-invalid line 4: component"],
+        ["/a/./b", "unowned-allowed-invalid line 1: component"],
+        ["/a/../b", "unowned-allowed-invalid line 1: component"],
+        ["/", "unowned-allowed-invalid line 1: component"],
+        ["/a/", "unowned-allowed-invalid line 1: component"],
+        ["/a/b?", "unowned-allowed-invalid line 1: reserved"],
+        ["/a/[b]", "unowned-allowed-invalid line 1: reserved"],
+        ["/a\\b", "unowned-allowed-invalid line 1: reserved"],
+        ["/a/**/b", "unowned-allowed-invalid line 1: double-star"],
+        ["/a/b**", "unowned-allowed-invalid line 1: double-star"],
+        ["/**", "unowned-allowed-invalid line 1: everything"],
+        [" /a", "unowned-allowed-invalid line 1: space"],
+        ["/a ", "unowned-allowed-invalid line 1: space"],
+        ["/a\tb", "unowned-allowed-invalid line 1: byte"],
+        ["/caf\u{e9}", "unowned-allowed-invalid line 1: byte"],
+        ["/ok\r\n", "unowned-allowed-invalid line 1: byte"],
+    ]
+    for c in cases {
+        if !expect(refusal(c[0]), c[1], "X12-refuse {unowned.escape(c[0].bytes())}") { return 1 }
+    }
+
+    // Bounds: 4,096 bytes a line, 1,024 patterns, 65,536 bytes.
+    let long = "/" + repeat("a", 4095)
+    if !expect(refusal(long), "", "X12-line-at-bound") { return 1 }
+    if !expect(
+        refusal(long + "a"),
+        "unowned-allowed-invalid line 1: length",
+        "X12-line-over-bound",
+    ) {
+        return 1
+    }
+    let many = repeat("/p\n", 1024)
+    if !expect(refusal(many), "", "X12-patterns-at-bound") { return 1 }
+    if !expect(
+        refusal(many + "/p\n"),
+        "unowned-allowed-invalid line 1025: count",
+        "X12-patterns-over-bound",
+    ) {
+        return 1
+    }
+    let full = repeat("#" + repeat("x", 62) + "\n", 1024)
+    if !expect(refusal(full), "", "X12-size-at-bound") { return 1 }
+    if !expect(
+        refusal(full + "#"),
+        "unowned-allowed-invalid line 1025: size",
+        "X12-size-over-bound",
+    ) {
+        return 1
+    }
+
+    // `*` is any run of bytes inside one component.
+    let globs = [
+        ["ssh_host_*", "ssh_host_ed25519_key", "y"],
+        ["ssh_host_*", "ssh_host_", "y"],
+        ["ssh_host_*", "other", "n"],
+        [".*", ".history", "y"],
+        [".*", "history", "n"],
+        ["a*b*c", "axxbyyc", "y"],
+        ["a*b", "ab", "y"],
+        ["a*b", "abc", "n"],
+        ["tmp", "tmp", "y"],
+        ["tmp", "tmp2", "n"],
+    ]
+    for g in globs {
+        let got = unowned.glob(g[0].bytes(), g[1].bytes())
+        if !check_row(got == (g[2] == "y"), "X12-glob {g[0]} {g[1]}") { return 1 }
+    }
+
+    // Exact, `*` and a final `**`: what each allows, and the directories each implies.
+    let exact = one("/tmp")
+    if !check_row(unowned.matches(exact, parts("tmp")), "X12-exact-matches") { return 1 }
+    if !check_row(!unowned.matches(exact, parts("tmp/x")), "X12-exact-not-below") { return 1 }
+    if !check_row(!unowned.implies(exact, parts("tmp")), "X12-exact-implies-nothing") { return 1 }
+    let rest = one("/home/**")
+    if !check_row(!unowned.matches(rest, parts("home")), "X12-rest-not-its-prefix") { return 1 }
+    if !check_row(unowned.matches(rest, parts("home/u")), "X12-rest-matches-child") { return 1 }
+    if !check_row(unowned.matches(rest, parts("home/u/.profile")), "X12-rest-matches-deep") {
+        return 1
+    }
+    if !check_row(unowned.implies(rest, parts("home")), "X12-rest-implies-prefix") { return 1 }
+    let star = one("/etc/burrowd/ssh_host_*")
+    if !check_row(unowned.implies(star, parts("etc")), "X12-star-implies-etc") { return 1 }
+    if !check_row(unowned.implies(star, parts("etc/burrowd")), "X12-star-implies-dir") { return 1 }
+    if !check_row(!unowned.implies(star, parts("etc/burrowd/x")), "X12-star-implies-proper-only") {
+        return 1
+    }
+    if !check_row(unowned.matches(star, parts("etc/burrowd/ssh_host_k")), "X12-star-matches") {
+        return 1
+    }
+    if !check_row(!unowned.matches(star, parts("etc/burrowd/other")), "X12-star-not-other") {
+        return 1
+    }
+
+    // Printing: printable ASCII stays, a backslash doubles, every other byte is \xHH.
+    if !expect(unowned.escape("usr/bin/stray".bytes()), "usr/bin/stray", "X12-escape-plain") {
+        return 1
+    }
+    if !expect(unowned.escape("a\nb".bytes()), "a\\x0ab", "X12-escape-newline") { return 1 }
+    if !expect(unowned.escape("a\\b".bytes()), "a\\\\b", "X12-escape-backslash") { return 1 }
+    if !expect(unowned.escape("a\u{202e}b".bytes()), "a\\xe2\\x80\\xaeb", "X12-escape-bidi") {
+        return 1
+    }
+    var raw = List[byte]()
+    for b in [97, 255, 98] { (mut raw).push(b as byte) }
+    if !expect(unowned.escape(raw), "a\\xffb", "X12-escape-non-utf8") { return 1 }
+    if !expect(unowned.escape("a b".bytes()), "a b", "X12-escape-space") { return 1 }
+    print("unit-unowned ok")
+    0
+}
