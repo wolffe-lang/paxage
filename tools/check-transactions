@@ -490,7 +490,7 @@ def row(name):
     return wrap
 
 
-# Input block for tools/check-transactions; no code runs from this file.
+# Trust reset uses an independent snapshot: unlike package mutation, it must preserve every old trust byte.
 def reset_tree(root, package_only=False):
     out = []
     for here, dirs, files in os.walk(root, followlinks=False):
@@ -548,6 +548,25 @@ def reset_moves_aside(r):
     ok(pxg('install', '--root', root, 'lone', '--now', NOW), 'reset-recovered-install')
     check(set(installed(root)) == {'alpha', 'lone'}, 'reset-recovered-packages')
     ok(pxg('verify', '--root', root), 'reset-recovered-verify')
+
+
+@row('reset-damaged-entries')
+def reset_damaged_entries(r):
+    for damage in ('missing-current', 'linked-current', 'missing-lock'):
+        root = r.ready('reset-' + damage, 'alpha')
+        trust = root / 'var/lib/paxage/trust'
+        if damage == 'missing-lock':
+            (trust / 'lock').unlink()
+            (trust / 'current').write_bytes(b'damaged current\n')
+        else:
+            (trust / 'current').unlink()
+            if damage == 'linked-current':
+                os.symlink(r.outside / 'sentinel/keep', trust / 'current')
+        before, outside = reset_tree(trust), outside_digest(r)
+        reset_exact(reset_command(r, root), 'reset-damaged-entries', 0,
+                    'trust-reset: state moved to var/lib/paxage/trust.damaged.1\n')
+        check(reset_tree(trust.with_name('trust.damaged.1')) == before
+              and outside_digest(r) == outside, 'reset-damaged-entries-preserved')
 
 
 @row('reset-numbering')
