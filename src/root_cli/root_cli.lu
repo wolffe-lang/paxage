@@ -23,6 +23,7 @@ use trust_client
 use trust_package as package
 use trust_options
 use transport
+use unowned
 use std.json as json
 use std.str as text
 use std.list as list
@@ -39,6 +40,7 @@ struct Opts {
     purge: bool,
     yes: bool,
     as_json: bool,
+    unowned: bool,
     names: List[str],
     error: str,
 }
@@ -56,6 +58,7 @@ fn parse(a: List[str]) -> Opts {
         purge: false,
         yes: false,
         as_json: false,
+        unowned: false,
         names: List[str](),
         error: "",
     }
@@ -79,6 +82,11 @@ fn parse(a: List[str]) -> Opts {
         }
         if f == "--json" {
             o.as_json = true
+            i += 1
+            continue
+        }
+        if f == "--unowned" {
+            o.unowned = true
             i += 1
             continue
         }
@@ -117,7 +125,7 @@ fn parse(a: List[str]) -> Opts {
 fn usage(message: str) -> int {
     eprint("paxage: {message}")
     eprint(
-        "Usage: paxage (pxg) init --root DIR --repo URL --pinned-root FILE --arch A --slot S [--now UTC] | install --root DIR SPEC... [--tls-roots FILE] [--now UTC] [--dry-run] | remove --root DIR NAME... [--purge] [--dry-run] | upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run] | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR | rescue --root DIR",
+        "Usage: paxage (pxg) init --root DIR --repo URL --pinned-root FILE --arch A --slot S [--now UTC] | install --root DIR SPEC... [--tls-roots FILE] [--now UTC] [--dry-run] | remove --root DIR NAME... [--purge] [--dry-run] | upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run] | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR [--unowned] | rescue --root DIR",
     )
     2
 }
@@ -920,9 +928,88 @@ fn verify(opts: Opts) -> int {
             if !good { eprint("paxage: drift {r.path} ({p.name})"); drift += 1 }
         }
     }
-    if drift > 0 { return finish_open(o, 1, "verify: {drift} drifted paths") }
+    if !opts.unowned {
+        if drift > 0 { return finish_open(o, 1, "verify: {drift} drifted paths") }
+        print("verify ok")
+        return finish_open(o, 0, "")
+    }
+    let listed = allow_list(o)
+    if listed.error != "" { return finish_open(o, 1, listed.error) }
+    if listed.ignored != "" {
+        let code = "unowned-allowed-ignored"
+        eprint("paxage: {code} {listed.ignored}")
+    }
+    let found = unowned.walk_root(c.root, unowned_rules(o, listed.patterns))
+    if found.error != "" { return finish_open(o, 1, found.error) }
+    for path in found.paths { eprint("paxage: unowned {path}") }
+    if drift > 0 { eprint("paxage: verify: {drift} drifted paths") }
+    if found.paths.len > 0 { eprint("paxage: verify: {found.paths.len} unowned paths") }
+    if drift > 0 || found.paths.len > 0 { return finish_open(o, 1, "") }
     print("verify ok")
     finish_open(o, 0, "")
+}
+
+/// The allow-list's patterns, or why they are ignored (absent, unrecorded or drifted), or why it is refused. It counts
+/// only when an installed package records it as a regular file and the live file is that record.
+struct Listed { patterns: List[unowned.Pattern], ignored: str, error: str }
+
+fn allow_list(o: Open) -> Listed {
+    var out = Listed { patterns: List[unowned.Pattern](), ignored: "", error: "" }
+    let rel = unowned.list_path()
+    var owner = -1
+    var at = -1
+    for i in 0..o.pkgs.len {
+        for j in 0..o.pkgs[i].recs.len {
+            let r = copy o.pkgs[i].recs[j]
+            if r.path == rel && (r.kind == "file" || r.kind == "hardlink") {
+                owner = i
+                at = j
+            }
+        }
+    }
+    if owner < 0 {
+        if walk.look_path(o.c.root, rel, false).kind == "absent" {
+            out.ignored = "absent"
+        } else {
+            out.ignored = "unrecorded"
+        }
+        return out
+    }
+    let p = copy o.pkgs[owner]
+    let want = txn.want_of(p, p.recs[at])
+    let live = walk.look_path(o.c.root, rel, true)
+    if !txn.matches(live, want, !o.c.privileged) {
+        out.ignored = "drifted"
+        return out
+    }
+    // Read past the size bound, so an oversized list refuses by its size; a list within it must be
+    // the recorded bytes as read now, not only when it was hashed.
+    let bytes = txn.read_rel(o.c, rel, 65536)
+    if bytes.len <= 65536 && (bytes.len != live.length || meta.digest(bytes) != want.sha256) {
+        out.ignored = "drifted"
+        return out
+    }
+    let parsed = unowned.parse(bytes)
+    if parsed.error != "" { out.error = parsed.error; return out }
+    out.patterns = parsed.patterns
+    out
+}
+
+/// The walk's rules: every path the current generation records, paxage's own state and cache, and the patterns.
+fn unowned_rules(o: Open, patterns: List[unowned.Pattern]) -> unowned.Rules {
+    var r = unowned.rules(patterns)
+    for p in o.pkgs { for rec in p.recs { unowned.record(mut r, rec.path, false) } }
+    for d in o.g.directories { unowned.record(mut r, d.path, false) }
+    for x in o.g.proposals { unowned.record(mut r, x.path, false) }
+    for x in o.g.residuals { unowned.record(mut r, x.path, false) }
+    // An account action rewrites these two texts whole (X7), whether or not a package ships them.
+    if o.g.accounts.len > 0 {
+        unowned.record(mut r, "etc/passwd", false)
+        unowned.record(mut r, "etc/group", false)
+    }
+    unowned.record(mut r, txn.state(), true)
+    unowned.record(mut r, "var/cache/paxage", true)
+    r
 }
 
 // ------------------------------------------------------------------ rescue
@@ -999,6 +1086,7 @@ pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
     let opts = parse(a)
     if opts.error != "" { return usage(opts.error) }
     let verb = a[0]
+    if opts.unowned && verb != "verify" { return usage("--unowned is only for verify") }
     if verb == "init" { return init(opts, k) }
     if verb == "status" { return status(opts) }
     if verb == "verify" { return verify(opts) }
