@@ -160,7 +160,7 @@ fn batch_slots(o: options.Options) -> str {
             slot: schema.string(d, 0, "slot"),
         }
         for previous in seen {
-            if previous.name == identity.name &&
+            if previous.name == "" &&
                 previous.version == identity.version &&
                 previous.arch == identity.arch &&
                 previous.slot != identity.slot {
