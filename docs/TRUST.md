@@ -366,7 +366,19 @@ Its refusal says: `re-bootstrap into a new, empty state directory from a
 caller-supplied pinned root`. That is an explicit operator action, not an
 automatic client recovery feature. The damaged directory remains untouched.
 
-A trusted recovery anchor and a redundancy policy remain future work, not an
+For trust inside an initialized package root, `trust reset --root DIR
+--pinned-root FILE [--now UTC]` is the explicit operator operation (CLI C17). It
+validates the caller's independently authenticated pin, stages a fresh history,
+and moves the entire old trust directory to the first unused
+`var/lib/paxage/trust.damaged.N`, never repairing it or overwriting an occupied
+backup name. It names the retained directory in its output and leaves the package
+database and installed files unchanged. Only the supplied pin authorizes the new
+history; all subsequent metadata and packages still pass the normal signature,
+binding and freshness checks. Old accepted versions and clock floors are not
+recovery anchors and are not carried into the new history. The root's recorded
+repository URL is retained. No metadata is fetched during reset.
+
+An independent recovery anchor and a redundancy policy remain future work, not an
 implied fallback here. This decision adds T19 after the
 original prediction of eighteen clauses; the prediction is not retroactively
 changed.
