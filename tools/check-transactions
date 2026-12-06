@@ -540,7 +540,7 @@ def reset_moves_aside(r):
     header = json.loads((generation / 'state.json').read_bytes())
     check(pointer['generation'] == 1 and header['stage'] == 0
           and all(header[f'{role}_version'] == 0 for role in ('timestamp', 'snapshot', 'targets'))
-          and header['repository'] == r.repo.url
+          and header['repository'] == str(r.repo.repo.resolve())
           and (generation / 'root.json').read_bytes() == r.repo.pinned.read_bytes()
           and sorted(p.name for p in generation.iterdir()) == ['root.json', 'state.json'],
           'reset-fresh-pinned-history')
