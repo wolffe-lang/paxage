@@ -553,12 +553,31 @@ fn stands_in(p: model.Package, q: model.Package) -> bool {
     false
 }
 
-/// The packages the solver can choose from (FORMAT F3), as indices into all: those that can meet a
-/// want, the installed packages and those that can stand in for one (another version in its slot,
-/// or a package that replaces it), then whatever can meet a requirement of a package already in.
+/// An older version of an installed slot needs a direct version request that excludes the
+/// installed version. Dependency edges and requests for a provided capability cannot authorize it.
+fn candidate_allowed(p: model.Package, installed: List[txn.Pkg], wants: List[model.Need]) -> bool {
+    for q in installed {
+        if p.name != q.name || p.arch != q.arch || p.slot != q.slot ||
+            version.compare(p.version, q.version) >= 0 { continue }
+        var requested = false
+        for w in wants {
+            if w.name == p.name && w.arch == p.arch && w.slot == p.slot && w.op != "any" &&
+                constraint(p.version, w) && !constraint(q.version, w) { requested = true }
+        }
+        if !requested { return false }
+    }
+    true
+}
+
+/// The packages the solver can choose from (FORMAT F3), as indices into all: eligible candidates
+/// meeting a want, installed packages and those standing in for one, then eligible requirements.
 fn closure(all: List[txn.Pkg], installed: List[txn.Pkg], wants: List[model.Need]) -> List[int] {
+    var allowed = List[bool]()
     var inside = List[bool]()
     for i in 0..all.len {
+        let eligible = candidate_allowed(all[i].model, installed, wants)
+        (mut allowed).push(eligible)
+        if !eligible { (mut inside).push(false); continue }
         var start = false
         for w in 0..wants.len { if provides(all[i].model, wants[w]) { start = true } }
         for q in 0..installed.len {
@@ -573,7 +592,7 @@ fn closure(all: List[txn.Pkg], installed: List[txn.Pkg], wants: List[model.Need]
             if !inside[i] { continue }
             for r in 0..all[i].model.requires.len {
                 for j in 0..all.len {
-                    if !inside[j] && provides(all[j].model, all[i].model.requires[r]) {
+                    if allowed[j] && !inside[j] && provides(all[j].model, all[i].model.requires[r]) {
                         inside[j] = true
                         grew = true
                     }
