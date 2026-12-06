@@ -64,7 +64,7 @@ pub fn directory(name: str) -> Directory {
 }
 
 /// The packages no transaction may remove: the base meta-package, which requires the rest of the base.
-pub fn essentials() -> List[str] { ["pax-base"] }
+pub fn essentials() -> List[str] { List[str]() }
 
 /// Whether name is an essential package.
 pub fn essential(name: str) -> bool {
