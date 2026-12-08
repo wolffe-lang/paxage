@@ -58,16 +58,25 @@ later step answers such paths from the root.
 
 ## Content
 
-- **Catalogue.** For each name, architecture and slot: the newest version, its summary from that version's site
-  data or "Not supplied", the payload's signed size and the manifest's installed estimate (bytes and inodes). Rows
-  are sorted by the bytes of the name, then architecture, then slot.
+- **Catalogue.** For each name, architecture and slot: the newest version, linked to its page, the target (the
+  architecture and slot), its summary from that version's site data or "Not supplied", the payload's signed size and
+  the manifest's installed estimate. Sizes are rounded: bytes below 1 KiB, else KiB, MiB, GiB or TiB to one decimal,
+  rounded half up, a count that rounds to 1024.0 of a unit shown in the next one; version pages give them exactly.
+  Rows are sorted by the bytes of the name, then architecture, then slot, and a jump line links the first row of
+  each initial.
 - **Labels.** Among the versions listed for one identity, ordered by paxage's version comparison, the newest is
   "Current" and the next is "Previous"; both carry the install text. Any older version still listed reads "Older,
-  still listed" and carries no install text.
-- **Version page.** Identity and label, the install text where it applies, the site-data fields, the licence,
-  required and optional dependencies, provides, conflicts, replaces, may-depend-on-this, actions (declarations
-  only), configs, the manifest's source records, the file count with a link to the first file page, and the signed
-  manifest, payload, buildinfo and site-data objects with their lengths, digests and download links.
+  still listed" and carries no install text. The identity's page and each of its version pages show one versions
+  table: every listed version, its label and whether its page carries the install text, the page's own version
+  marked current.
+- **Version page.** An information list first (status, architecture, slot, licence, upstream, the exact download
+  and installed sizes, and the file count with a link to the first file page), then the install text where it
+  applies, the identity's versions table, the site-data fields, the relations (requires, optional, provides,
+  conflicts, replaces) and what may depend on it, the manifest's declarations (actions, configs, its source
+  records), and the signed manifest, payload, buildinfo and site-data objects with their lengths, digests and
+  download links.
+- **Navigation.** Every page below the catalogue opens with a breadcrumb trail up to the start page, and every
+  table sits in a scrolling region of its own, labelled by its caption, so a wide table never widens the page.
 - **Dependencies.** Each required or optional edge lists the versions in this generation that satisfy it, linked,
   by the resolver's own rule: the same architecture and slot, and either the package itself or a versioned
   capability judged by its advertised version. An optional edge with no provider reads "Not offered". The reverse
