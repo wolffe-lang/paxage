@@ -23,7 +23,7 @@ fn shared_css() -> str {
   --serif: Charter, "Bitstream Charter", "Sitka Text", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --mono: "Source Code Pro", ui-monospace, "SF Mono", "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
-  --gutter: 1rem;
+  --gutter: 2rem;
   --measure: 40rem;
   --wide: 64rem;
 }
