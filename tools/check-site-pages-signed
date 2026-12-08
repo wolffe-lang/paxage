@@ -23,7 +23,7 @@ page, first_table, tree, resolve, sha = (pages_rows[name] for name in (
 token = pages_rows['token']
 TEMPLATE_TAGS = {'html', 'head', 'meta', 'title', 'link', 'body', 'a', 'header', 'nav', 'main', 'p', 'h1', 'h2',
                  'table', 'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li',
-                 'time', 'section', 'footer'}
+                 'time', 'section', 'footer', 'div'}
 ROWS = ['index-site-pages-ok', 'index-site-pages-at-cap', 'index-site-pages-over-cap',
         'index-site-pages-missing-provider', 'index-site-pages-duplicate-version', 'index-site-pages-catalogue',
         'index-site-pages-labels', 'index-site-pages-deps', 'index-site-pages-reverse', 'index-site-pages-files',

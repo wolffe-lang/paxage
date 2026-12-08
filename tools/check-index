@@ -101,7 +101,7 @@ SITE_OK = {
 }
 SITE_TAGS = {'html', 'head', 'meta', 'title', 'link', 'body', 'header', 'nav', 'main', 'h1', 'h2', 'p', 'a', 'table',
              'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li', 'time',
-             'footer'}
+             'footer', 'div'}
 TREE = ['404.html', 'assets/site.css', 'get-started/index.html', 'index.html', 'packages/alpha/index.html',
         'packages/alpha/x86_64/default/index.html', version_page('alpha'), 'packages/beta/index.html',
         'packages/beta/x86_64/default/index.html', version_page('beta'), 'packages/index.html',
