@@ -60,6 +60,11 @@ def judge_skip(today):
     return None if today <= SKIP_UNTIL else f'no pinned root after {SKIP_UNTIL}'
 
 
+def judge_site(receipt, targets, root_sha256, next_root):
+    """Not yet judged."""
+    return None
+
+
 class Sent:
     """What the canary itself sent: connections it opened and GET requests it made, with their statuses."""
 
@@ -132,6 +137,19 @@ def self_test():
     twice = 'network dials=1 gets=1 absent=0 retries=0\nnetwork dials=1 gets=1 absent=0 retries=0\n'
     emit(summary(own, twice)[0].endswith('client=untallied'), 'canary-summary-refuses-two-tallies', repr(summary(own, twice)))
     emit(summary(Sent(), '')[1] is None, 'canary-summary-no-verified-line', repr(summary(Sent(), '')))
+    served = {'schema': 1, 'template': 2, 'roles': [
+        {'name': 'root', 'version': 1, 'sha256': 'a' * 64, 'length': 2305, 'expires': '2027-11-24T00:00:00Z'},
+        {'name': 'timestamp', 'version': 11, 'sha256': 'b' * 64, 'length': 470, 'expires': '2026-12-07T04:17:08Z'},
+        {'name': 'snapshot', 'version': 2, 'sha256': 'c' * 64, 'length': 468, 'expires': '2026-12-14T04:11:02Z'},
+        {'name': 'targets', 'version': 1, 'sha256': 'd' * 64, 'length': 1024, 'expires': '2027-02-25T03:04:58Z'}]}
+    emit(judge_site(served, (1, 'd' * 64), 'a' * 64, False) is None, 'canary-site-current')
+    emit(judge_site(served, (2, 'e' * 64), 'a' * 64, False) is not None, 'canary-site-targets-behind')
+    emit(judge_site(served, (1, 'e' * 64), 'a' * 64, False) is not None, 'canary-site-targets-other-bytes')
+    emit(judge_site(served, (1, 'd' * 64), 'f' * 64, False) is not None, 'canary-site-root-other-bytes')
+    emit(judge_site(served, (1, 'd' * 64), None, False) is not None, 'canary-site-root-missing')
+    emit(judge_site(served, (1, 'd' * 64), 'a' * 64, True) is not None, 'canary-site-root-rotated')
+    emit(judge_site({'schema': 1}, (1, 'd' * 64), 'a' * 64, False) is not None, 'canary-site-receipt-malformed')
+    emit(judge_site(None, (1, 'd' * 64), 'a' * 64, False) is not None, 'canary-site-receipt-missing')
     return 1 if FAILED else 0
 
 
