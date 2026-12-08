@@ -181,6 +181,23 @@ def https_transport(e):
     ct.check(server.count('/transport/metadata/timestamp.json') >= 2, 'fetch-https-transport-reached')
 
 
+@row('fetch-verify-tls-roots')
+def verify_tls_roots(e):
+    """`repo verify` reads the repository through the client's own code, and its update and every target fetch use
+    its --tls-roots. The run's test CA is in no system roots file, so a target fetch that read the default roots
+    file instead could not verify (paxage#99)."""
+    server, url = e.serve('verify')
+    home = e.fresh('verify')
+    p = pxg('repo', 'verify', '--repo', url, '--root', e.repo.pinned, '--state', home / 'state',
+            '--cache', home / 'cache', '--tls-roots', e.pki.roots, '--now', NOW)
+    if not ct.ok(p, 'fetch-verify-tls-roots', last='repo verify ok'):
+        return
+    objects = sorted(f.name for f in (e.www / 'verify' / 'targets').iterdir())
+    ct.check(bool(objects) and f'verified targets {len(objects)}' in p.stdout.splitlines(),
+             'fetch-verify-tls-roots-count', f'{len(objects)} objects; ' + ct.describe(p))
+    missing = [n for n in objects if server.count(f'/verify/targets/{n}') < 1]
+    ct.check(not missing, 'fetch-verify-tls-roots-every-target', 'not requested: ' + ' '.join(missing))
+
 @row('fetch-one-connection')
 def one_connection(e):
     server, url = e.serve('keepalive')
