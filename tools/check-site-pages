@@ -128,6 +128,26 @@ def plan_package(spec):
                    sidecar=None if spec['summary'] is None else {'summary': spec['summary']})
 
 
+def rounded(n):
+    """A byte count as the catalogue shows it: bytes below 1 KiB, else KiB, MiB, GiB or TiB to one decimal, half
+    up; a value that rounds to 1024.0 of a unit is shown in the next one. Integer arithmetic, as the renderer's."""
+    if n < 1024:
+        return f'{n} B'
+    scale = 1024
+    for k, unit in enumerate(('KiB', 'MiB', 'GiB', 'TiB')):
+        tenths = (n * 10 + scale // 2) // scale
+        if tenths < 10240 or unit == 'TiB':
+            return f'{tenths // 10}.{tenths % 10} {unit}'
+        scale *= 1024
+
+
+def grouped(n):
+    return f'{n:,}'
+
+
+VERSIONS_CAPTION = 'Every signed version still listed, newest first'
+
+
 def token(version):
     return 'v-' + sha(version.encode())
 
@@ -146,6 +166,7 @@ class Page(html.parser.HTMLParser):
         self.tags, self.attrs, self.text, self.links, self.problems, self.stack = [], [], [], [], [], []
         self.tables, self.h1, self.h2, self.items, self.current = [], [], [], [], None
         self._cell, self._caption, self._h, self._li = None, False, None, None
+        self.dt, self.h3, self._dt = '', '', False
 
     def handle_starttag(self, tag, attrs):
         self.tags.append(tag)
@@ -169,8 +190,14 @@ class Page(html.parser.HTMLParser):
         elif tag in ('h1', 'h2'):
             self._h = tag
             (self.h1 if tag == 'h1' else self.h2).append('')
+            self.dt, self.h3 = '', ''
+        elif tag == 'h3':
+            self._h, self.dt, self.h3 = 'h3', '', ''
+        elif tag == 'dt':
+            self.dt, self._dt = '', True
         elif tag == 'li':
-            self.items.append({'text': '', 'links': [], 'h2': self.h2[-1] if self.h2 else ''})
+            self.items.append({'text': '', 'links': [], 'h2': self.h2[-1] if self.h2 else '', 'dt': self.dt,
+                               'h3': self.h3})
             self._li = True
         if tag == 'a' and self._li and self.items:
             self.items[-1]['links'].append(dict(attrs).get('href'))
@@ -182,8 +209,10 @@ class Page(html.parser.HTMLParser):
             self._caption = False
         elif tag in ('td', 'th'):
             self._cell = False
-        elif tag in ('h1', 'h2'):
+        elif tag in ('h1', 'h2', 'h3'):
             self._h = None
+        elif tag == 'dt':
+            self._dt = False
         elif tag == 'li':
             self._li = False
 
@@ -197,6 +226,10 @@ class Page(html.parser.HTMLParser):
             self.h1[-1] += data
         elif self._h == 'h2':
             self.h2[-1] += data
+        elif self._h == 'h3':
+            self.h3 += data
+        if self._dt:
+            self.dt += data
         if self._li and self.items:
             self.items[-1]['text'] += data
 
@@ -297,14 +330,19 @@ def main():
         good = p.returncode == 0 and (out / 'packages/index.html').exists()
         tables = page(out / 'packages/index.html').tables if good else []
         table = tables[0] if tables else None
-        want = [['Package', 'Version', 'Architecture', 'Slot', 'Summary', 'Download size', 'Installed size'],
-                ['alpha', '1-2', 'aarch64', 'default', 'Not supplied', '1024 bytes', '0 bytes, 0 inodes'],
-                ['alpha', '2-1', 'x86_64', 'abi2', 'Not supplied', '1024 bytes', '0 bytes, 0 inodes'],
-                ['alpha', '1.10-1', 'x86_64', 'default', 'Ten', '2048 bytes', '4096 bytes, 3 inodes'],
-                ['zeta', '1-1', 'x86_64', 'default', 'Not supplied', '1024 bytes', '0 bytes, 0 inodes']]
-        links = page(out / 'packages/index.html').links if good else []
-        check(good and table is not None and table['rows'] == want and table['caption'] == 'Packages'
-              and 'alpha/x86_64/default/index.html' in links, row, repr(table['rows'] if table else p.stderr[:200]))
+        want = [['Package', 'Version', 'Target', 'Summary', 'Download', 'Installed'],
+                ['alpha', '1-2', 'aarch64/default', 'Not supplied', '1.0 KiB', '0 B'],
+                ['alpha', '2-1', 'x86_64/abi2', 'Not supplied', '1.0 KiB', '0 B'],
+                ['alpha', '1.10-1', 'x86_64/default', 'Ten', '2.0 KiB', '4.0 KiB'],
+                ['zeta', '1-1', 'x86_64/default', 'Not supplied', '1.0 KiB', '0 B']]
+        # Each row links its Current version's page.
+        current = [version_dir(v)[len('packages/'):] + '/index.html' for v in (
+            ('alpha', '1-2', 'aarch64', 'default'), ('alpha', '2-1', 'x86_64', 'abi2'),
+            ('alpha', '1.10-1', 'x86_64', 'default'), ('zeta', '1-1', 'x86_64', 'default'))]
+        links = [link for link in page(out / 'packages/index.html').links if '/versions/' in link] if good else []
+        check(good and table is not None and table['rows'] == want
+              and table['caption'] == 'Packages offered in this generation' and links == current, row,
+              repr((table['rows'] if table else p.stderr[:200], links[:2])))
 
     ordered = [Package('alpha', v) for v in ('1.9-1', '1:0.1-1', '1.10-1', '2~rc1-1')]
 
@@ -312,8 +350,9 @@ def main():
         p, out = render(row, ordered)
         landing = out / 'packages/alpha/x86_64/default/index.html'
         rows = first_table(landing) if p.returncode == 0 else []
-        want = [['Version', 'Status'], ['1:0.1-1', 'Current'], ['2~rc1-1', 'Previous'],
-                ['1.10-1', 'Older, still listed'], ['1.9-1', 'Older, still listed']]
+        want = [['Version', 'Status', 'On its page'], ['1:0.1-1', 'Current', 'Install text shown'],
+                ['2~rc1-1', 'Previous', 'Install text shown'], ['1.10-1', 'Older, still listed', 'No install text'],
+                ['1.9-1', 'Older, still listed', 'No install text']]
         check(rows == want, row, repr(rows or p.stderr[:200]))
 
     def row_labels(row):
@@ -349,7 +388,7 @@ def main():
     def row_direct(row):
         p, out, app = deps_page(row)
         lib = version_dir(deps[1]) + '/index.html'
-        good = app is not None and any('lib >= 2-1' in i['text'] and i['h2'] == 'Requires'
+        good = app is not None and any('lib >= 2-1' in i['text'] and i['dt'] == 'Requires'
                                        and any(resolve(version_dir(deps[0]) + '/index.html', l) == lib
                                                for l in i['links']) for i in app.items)
         check(good, row, repr(p.stderr[:200]))
@@ -358,13 +397,13 @@ def main():
         p, out, app = deps_page(row)
         at = version_dir(deps[0]) + '/index.html'
         server, server2 = version_dir(deps[2]) + '/index.html', version_dir(deps[3]) + '/index.html'
-        items = [i for i in (app.items if app else []) if 'httpd-cap >= 1-1' in i['text'] and i['h2'] == 'Requires']
+        items = [i for i in (app.items if app else []) if 'httpd-cap >= 1-1' in i['text'] and i['dt'] == 'Requires']
         targets = {resolve(at, l) for i in items for l in i['links']}
         check(len(items) == 1 and server in targets and server2 not in targets, row, repr(targets))
 
     def row_optional(row):
         p, out, app = deps_page(row)
-        items = [i for i in (app.items if app else []) if i['h2'] == 'Optional' and 'extra' in i['text']]
+        items = [i for i in (app.items if app else []) if i['dt'] == 'Optional' and 'extra' in i['text']]
         check(len(items) == 1 and 'Not offered' in items[0]['text'] and not items[0]['links'], row, repr(items))
 
     def row_reverse(row):
@@ -376,7 +415,7 @@ def main():
         for at, text, kind in ((at_lib, 'requires lib >= 2-1', 'direct'),
                                (at_server, 'requires httpd-cap >= 1-1', 'capability')):
             f = out / at
-            items = [i for i in page(f).items if i['h2'] == 'May depend on this'] if good and f.exists() else []
+            items = [i for i in page(f).items if i['h3'] == 'May depend on this'] if good and f.exists() else []
             good = good and len(items) == 1 and text in items[0]['text'] and kind in items[0]['text'] \
                 and 'required' in items[0]['text'] and any(resolve(at, l) == app_page for l in items[0]['links'])
         check(good, row, repr(p.stderr[:200]))
@@ -467,7 +506,7 @@ def main():
                      sidecar={'summary': '<b>s</b>', 'description': '<script>alert(1)</script>'})
     template_tags = {'html', 'head', 'meta', 'title', 'link', 'body', 'a', 'header', 'nav', 'main', 'p', 'h1', 'h2',
                      'table', 'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li',
-                     'time', 'section', 'footer', 'div'}
+                     'time', 'section', 'footer', 'div', 'ol', 'span', 'h3', 'strong'}
 
     def row_escape(row):
         p, out = render(row, [marked])
@@ -596,6 +635,49 @@ def main():
                 found += [(rel, b[:16]) for b in sorted(banned) if b in body]
         check(good and not moved and not found, row, repr((p1.stderr[:100], p2.stderr[:100], moved[:4], found[:4])))
 
+    sizes = [0, 1023, 1024, 1536, 1047552, 1048575, 1048576, 1073741824]
+    sized = [Package(f's{i}', '1-1', payload=n, installed=(n, 1)) for i, n in enumerate(sizes)]
+
+    def row_size_format(row):
+        """The catalogue rounds sizes across each unit's edge; the version page gives them exactly."""
+        p, out = render(row, sized)
+        table = first_table(out / 'packages/index.html') if p.returncode == 0 else []
+        got = [(r[0], r[4], r[5]) for r in table[1:]]
+        want = [(f's{i}', rounded(n), rounded(n)) for i, n in enumerate(sizes)]
+        exact = []
+        for i, n in enumerate(sizes):
+            f = out / version_dir((f's{i}', '1-1', 'x86_64', 'default')) / 'index.html'
+            text = ''.join(page(f).text) if f.exists() else ''
+            exact.append(f'{grouped(n)} bytes' in text)
+        # The expectations themselves, pinned, so a helper that drifted with the renderer cannot pass.
+        literal = [rounded(n) for n in sizes] == ['0 B', '1023 B', '1.0 KiB', '1.5 KiB', '1023.0 KiB', '1.0 MiB',
+                                                  '1.0 MiB', '1.0 GiB']
+        check(literal and got == want and all(exact), row, repr((got, exact)))
+
+    def versions_table(path):
+        tables = [t for t in page(path).tables if t['caption'] == VERSIONS_CAPTION] if path.exists() else []
+        return tables[0]['rows'] if len(tables) == 1 else None
+
+    def row_versions_agree(row):
+        """Every version page carries its identity page's versions table, with its own row marked current."""
+        p, out = render(row, ordered + [Package('zeta', '1-1'), Package('alpha', '1-2', arch='aarch64')])
+        good = p.returncode == 0
+        bad, seen = [], 0
+        identities = [rel for rel in (tree(out) if good else []) if len(rel.split('/')) == 5
+                      and rel.endswith('/index.html') and rel.split('/')[3] != 'versions']
+        for ident in identities:
+            want = versions_table(out / ident)
+            pages = sorted((out / ident).parent.glob('versions/*/index.html'))
+            if not want or len(pages) != len(want) - 1:
+                bad.append((ident, len(pages)))
+            for f in pages:
+                seen += 1
+                rel = f.relative_to(out).as_posix()
+                marked = [resolve(rel, a.get('href')) for t, a in page(f).attrs if t == 'a' and a.get('aria-current') == 'page']
+                if versions_table(f) != want or marked != [rel]:
+                    bad.append((rel, marked))
+        check(good and len(identities) == 3 and seen == 6 and not bad, row, repr(bad[:3]))
+
     def row_receipt(row):
         p, out = render(row, pair)
         good = p.returncode == 0 and (out / 'site-receipt.json').exists() and (out / 'site-inventory.json').exists()
@@ -675,6 +757,7 @@ def main():
         ('site-links-all', row_links),
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-no-resigned-facts', row_no_resigned),
+        ('site-size-format', row_size_format), ('site-versions-agree', row_versions_agree),
         ('site-receipt', row_receipt),
         ('site-determinism', row_determinism), ('site-package-limit', row_package_limit),
         ('site-output-limit', row_output_limit), ('site-path', row_path), ('site-producer-plan', row_plan),
