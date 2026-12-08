@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Package site look rows: what the package site shares with lupp.us, its own bar, colour contrast, public text and
+markup validity.
+
+  check-site-style
+      site-shared, site-masthead, site-subnav and site-contrast on an unsigned bundle rendered by the test-only site
+      probe (target/bin/site-probe), and site-public-text on the signed launch-size render that
+      tools/check-site-pages-signed leaves in target/site-pages-signed (run it first).
+  check-site-style --html VNU
+      site-html-valid: the Nu Html Checker, the pinned build only, over both renders. VNU is its `bin/vnu` launcher.
+
+The shared stylesheet block and the masthead are wolf-web's bytes, vendored and pinned (tools/vendor-site-shared).
+"""
+import argparse
+import hashlib
+import html.parser
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+rows = runpy.run_path(str(ROOT / 'tools/check-site-pages'), run_name='site_pages_rows')
+vendor = runpy.run_path(str(ROOT / 'tools/vendor-site-shared'), run_name='site_vendor')
+public = runpy.run_path(str(ROOT / 'tools/check-public-text'), run_name='site_public_text')
+Package, bundle, regular, other, dep, tree = (rows[name] for name in ('Package', 'bundle', 'regular', 'other', 'dep',
+                                                                    'tree'))
+SIGNED = ROOT / 'target/site-pages-signed/site-pages-ok/pages'
+SECTIONS = {'packages/index.html': 'Catalogue', 'get-started/index.html': 'Get started',
+            'trust/index.html': 'Trust', 'status/index.html': 'Status'}
+SKIP_LINK = '<a class="skip" href="#main">Skip to content</a>\n'
+# The Nu Html Checker 26.11.28, macOS arm64 runtime image (vnu.osx.zip
+# 7f539295692820720614a0497efaceef7a1794ab7fb1298a72b827016fafff5c): the digest of its lib/modules, which holds the
+# checker and its runtime. Any other build is refused rather than trusted.
+VNU_MODULES_SHA256 = '067a0aa3618100a69faa3f85f9268997de0d6291eaf99c5ac8b987d812e0c365'
+# Text on either ground must clear these (WCAG 2 relative luminance); body ink the stricter one.
+TEXT_FLOOR, INK_FLOOR = 4.5, 7.0
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class Navs(html.parser.HTMLParser):
+    """Each labelled nav's links, in order: (href, aria-current)."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.navs, self.depth, self.current = [], 0, None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == 'nav':
+            self.navs.append((a.get('aria-label'), []))
+            self.current = self.navs[-1][1]
+        elif tag == 'a' and self.current is not None:
+            self.current.append((a.get('href'), a.get('aria-current')))
+
+    def handle_endtag(self, tag):
+        if tag == 'nav':
+            self.current = None
+
+
+def navs(path):
+    parsed = Navs()
+    parsed.feed(path.read_text())
+    parsed.close()
+    return parsed.navs
+
+
+def section(rel):
+    """The package-site section a page belongs to, and whether it is that section's own page."""
+    if rel.startswith('packages/'):
+        return 'packages/index.html', rel == 'packages/index.html'
+    return (rel, True) if rel in SECTIONS else (None, False)
+
+
+def tokens(css):
+    """The light and dark values of every custom property: the first :root block, then the dark :root block."""
+    light = re.search(r':root\s*\{([^}]*)\}', css)
+    dark = re.search(r'@media \(prefers-color-scheme: dark\)\s*\{\s*:root\s*\{([^}]*)\}', css)
+    if light is None or dark is None:
+        raise ValueError('no light and dark :root token blocks')
+    parse = lambda block: dict(re.findall(r'--([a-z]+):\s*(#[0-9a-fA-F]{6})\s*;', block))
+    themes = {'light': parse(light[1])}
+    themes['dark'] = {**themes['light'], **parse(dark[1])}
+    return themes
+
+
+def luminance(colour):
+    channels = []
+    for i in (1, 3, 5):
+        c = int(colour[i:i + 2], 16) / 255
+        channels.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    r, g, b = channels
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def ratio(a, b):
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def contrast(css):
+    """Every token used as a text colour against every token used as a ground, in both themes: (lowest pair,
+    failures). Rule colours used only for borders are decoration and are not text."""
+    body = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
+    text = set(re.findall(r'(?<![-\w])color:\s*var\(--([a-z]+)\)', body)) | {'ink'}
+    grounds = set(re.findall(r'background(?:-color)?:\s*var\(--([a-z]+)\)', body)) | {'paper'}
+    lowest, failures = None, []
+    for theme, values in tokens(css).items():
+        for t in sorted(text):
+            for g in sorted(grounds):
+                if t not in values or g not in values:
+                    failures.append(f'{theme} --{t} on --{g}: no such token')
+                    continue
+                r = ratio(values[t], values[g])
+                floor = INK_FLOOR if t == 'ink' else TEXT_FLOOR
+                if lowest is None or r < lowest[0]:
+                    lowest = (r, f'{theme} --{t} on --{g}')
+                if r < floor:
+                    failures.append(f'{theme} --{t} on --{g} {r:.2f} under {floor}')
+    return lowest, failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--probe', type=Path, default=ROOT / 'target/bin/site-probe')
+    parser.add_argument('--work', type=Path, default=ROOT / 'target/site-style')
+    parser.add_argument('--html', type=Path, metavar='VNU')
+    args = parser.parse_args()
+    work = args.work.resolve()
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, mode=0o700)
+    failed = []
+
+    def check(good, row, detail=''):
+        print(('PASS ' if good else 'FAIL ') + row + ('' if good else ' ' + detail), flush=True)
+        if not good:
+            failed.append(row)
+
+    packages = [Package('app', '1-1', requires=(dep('lib', '>=', '2-1'),), sidecar={'summary': 'App'}),
+                Package('lib', '2-1'), Package('lib', '1-1'), Package('lib', '0.9-1'),
+                Package('kinds', '1-1', files=(other('usr', 'dir'), regular('usr/kinds', b'k')))]
+    bundle(work / 'bundle', packages)
+    out = work / 'out'
+    p = subprocess.run([str(args.probe.resolve()), str(work / 'bundle'), str(out)], capture_output=True, timeout=120,
+                       env={**os.environ, 'SHELL': '/bin/sh', 'HOME': str(work)}, cwd=work)
+    rendered = p.returncode == 0 and out.exists()
+    pages = [rel for rel in tree(out) if rel.endswith('.html')] if rendered else []
+    if not rendered:
+        print(f'INFO site-style probe exit={p.returncode} stderr={p.stderr[:200]!r}', flush=True)
+
+    if args.html is not None:
+        image = args.html.resolve().parent.parent
+        modules = image / 'lib/modules'
+        pinned = modules.is_file() and sha(modules.read_bytes()) == VNU_MODULES_SHA256
+        signed = sorted(str(path) for path in SIGNED.rglob('*.html')) if SIGNED.exists() else []
+        files = [str(out / rel) for rel in pages] + signed
+        good = pinned and rendered and len(signed) > 100
+        result = subprocess.run([str(args.html), '--errors-only', '--format', 'gnu', *files], capture_output=True,
+                                text=True, timeout=900) if good else None
+        if result is not None:
+            for line in (result.stdout + result.stderr).splitlines()[:40]:
+                print('  vnu: ' + line, flush=True)
+            print(f'INFO site-html-valid pages={len(files)} exit={result.returncode}', flush=True)
+        check(good and result.returncode == 0 and not result.stderr.strip() and not result.stdout.strip(),
+              'site-html-valid', repr((pinned, rendered, len(signed))))
+        return 1 if failed else 0
+
+    css = (out / 'assets/site.css').read_text() if rendered else ''
+    block = (ROOT / 'docs/site-shared.css').read_text()
+    problem = vendor['check']()
+    check(problem is None and css.startswith(block) and css.count('/* shared:') == 2, 'site-shared',
+          repr((problem, css[:60])))
+
+    try:
+        masthead = vendor['absolute']((ROOT / 'docs/site-masthead.html').read_text())
+    except (OSError, ValueError) as error:
+        masthead = None
+        print(f'INFO site-masthead {error}', flush=True)
+    wrong = [rel for rel in pages
+             if masthead is None or (out / rel).read_text().count(masthead) != 1
+             or SKIP_LINK + masthead not in (out / rel).read_text()]
+    check(rendered and len(pages) > 10 and not wrong, 'site-masthead', repr(wrong[:4]))
+
+    wrong = []
+    for rel in pages:
+        own = [links for label, links in navs(out / rel) if label == 'Package site']
+        home, index = section(rel)
+        targets = [rows['resolve'](rel, href) for href, _ in own[0]] if len(own) == 1 else []
+        marked = [(rows['resolve'](rel, href), mark) for href, mark in (own[0] if len(own) == 1 else [])
+                  if mark is not None]
+        want = [] if home is None else [(home, 'page' if index else 'true')]
+        if len(own) != 1 or targets != list(SECTIONS) or marked != want:
+            wrong.append((rel, marked))
+    check(rendered and len(pages) > 10 and not wrong, 'site-subnav', repr(wrong[:4]))
+
+    try:
+        lowest, failures = contrast(css)
+    except ValueError as error:
+        lowest, failures = None, [str(error)]
+    if lowest is not None:
+        print(f'INFO site-contrast lowest {lowest[0]:.2f} ({lowest[1]})', flush=True)
+    check(rendered and not failures, 'site-contrast', '; '.join(failures[:6]))
+
+    rules = {**public['patterns'], **public['id_patterns']}
+    found = []
+    signed = sorted(SIGNED.rglob('*.html')) if SIGNED.exists() else []
+    for path in signed:
+        text = path.read_text()
+        found += [(path.relative_to(SIGNED).as_posix(), name) for name, pattern in rules.items() if pattern.search(text)]
+    check(len(signed) > 100 and not found, 'site-public-text', repr((len(signed), found[:4])))
+
+    if failed:
+        print('FAIL site-style rows=' + ','.join(failed), flush=True)
+        return 1
+    print('PASS site-style rows=5', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f'FAIL site-style-setup {error}', flush=True)
+        sys.exit(1)
