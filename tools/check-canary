@@ -8,12 +8,16 @@ canary the scheduled workflow runs. It is red when any of these holds:
   - the TLS chain no longer completes under PAX's roots with the std client (an `update` ends in a TLS refusal);
   - `repo verify` of the whole repository against the pinned root fails;
   - the absence rows of tools/check-fetch-live fail for the names a published repository lacks (the next root and
-    an absent object): an absent file must be a plain 404 and must not be cached.
+    an absent object): an absent file must be a plain 404 and must not be cached;
+  - the package site lags the repository: its receipt (/site-receipt.json) names a targets list or a root other than
+    the ones the repository serves. The pages state only what those two decide, so they are current exactly when
+    the receipt names both (docs/SITE.md).
 The pinned root is ci/canary-root.json. Until the repository's root is published and committed there, the live run
 prints a warning annotation and a named SKIP and exits 0, but only until SKIP_UNTIL: after that date a missing root is
 red, and someone has to decide.
 """
 import datetime
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -61,7 +65,21 @@ def judge_skip(today):
 
 
 def judge_site(receipt, targets, root_sha256, next_root):
-    """Not yet judged."""
+    """The served site's receipt against the live repository. `targets` is the (version, sha256) of the targets
+    envelope the live snapshot names; `root_sha256` is the digest of the root envelope served at the version the
+    receipt names (None when it is not served); `next_root` says whether the root after it is served. The timestamp
+    and snapshot are not compared: no page states them."""
+    try:
+        roles = {r['name']: (r['version'], r['sha256']) for r in receipt['roles']}
+        shown, root = roles['targets'], roles['root']
+    except (TypeError, KeyError):
+        return 'the site receipt is missing or has no targets and root roles'
+    if shown != tuple(targets):
+        return f'the site shows targets version {shown[0]} ({shown[1][:12]}), the repository serves version {targets[0]} ({targets[1][:12]})'
+    if root_sha256 != root[1]:
+        return f'the site shows root version {root[0]} ({root[1][:12]}), the repository serves {str(root_sha256)[:12]} there'
+    if next_root:
+        return f'the repository serves root version {root[0] + 1}; the site shows version {root[0]}'
     return None
 
 
@@ -153,6 +171,48 @@ def self_test():
     return 1 if FAILED else 0
 
 
+def fetch(ctx, own, url):
+    """GET url as the canary: (status, body), with 404 and 410 as answers rather than errors."""
+    own.connect()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=30, context=ctx) as r:
+            own.get(r.status)
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        own.get(e.code)
+        if e.code in (404, 410):
+            return e.code, b''
+        raise
+
+
+def site_current(ctx, own, stamp, host, repo):
+    """The site's receipt against the live chain: the targets the live snapshot names and the receipt's root."""
+    try:
+        if stamp is None:
+            raise ValueError('no timestamp was read')
+        status, body = fetch(ctx, own, f'https://{host}/site-receipt.json')
+        receipt = json.loads(body) if status == 200 else None
+        snapshot = stamp['meta']['snapshot.json']['version']
+        status, body = fetch(ctx, own, f'{repo}metadata/{snapshot}.snapshot.json')
+        version = json.loads(body)['signed']['meta']['targets.json']['version']
+        status, body = fetch(ctx, own, f'{repo}metadata/{version}.targets.json')
+        if status != 200:
+            raise ValueError(f'{version}.targets.json answered {status}')
+        targets = (version, hashlib.sha256(body).hexdigest())
+        root_sha256, next_root = None, False
+        if receipt is not None and isinstance(receipt.get('roles'), list):
+            shown = next((r.get('version') for r in receipt['roles'] if r.get('name') == 'root'), None)
+            if isinstance(shown, int):
+                status, body = fetch(ctx, own, f'{repo}metadata/{shown}.root.json')
+                root_sha256 = hashlib.sha256(body).hexdigest() if status == 200 else None
+                status, _ = fetch(ctx, own, f'{repo}metadata/{shown + 1}.root.json')
+                next_root = status == 200
+        problem = judge_site(receipt, targets, root_sha256, next_root)
+        emit(problem is None, 'canary-site-current', problem or '')
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        emit(False, 'canary-site-current', f'unreadable: {e}')
+
+
 def live():
     if not PIN.exists():
         reason = 'ci/canary-root.json is not committed: the repository root is not published yet'
@@ -198,10 +258,12 @@ def live():
             raise
         with r:
             own.get(r.status)
-            expires = json.load(r)['signed']['expires']
+            stamp = json.load(r)['signed']
+            expires = stamp['expires']
         problem = judge_timestamp(expires, now)
         emit(problem is None, 'canary-timestamp', problem or '')
     except (OSError, ValueError, KeyError) as e:
+        stamp = None
         emit(False, 'canary-timestamp', f'unreadable: {e}')
     bin_ = fl.BIN
     p = subprocess.run([str(bin_), 'repo', 'verify', '--repo', fl.REPO, '--root', str(PIN), '--state', str(work / 'state'),
@@ -218,6 +280,7 @@ def live():
         own.connect()
         own.get(status)
     emit(not problems, 'canary-absence-headers', '; '.join(problems))
+    site_current(ctx, own, stamp, fl.HOST, fl.REPO)
     line, verified = summary(own, p.stdout)
     if verified is not None and problem is None:
         print(verified, flush=True)
