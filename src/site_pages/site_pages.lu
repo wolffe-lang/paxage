@@ -340,7 +340,7 @@ fn package_trail(u: str, name: str, arch: str, slot: str) -> str {
 }
 
 /// The two newest listed versions of an identity carry the install text; older ones never do.
-fn installable(rank: int) -> bool { rank < 2 }
+fn installable(rank: int) -> bool { rank < 3 }
 
 /// One identity's listed versions, newest first, with each one's label and whether its page carries install
 /// text. Links are `prefix`v-TOKEN; `here` is the rank of the page that shows the table, marked current (-1: none).
