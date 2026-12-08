@@ -38,6 +38,12 @@ step site-data-producer python3 -I tools/check-site-data-producer
 step site-pages python3 -I tools/check-site-pages
 step site-pages-producer python3 -I tools/check-site-pages-producer
 step site-pages-signed python3 -I tools/check-site-pages-signed
+step site-style python3 -I tools/check-site-style
+if [ -n "${PAXAGE_VNU:-}" ]; then
+  step site-html-valid python3 -I tools/check-site-style --html "$PAXAGE_VNU"
+else
+  echo 'SKIP site-html-valid reason=no Nu Html Checker staged (PAXAGE_VNU names the pinned build); not measured here'
+fi
 step canary python3 -I tools/check-canary --self-test
 step publish-scripts python3 -I tools/check-publish-scripts
 step write-buildinfo python3 -I tools/check-write-buildinfo
