@@ -295,7 +295,7 @@ fn table_close() -> str { "</tbody></table>\n</div>\n" }
 /// A byte count as the catalogue shows it: bytes below 1 KiB, else KiB, MiB, GiB or TiB to one decimal, rounded
 /// half up; a count that rounds to 1024.0 of a unit is shown in the next one. Version pages give exact counts.
 fn rounded(n: int) -> str {
-    if n < 1024 { return "{n} B" }
+    if n <= 1024 { return "{n} B" }
     let units = ["KiB", "MiB", "GiB", "TiB"]
     var scale = 1024
     for k in 0..units.len {
