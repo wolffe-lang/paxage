@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 — 2026-12-08
+
+- Experimental preview, as 0.2.1, with one fix; no change to the formats or the trust rules.
+- Fix `repo verify` over HTTPS reading the default TLS roots file for its target fetches: they now use its `--tls-roots`, as its update did. Before, on a host without `/etc/ssl/certs/ca-roots.der` (macOS and most Linux systems), `repo verify --repo https://… --tls-roots FILE` refused `fetch: tls roots unreadable` after the update, and on a host with that file the target fetches trusted it instead of FILE. `install`, `upgrade` and the client verbs `bootstrap`, `update` and `fetch` were not affected. A new row runs `repo verify` against a loopback repository under a test CA that no system roots file holds.
+
 ## 0.2.1 — 2026-11-24
 
 - Experimental preview. Fixes found by installing on a host that has systemd, SELinux and a web server; no change to the formats or the trust rules.
