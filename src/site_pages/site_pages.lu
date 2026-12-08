@@ -203,7 +203,7 @@ body { font: 1rem/1.5 var(--sans); }
 .subhead a:hover { text-decoration: underline; }
 .subhead nav a[aria-current] { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.35em; font-weight: 600; }
 
-main { display: block; max-width: var(--wide); margin: 0 auto; padding: 1.25rem var(--gutter) 3rem; }
+main { display: block; max-width: var(--wide); margin: 0 auto; padding: 1.25rem var(--gutter) 3rem; overflow-wrap: anywhere; }
 h1 { font-size: 1.75rem; line-height: 1.2; margin: 0.25rem 0 0.75rem; }
 h2 { font-size: 1.125rem; margin: 2rem 0 0.6rem; padding-top: 0.5rem; border-top: 1px solid var(--rule); }
 p, ul { max-width: var(--measure); }
