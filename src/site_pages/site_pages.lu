@@ -211,7 +211,7 @@ p { margin: 0 0 0.9rem; }
 table { display: block; max-width: 100%; overflow-x: auto; margin: 1rem 0; }
 td { overflow-wrap: anywhere; }
 
-footer.site { border-top: 1px solid var(--rule); font-family: var(--sans); font-size: 0.875rem; color: var(--muted); }
+footer.site { border-top: 1px solid var(--rule); font-family: var(--sans); font-size: 0.875rem; color: var(--edge); }
 footer.site .frame { max-width: var(--wide); margin: 0 auto; padding: 1.25rem var(--gutter) 2.5rem; }
 footer.site p { margin: 0 0 0.4rem; }
 footer.site a { color: inherit; }
