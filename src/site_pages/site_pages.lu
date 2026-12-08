@@ -522,7 +522,7 @@ pub fn render(input: Input) -> Output {
         ["Role", "Version", "Envelope SHA-256", "Length"],
     )
     for r in input.roles {
-        if !decides_pages(r.name) { continue }
+        if !decides_pages(r.name) && r.name != "timestamp" { continue }
         status += "<tr><td>{esc(r.name)}</td><td>{r.version}</td><td>{esc(r.sha256)}</td><td>{r.length}</td></tr>\n"
     }
     status += "</tbody></table>\n<p>The timestamp and snapshot are re-signed far more often than the targets list "
