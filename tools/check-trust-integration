@@ -15,3 +15,5 @@ case "${1:-e2e}" in
 esac
 step trust-cli-build bash tools/build
 step "trust-cli-$suite" python3 -I "tools/check-trust-$suite"
+# A second run in the same checkout meets the work directory the first left, as a second gauntlet does.
+step "trust-cli-$suite-rerun" python3 -I "tools/check-trust-$suite"
