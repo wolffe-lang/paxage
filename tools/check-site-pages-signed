@@ -18,12 +18,12 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 fixture = runpy.run_path(str(ROOT / 'tools/site-pages-fixture'))
 pages_rows = runpy.run_path(str(ROOT / 'tools/check-site-pages'), run_name='site_pages_rows')
-page, first_table, tree, resolve, sha = (pages_rows[name] for name in (
-    'page', 'first_table', 'tree', 'resolve', 'sha'))
+page, first_table, tree, resolve, sha, rounded = (pages_rows[name] for name in (
+    'page', 'first_table', 'tree', 'resolve', 'sha', 'rounded'))
 token = pages_rows['token']
 TEMPLATE_TAGS = {'html', 'head', 'meta', 'title', 'link', 'body', 'a', 'header', 'nav', 'main', 'p', 'h1', 'h2',
                  'table', 'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li',
-                 'time', 'section', 'footer', 'div'}
+                 'time', 'section', 'footer', 'div', 'ol', 'span', 'h3', 'strong'}
 ROWS = ['index-site-pages-ok', 'index-site-pages-at-cap', 'index-site-pages-over-cap',
         'index-site-pages-missing-provider', 'index-site-pages-duplicate-version', 'index-site-pages-catalogue',
         'index-site-pages-labels', 'index-site-pages-deps', 'index-site-pages-reverse', 'index-site-pages-files',
@@ -112,18 +112,19 @@ def main():
         key = (s['name'], s['arch'], s['slot'])
         if key not in newest or compare(s['version'], newest[key]['version']) > 0:
             newest[key] = s
-    want = [['Package', 'Version', 'Architecture', 'Slot', 'Summary', 'Download size', 'Installed size']]
+    want = [['Package', 'Version', 'Target', 'Summary', 'Download', 'Installed']]
     for key in sorted(newest, key=lambda k: tuple(part.encode() for part in k)):
         s = newest[key]
-        want.append([s['name'], s['version'], s['arch'], s['slot'],
-                     'Not supplied' if s['summary'] is None else s['summary'], '1024 bytes',
-                     f"{s['installed'][0]} bytes, {s['installed'][1]} inodes"])
+        want.append([s['name'], s['version'], f"{s['arch']}/{s['slot']}",
+                     'Not supplied' if s['summary'] is None else s['summary'], rounded(1024),
+                     rounded(s['installed'][0])])
     got = first_table(out / 'packages/index.html') if rendered else []
     check(got == want, 'index-site-pages-catalogue', repr([r for r in got if r not in want][:3] or got[:2]))
 
     rows = first_table(out / 'packages/oak/x86_64/default/index.html') if rendered else []
     texts = {v: ''.join(page(out / vpage('oak', v)).text) if rendered else '' for v in ('2-1', '1.1-1', '1-1')}
-    good = rows == [['Version', 'Status'], ['2-1', 'Current'], ['1.1-1', 'Previous'], ['1-1', 'Older, still listed']]
+    good = rows == [['Version', 'Status', 'On its page'], ['2-1', 'Current', 'Install text shown'],
+                    ['1.1-1', 'Previous', 'Install text shown'], ['1-1', 'Older, still listed', 'No install text']]
     good = good and all('"oak=' + v + '"' in texts[v] for v in ('2-1', '1.1-1'))
     good = good and 'install --root' not in texts['1-1'] and 'Older, still listed' in texts['1-1']
     check(good, 'index-site-pages-labels', repr(rows))
@@ -131,7 +132,7 @@ def main():
     def items(rel, heading):
         if not rendered or not (out / rel).exists():
             return []
-        return [i for i in page(out / rel).items if i['h2'] == heading]
+        return [i for i in page(out / rel).items if heading in (i['dt'], i['h3'])]
 
     def targets(rel, item):
         return {resolve(rel, link) for link in item['links']}
