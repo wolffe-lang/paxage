@@ -15,8 +15,6 @@ def main():
     parser.add_argument('--script', type=Path, default=ROOT / 'tools/check-trust-crypto')
     args = parser.parse_args()
     work = ROOT / 'target/trust-harness'
-    if work.exists():
-        shutil.rmtree(work)
     work.mkdir(parents=True)
     for name in ('tools/lib-toolchain.sh', 'tools/lib-toml.sh', 'tools/generate-trust-crypto-vectors',
                  'wolf-toolchain.toml', 'src/wolf.pkg', 'src/trust_crypto_test.lu', 'tests/trust/rfc8032-s71.txt'):

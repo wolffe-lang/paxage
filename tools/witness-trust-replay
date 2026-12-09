@@ -2,14 +2,11 @@
 """Bounded diagnostic for the coherent trusted-storage replay threat boundary."""
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
 binary = Path(sys.argv[1]).resolve()
 work = binary.parent.parent / 'coherent-replay-witness'
-if work.exists():
-    shutil.rmtree(work)
 work.mkdir(mode=0o700)
 repo, keys, state = [work / name for name in ('repo', 'test-only-keys', 'state')]
 t0, t1 = '2026-11-03T00:00:00Z', '2026-11-03T01:00:00Z'

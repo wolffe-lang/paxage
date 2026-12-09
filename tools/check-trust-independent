@@ -132,8 +132,6 @@ def main():
     if not args.bounded:
         cap=resource.getrlimit(resource.RLIMIT_AS)[0] if sys.platform == 'linux' else -1
         require(sys.platform == 'linux' and cap != resource.RLIM_INFINITY and cap <= 2147483648, 'independent-growth-requires-capped-Linux')
-    if args.work.exists():
-        shutil.rmtree(args.work)
     args.work.mkdir(mode=0o700)
     manifest = json.loads((args.fixtures / 'cases.json').read_bytes())
     witnesses = {(w['keyid'], w['signed_sha256'], w['signature']) for w in json.loads((args.fixtures / 'signature-witnesses.json').read_bytes())}

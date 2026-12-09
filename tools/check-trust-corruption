@@ -40,8 +40,6 @@ def snapshot(directory):
 
 
 def main():
-    if WORK.exists():
-        shutil.rmtree(WORK)
     WORK.mkdir(mode=0o700)
     repo, keys, state = [WORK / name for name in ('repository', 'test-only-keys', 'accepted')]
     success('T19-keygen', 'repo', 'keygen', '--keys', keys, '--now', NOW)
