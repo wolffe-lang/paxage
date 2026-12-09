@@ -2,6 +2,32 @@
 
 use std.str as text
 
+/// paxage's own release: the one place src/ writes it. src/wolf.pkg's `version` is the same, and a names row holds
+/// the two equal.
+pub fn release() -> str {
+    "0.2.1"
+}
+
+/// The line `paxage version` prints; the site receipt records the same line.
+pub fn line() -> str {
+    "paxage {release()} (pxg; format v1, file trust, pack and stage, linux transactions)"
+}
+
+/// The HTTP User-Agent: the program and its release's major and minor numbers.
+pub fn agent() -> str {
+    let r = release()
+    var dots = 0
+    var i = 0
+    for c in r.bytes() {
+        if c == 46 as byte {
+            dots = dots + 1
+            if dots == 2 { return "paxage/{part(r, 0, i)}" }
+        }
+        i = i + 1
+    }
+    "paxage/{r}"
+}
+
 /// UTF-8 byte slice, empty on invalid boundaries.
 pub fn part(s: str, a: int, b: int) -> str {
     text.get(s, a, b) else |_| { "" }
