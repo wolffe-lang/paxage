@@ -46,7 +46,7 @@ packages rendered 201 files and 450,787 bytes in 1.8 s at a peak of 62 MB.
 | `trust/index.html` | the current root's role thresholds and key IDs |
 | `status/index.html` | the rendering: its generation, time, counts, and the targets and root envelopes it was made from |
 | `404.html` | not-found page, written for the site root |
-| `assets/site.css` | the only stylesheet |
+| `assets/site.css` | the only stylesheet: the block shared with lupp.us, then the package site's own rules |
 | `site-receipt.json`, `site-inventory.json` | the generation's receipt and inventory |
 
 Name, architecture and slot are manifest identities and are used as path segments as they are. A version is never a
@@ -105,6 +105,29 @@ has a caption and header scopes. No page has a script, an inline handler or styl
 site-data text (licence, paths, link targets, source names, summaries and the rest) is escaped and never becomes
 markup. The stylesheet uses system fonts, follows the reader's light or dark preference and keeps a visible focus
 outline.
+
+## Shared with lupp.us
+
+The package site and lupp.us are rendered and deployed apart, and look like one site. Every page opens with
+lupp.us's masthead, the same markup lupp.us serves with each link made absolute on `https://lupp.us`, and none of
+its entries marked current. Under it is the package site's own bar, its navigation labelled "Package site": the
+catalogue, get started, trust and status, with the page's section marked current (`aria-current="page"` on the
+section's own page, `"true"` on a page inside it).
+
+The stylesheet opens with the block both sites share, byte for byte: colour tokens for both themes, the type stacks,
+the masthead, focus, code, tables and state marks. Only the package site's own rules follow it. wolf-web owns the
+block and the masthead (`site/shared.css` and `site/_masthead.html`); paxage keeps their bytes in
+`docs/site-shared.css` and `docs/site-masthead.html`, pinned with the wolf-web commit they came from in
+`docs/site-vendored.json`, and the renderer's copy, `src/site_pages/vendored.lu`, is generated from them by
+`tools/vendor-site-shared`. When wolf-web changes either file, run
+`tools/vendor-site-shared --from WOLF_WEB_CHECKOUT --commit SHA` and commit what it writes.
+
+The site rows hold this: `site-shared` (the stylesheet opens with the vendored block, which is the pinned bytes, and
+the generated copy is current), `site-masthead` (every page carries the masthead after the skip link),
+`site-subnav` (one Package site navigation, the right section current), `site-contrast` (every colour used for text,
+on every ground used, clears 4.5:1 in both themes, and body text 7:1), `site-public-text` (the launch-size pages hold
+no internal reference) and `site-html-valid` (the Nu Html Checker, a pinned build, finds no error; where none is
+staged the gauntlet says so and the row is not measured).
 
 ## Determinism, receipt and inventory
 
