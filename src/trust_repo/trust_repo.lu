@@ -728,28 +728,24 @@ fn verify_all(o: options.Options, now: int) -> str {
     let state_dir = options.flag_value(o, "--state")
     let cache_dir = options.flag_value(o, "--cache")
     let url = options.flag_value(o, "--repo")
-    // Each target fetch reads the same TLS roots as the update; without them it would read the default file.
-    let roots = options.flag_value(o, "--tls-roots")
     let loaded = store.load(state_dir)
     if loaded.error != "" { return loaded.error }
     var count = 0
     for e in loaded.value.targets.entries {
         if !meta.known_kind(e.kind) { continue }
-        var argv = [
-            "--repo",
-            copy url,
-            "--state",
-            copy state_dir,
-            "--cache",
-            copy cache_dir,
-            "--target",
-            copy e.path,
-        ]
-        if roots != "" {
-            (mut argv).push("--tls-roots")
-            (mut argv).push(copy roots)
-        }
-        let one = options.parse(argv, 0)
+        let one = options.parse(
+            [
+                "--repo",
+                copy url,
+                "--state",
+                copy state_dir,
+                "--cache",
+                copy cache_dir,
+                "--target",
+                copy e.path,
+            ],
+            0,
+        )
         if one.error != "" { return one.error }
         error = client.run("fetch", one, now, k)
         if error != "" { return error }
