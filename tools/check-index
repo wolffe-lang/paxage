@@ -101,7 +101,7 @@ SITE_OK = {
 }
 SITE_TAGS = {'html', 'head', 'meta', 'title', 'link', 'body', 'header', 'nav', 'main', 'h1', 'h2', 'p', 'a', 'table',
              'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li', 'time',
-             'footer', 'div'}
+             'footer', 'div', 'ol', 'span', 'section', 'h3', 'strong'}
 TREE = ['404.html', 'assets/site.css', 'get-started/index.html', 'index.html', 'packages/alpha/index.html',
         'packages/alpha/x86_64/default/index.html', version_page('alpha'), 'packages/beta/index.html',
         'packages/beta/x86_64/default/index.html', version_page('beta'), 'packages/index.html',
@@ -109,13 +109,19 @@ TREE = ['404.html', 'assets/site.css', 'get-started/index.html', 'index.html', '
 
 
 def fields(path):
-    """One version page's site-data labels and values, in order."""
-    return [item for item in cells(path).items if item[0] in ('dt', 'dd')]
+    """One version page's site-data labels and values, in order: the terms under its Site data heading."""
+    out, section = [], ''
+    for tag, text in cells(path).items:
+        if tag == 'h2':
+            section = text
+        elif section == 'Site data':
+            out.append([tag, text])
+    return out
 
 
 def catalogue(path):
     """The catalogue as (Package, Version, Summary) rows, header first."""
-    return [[row[0], row[1], row[4]] for row in cells(path).rows if len(row) == 7]
+    return [[row[0], row[1], row[3]] for row in cells(path).rows if len(row) == 6]
 
 
 def site_tree(binary, repo, pages):
@@ -244,7 +250,8 @@ def main():
             listing = page(pages / 'packages/index.html')
             check('alpha' in ''.join(listing.text) and 'beta' in ''.join(listing.text) and '1-1' in ''.join(listing.text),
                   'index-front-lists-packages')
-            check({'alpha/x86_64/default/index.html', 'beta/x86_64/default/index.html'} <= set(listing.links),
+            # Each catalogue row links its Current version's page.
+            check({version_page(name)[len('packages/'):] for name in ('alpha', 'beta')} <= set(listing.links),
                   'index-front-links')
             # The timers re-sign the timestamp daily: no page names its version or its expiry (docs/SITE.md).
             stamp = json.loads((repo / 'metadata/timestamp.json').read_bytes())['signed']
