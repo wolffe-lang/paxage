@@ -467,7 +467,7 @@ def main():
                      sidecar={'summary': '<b>s</b>', 'description': '<script>alert(1)</script>'})
     template_tags = {'html', 'head', 'meta', 'title', 'link', 'body', 'a', 'header', 'nav', 'main', 'p', 'h1', 'h2',
                      'table', 'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li',
-                     'time', 'section', 'footer'}
+                     'time', 'section', 'footer', 'div'}
 
     def row_escape(row):
         p, out = render(row, [marked])
