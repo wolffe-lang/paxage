@@ -113,6 +113,22 @@ def executables():
     row('names-failpoint-prefix', p.returncode == 2 and p.stderr == 'paxage-failpoint: root verbs only\n', describe(p))
 
 
+
+def version_source():
+    """paxage's release is written once in src/ (src/version/version.lu), equal to src/wolf.pkg's version, and the
+    line these rows pin is built from it: `paxage version`, the site receipt and the User-Agent read that one place."""
+    import re
+    pkg = re.search(r'^\s*version:\s*"([^"]+)"', (ROOT / 'src/wolf.pkg').read_text(), re.M)
+    release = pkg.group(1) if pkg else ''
+    want = ['src/version/version.lu']
+    pattern = re.compile(r'paxage[ /]\d+\.\d+|"%s"' % re.escape(release)) if release else None
+    writes = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / 'src').rglob('*.lu')
+                    if pattern and pattern.search(p.read_text(errors='replace')))
+    line = f'paxage {release} (pxg; format v1, file trust, pack and stage, linux transactions)'
+    row('names-version-source', bool(release) and writes == want and VERSION == line,
+        f'wolf.pkg {release!r}; written in {writes}, want {want}; the rows pin {VERSION!r}')
+
+
 # ---------------------------------------------------------------- roots
 
 def fixture():
@@ -241,6 +257,7 @@ GROUPS = {
 def main():
     print(f'names: {BIN.name}, {LINK.name}, {FPBIN.name}; state {STATE}, cache {CACHE}, reserved {ETC}', flush=True)
     environment()
+    version_source()
     executables()
     try:
         repo = fixture()

@@ -699,7 +699,11 @@ def user_agent(e):
     if state is None:
         return
     agents = {h.get('user-agent') for h in server.heads}
-    ct.check(bool(server.heads) and agents == {'paxage/0.2'}, 'fetch-user-agent', repr(sorted(map(str, agents))))
+    # paxage/MAJOR.MINOR, from src/wolf.pkg's version: the one release the program is built as.
+    release = next(l.split('"')[1] for l in (ROOT / 'src/wolf.pkg').read_text().splitlines()
+                   if l.strip().startswith('version:'))
+    want = 'paxage/' + '.'.join(release.split('.')[:2])
+    ct.check(bool(server.heads) and agents == {want}, 'fetch-user-agent', repr(sorted(map(str, agents))) + ' want ' + want)
     ct.check(all(h.get('accept-encoding') == 'identity' and h.get('connection') == 'keep-alive'
                  for h in server.heads), 'fetch-request-head')
 
