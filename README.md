@@ -90,10 +90,12 @@ development hosts, build a committed copy behind the host lock and memory/disk
 gates.
 
 On Linux x86-64, `tools/build --static` builds stripped static executables under
-`target/static/` using the same pinned Wolf/runtime/std. It needs a C linker with
+`target/static/` using the same pinned Wolf/runtime/std. The program itself, `paxage` and
+its `pxg` link, is built at wolf's release tier (`--release`), as the release archives are;
+the test executables keep the default tier. It needs a C linker with
 static libc inputs and `strip`. `python3 -I tools/check-pax-static --build` checks
 ELF64 ET_EXEC, absence of PT_INTERP/PT_DYNAMIC, the short link and basic read-only
-commands. The static build also produces a read-only `qualify-probe` for the
+commands, and that a second release-tier build gives the same bytes. The static build also produces a read-only `qualify-probe` for the
 regression suite. That probe and the failpoint executable are test-only, not
 programs to install on a normal system.
 
