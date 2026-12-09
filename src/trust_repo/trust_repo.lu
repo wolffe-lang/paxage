@@ -17,7 +17,6 @@ use transport
 use failpoint
 use literal
 use schema
-use version as program_version
 use std.hex as hex
 use std.x.crypto.curve25519 as curve
 
@@ -1096,7 +1095,7 @@ fn site_key(name: str, package_version: str, arch: str) -> str {
 
 /// The version line `paxage version` prints; the site receipt records it, and the index rows compare the two.
 fn program() -> str {
-    program_version.line()
+    "paxage 0.2.1 (pxg; format v1, file trust, pack and stage, linux transactions)"
 }
 
 fn role(m: meta.Meta) -> site_pages.Role {
