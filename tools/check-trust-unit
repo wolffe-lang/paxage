@@ -27,3 +27,6 @@ run() {
 }
 step "$unit-build" build
 step "$unit" run
+# A second run in the same checkout must give the first run's verdict: the state unit runs again on the
+# directory the first run left (a second gauntlet in one build directory meets exactly this).
+if [ "$unit" = trust_state ]; then step "$unit-rerun" run; fi
