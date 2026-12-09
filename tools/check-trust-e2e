@@ -55,6 +55,8 @@ def tree(path):
             for p in path.rglob('*')}
 
 def main():
+    if WORK.exists():
+        shutil.rmtree(WORK)
     WORK.mkdir(mode=0o700)
     keys, repo, state, cache = [WORK / n for n in ('test-only-keys', 'repo', 'state', 'cache')]
     url = repo.as_uri()
