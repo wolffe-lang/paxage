@@ -100,7 +100,8 @@ SITE_OK = {
     'Changes': 'First test-only release.',
 }
 SITE_TAGS = {'html', 'head', 'meta', 'title', 'link', 'body', 'header', 'nav', 'main', 'h1', 'h2', 'p', 'a', 'table',
-             'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li', 'time'}
+             'caption', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'pre', 'code', 'ul', 'li', 'time',
+             'footer'}
 TREE = ['404.html', 'assets/site.css', 'get-started/index.html', 'index.html', 'packages/alpha/index.html',
         'packages/alpha/x86_64/default/index.html', version_page('alpha'), 'packages/beta/index.html',
         'packages/beta/x86_64/default/index.html', version_page('beta'), 'packages/index.html',
@@ -245,9 +246,11 @@ def main():
                   'index-front-lists-packages')
             check({'alpha/x86_64/default/index.html', 'beta/x86_64/default/index.html'} <= set(listing.links),
                   'index-front-links')
+            # The timers re-sign the timestamp daily: no page names its version or its expiry (docs/SITE.md).
             stamp = json.loads((repo / 'metadata/timestamp.json').read_bytes())['signed']
-            check(f'Timestamp version {stamp["version"]}, valid until {stamp["expires"]}.' in listed,
-                  'index-front-says-when-it-expires')
+            quoted = [p.relative_to(pages).as_posix() for p in sorted(pages.rglob('*.html'))
+                      if stamp['expires'] in p.read_text()]
+            check('Timestamp version' not in listed and not quoted, 'index-pages-name-no-timestamp', repr(quoted[:3]))
             targets = json.loads((repo / 'metadata/100.targets.json').read_bytes())['signed']['targets']
             for name in ('alpha', 'beta'):
                 content = page(pages / version_page(name))

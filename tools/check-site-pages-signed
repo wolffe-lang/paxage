@@ -210,7 +210,7 @@ def main():
             if link.startswith('https://'):
                 continue
             if link.startswith('/'):
-                if link not in downloads:
+                if link not in downloads and link != '/pax/metadata/timestamp.json':
                     bad.append((rel, link))
             elif resolve(rel, link) not in files:
                 bad.append((rel, link))

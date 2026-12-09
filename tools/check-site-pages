@@ -29,7 +29,14 @@ GRANTS = [{'name': 'root', 'threshold': 2, 'keys': ['1' * 64, '2' * 64, '3' * 64
           {'name': 'targets', 'threshold': 1, 'keys': ['4' * 64]},
           {'name': 'snapshot', 'threshold': 1, 'keys': ['5' * 64]},
           {'name': 'timestamp', 'threshold': 1, 'keys': ['6' * 64]}]
-DEADLINE = '2026-11-10T00:00:00Z'
+# The same repository after the timers re-signed it: the timestamp and snapshot envelopes changed, the targets list and
+# the root did not. Versions and lengths are distinctive, so a page that names one can be found by its digits.
+RESIGNED = [dict(r, **{'timestamp': {'version': 70913571, 'expires': '2026-11-12T00:00:00Z', 'sha256': 'e' * 64,
+                                     'length': 40961523},
+                       'snapshot': {'version': 50417293, 'expires': '2026-12-08T00:00:00Z', 'sha256': 'f' * 64,
+                                    'length': 52081637}}.get(r['name'], {})) for r in ROLES]
+LATER = '2026-11-05T00:00:00Z'
+TIMESTAMP_LINK = '/pax/metadata/timestamp.json'
 
 
 def sha(data):
@@ -77,7 +84,7 @@ class Package:
                 'actions: [] }\n').encode()
 
 
-def bundle(where, packages, cap=1073741824, base='/pax/', names=None):
+def bundle(where, packages, cap=1073741824, base='/pax/', names=None, roles=None, now=NOW):
     """Write an unsigned bundle; `names` overrides a package's targets-list name to test path safety."""
     (where / 'objects').mkdir(parents=True)
     targets = {}
@@ -101,8 +108,8 @@ def bundle(where, packages, cap=1073741824, base='/pax/', names=None):
             targets[f'{stem}.site-data'] = {'length': len(side), 'hashes': {'sha256': sha(side)},
                                             'custom': {**custom, 'kind': 'site-data'}}
     (where / 'targets.json').write_text(json.dumps({'targets': targets}, sort_keys=True))
-    (where / 'site.json').write_text(json.dumps({'now': NOW, 'base': base, 'cap': cap, 'program': 'paxage test',
-                                                 'roles': ROLES, 'grants': GRANTS}))
+    (where / 'site.json').write_text(json.dumps({'now': now, 'base': base, 'cap': cap, 'program': 'paxage test',
+                                                 'roles': ROLES if roles is None else roles, 'grants': GRANTS}))
     return targets
 
 
@@ -485,7 +492,7 @@ def main():
         bad = []
         for rel in (all_pages(out) if good else []):
             for link in page(out / rel).links:
-                if link.startswith('/pax/targets/') or link.startswith('https://'):
+                if link.startswith('/pax/targets/') or link.startswith('https://') or link == TIMESTAMP_LINK:
                     continue
                 if link.startswith('/') or ':' in link.split('/', 1)[0]:
                     bad.append((rel, link))
@@ -538,17 +545,21 @@ def main():
         check(good, row, repr(text[:200] or p.stderr[:200]))
 
     def row_status(row):
+        """The status page names the rendering (its generation and time) and the two inputs that decide the pages,
+        the targets list and the root, and links the signed timestamp instead of quoting it."""
         p, out = render(row, pair)
         f = out / 'status/index.html'
         text = ''.join(page(f).text) if p.returncode == 0 and f.exists() else ''
         generation = sha((out / 'site-receipt.json').read_bytes()) if text else ''
-        good = bool(text) and all(r['name'] in text and r['sha256'] in text and str(r['length']) in text
-                                  and r['expires'] in text and str(r['version']) in text for r in ROLES)
-        good = good and all(s in text for s in ('Signed time: not recorded', NOW, DEADLINE, generation,
-                                                'this page does not check freshness now', 'Packages: 2',
-                                                'Versions: 2', 'Architectures: 1'))
+        rows = first_table(f) if text else []
+        want = [['Role', 'Version', 'Envelope SHA-256', 'Length']] + [
+            [r['name'], str(r['version']), r['sha256'], str(r['length'])] for r in ROLES if r['name'] in ('root', 'targets')]
+        good = bool(text) and rows == want
+        good = good and all(s in text for s in (f'Generation: {generation}', f'Rendered at {NOW} from targets version 4.',
+                                                'Packages: 2', 'Versions: 2', 'Architectures: 1'))
         times = [a.get('datetime') for t, a in page(f).attrs if t == 'time'] if text else []
-        check(good and NOW in times and DEADLINE in times, row, repr(text[:300] or p.stderr[:200]))
+        links = page(f).links if text else []
+        check(good and times == [NOW] and TIMESTAMP_LINK in links, row, repr(rows or text[:300] or p.stderr[:200]))
 
     def row_trust(row):
         p, out = render(row, pair)
@@ -556,7 +567,34 @@ def main():
         text = ''.join(page(f).text) if p.returncode == 0 and f.exists() else ''
         good = bool(text) and all(g['name'] in text and all(k in text for k in g['keys']) for g in GRANTS)
         good = good and 'Root version 2' in text and '2 of 3' in text
-        check(good, row, repr(text[:300] or p.stderr[:200]))
+        rows = first_table(f) if text else []
+        good = good and rows[:1] == [['Role', 'Threshold', 'Key IDs']] and len(rows) == len(GRANTS) + 1
+        good = good and not any(r['expires'] in text for r in ROLES)
+        check(good, row, repr(rows[:1] or text[:300] or p.stderr[:200]))
+
+    def row_no_resigned(row):
+        """No page states a fact the timers re-sign. Two renders of one repository, the second after its timestamp
+        and snapshot were re-signed and later by --now, give the same bytes on every page but the status page, and no
+        page names a timestamp or snapshot version, digest or length, or any role's expiry."""
+        p1, out1 = render(row + '-a', deps + [kinds, alpha])
+        p2, out2 = render(row + '-b', deps + [kinds, alpha], roles=RESIGNED, now=LATER)
+        good = p1.returncode == 0 and p2.returncode == 0 and tree(out1) == tree(out2) and len(all_pages(out1)) > 10
+        pages = all_pages(out1) if good else []
+        moved = [rel for rel in pages
+                 if rel != 'status/index.html' and (out1 / rel).read_bytes() != (out2 / rel).read_bytes()]
+        expiries = {r['expires'] for r in ROLES + RESIGNED}
+        found = []
+        for out, roles in ((out1, ROLES), (out2, RESIGNED)):
+            banned = set(expiries)
+            for r in roles:
+                if r['name'] in ('timestamp', 'snapshot'):
+                    banned.add(r['sha256'])
+                    if roles is RESIGNED:
+                        banned |= {str(r['version']), str(r['length'])}
+            for rel in pages:
+                body = (out / rel).read_text()
+                found += [(rel, b[:16]) for b in sorted(banned) if b in body]
+        check(good and not moved and not found, row, repr((p1.stderr[:100], p2.stderr[:100], moved[:4], found[:4])))
 
     def row_receipt(row):
         p, out = render(row, pair)
@@ -636,7 +674,8 @@ def main():
         ('site-files-long-path', row_long_path), ('site-files-setid', row_setid), ('site-escape', row_escape),
         ('site-links-all', row_links),
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
-        ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
+        ('site-status', row_status), ('site-trust', row_trust), ('site-no-resigned-facts', row_no_resigned),
+        ('site-receipt', row_receipt),
         ('site-determinism', row_determinism), ('site-package-limit', row_package_limit),
         ('site-output-limit', row_output_limit), ('site-path', row_path), ('site-producer-plan', row_plan),
     ]
