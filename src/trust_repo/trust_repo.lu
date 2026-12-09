@@ -735,7 +735,16 @@ fn verify_all(o: options.Options, now: int) -> str {
     var count = 0
     for e in loaded.value.targets.entries {
         if !meta.known_kind(e.kind) { continue }
-        var argv = ["--repo", copy url, "--state", copy state_dir, "--cache", copy cache_dir, "--target", copy e.path]
+        var argv = [
+            "--repo",
+            copy url,
+            "--state",
+            copy state_dir,
+            "--cache",
+            copy cache_dir,
+            "--target",
+            copy e.path,
+        ]
         if roots != "" {
             (mut argv).push("--tls-roots")
             (mut argv).push(copy roots)
