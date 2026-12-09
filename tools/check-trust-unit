@@ -19,6 +19,8 @@ build() {
 }
 run() {
   if [ "$unit" = trust_state ]; then
+    # Each run gets an empty private directory: what an earlier run wrote there is removed first.
+    rm -rf target/tests/state || return $?
     mkdir -m 700 target/tests/state || return $?
     "target/tests/$unit" "$PWD/target/tests/state"
   else
