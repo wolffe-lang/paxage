@@ -29,18 +29,16 @@ if [ "$mode" = static ]; then
     trap 'rm -f "$linker"' EXIT
 fi
 mkdir -p "$out"
-compile() { # SOURCE OUT [TIER-FLAG]
+compile() {
     rm -rf "$PAXAGE_ROOT/src/.lu-cache"
     if [ "$mode" = static ]; then
-        "$WOLF" build ${3:-} --deny-warnings --linker "$linker" "$1" -o "$2"
+        "$WOLF" build --deny-warnings --linker "$linker" "$1" -o "$2"
         strip --strip-all "$2"
     else
         "$WOLF" build --deny-warnings "$1" -o "$2"
     fi
 }
-# The static paxage is the program PAX ships: wolf's release tier, as the release archives' build line makes it.
-# The test executables below, and the native build, keep the faster-building default tier.
-compile src/paxage.lu "$out/paxage" --release
+compile src/paxage.lu "$out/paxage"
 ln -sf paxage "$out/pxg"
 compile src/paxage_failpoint.lu "$out/paxage-failpoint"
 if [ "$mode" = static ]; then
