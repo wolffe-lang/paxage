@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 metadata=${PAXAGE_WRITER_METADATA:-$PWD/target/trust-e2e/repo/metadata}
 template=${PAXAGE_PUBLIC_TEMPLATE:-$PWD/tests/trust/independent/old-root1.public.der}
 work=${PAXAGE_INTEROP_WORK:-$PWD/target/openssl-writer}
+rm -rf "$work"
 mkdir -m 700 "$work"
 mkdir -m 700 "$work/tmp" "$work/home"
 image=77fdad6b841abfdb3968ea6137b1edf7248578bdfc4f92e4aab6b2a05f241485
