@@ -160,6 +160,8 @@ def main():
     require(1 <= args.count <= 1000000 and args.offset >= 0, 'fuzz-count')
     require(os.environ.get('CI') != 'true' or args.count >= 100000, 'CI-fuzz-count')
     print(f'FUZZ seed={args.seed} offset={args.offset} count={args.count} workers=4 input-timeout=5s cap={limit}', flush=True)
+    if args.work.exists():
+        shutil.rmtree(args.work)
     args.work.mkdir(mode=0o700)
     binary = ROOT / 'target/bin/paxage'; probe = ROOT / 'target/bin/trust-fuzz-probe'
     now = json.loads((args.fixtures / 'cases.json').read_bytes())['now']
