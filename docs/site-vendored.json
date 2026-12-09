@@ -1,0 +1,15 @@
+{
+  "commit": "2848567ccb76144f24a4521d4d816bc76ae94f35",
+  "files": {
+    "docs/site-masthead.html": {
+      "from": "site/_masthead.html",
+      "sha256": "d1a571eb68463beea41aea06fb2e99a7367a9d100927e993d21a4db5120c6c79"
+    },
+    "docs/site-shared.css": {
+      "from": "site/shared.css",
+      "sha256": "c0a2c0ff57cabc9b83e86ee3b34d0464c03b8b3028d414a985c775911b8b3eb5"
+    }
+  },
+  "links": "https://lupp.us",
+  "source": "https://github.com/wolffe-lang/wolf-web"
+}
