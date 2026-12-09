@@ -153,6 +153,9 @@ def main():
     run('T12-root-chain-resume', 'update', '--repo', url, '--state', state, '--now', NOW, last='update ok')
     evidence = Path(os.environ.get('PAXAGE_WRITER_EVIDENCE', ROOT / 'target/evidence/trust-writer-metadata'))
     evidence.parent.mkdir(parents=True, exist_ok=True)
+    # The default copy is this tool's own output under target/: an earlier run's is replaced, not kept beside.
+    if evidence.exists() and evidence.resolve().is_relative_to((ROOT / 'target').resolve()):
+        shutil.rmtree(evidence)
     shutil.copytree(repo / 'metadata', evidence)
     print('PASS trust-e2e')
     return 0
