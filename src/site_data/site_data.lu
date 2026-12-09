@@ -355,8 +355,7 @@ fn block(text: str) -> str {
 
 /// One version's verified site-data fields as an HTML fragment; an absent or empty field reads "Not supplied".
 pub fn fields(s: Sidecar) -> str {
-    var upstream = not_supplied()
-    if s.upstream_url != "" { upstream = link(s.upstream_url) }
+    let link_text = upstream(s)
     var published = not_supplied()
     if s.published_at >= 0 {
         let full = time.to_iso8601(s.published_at * 1000)
@@ -375,12 +374,18 @@ pub fn fields(s: Sidecar) -> str {
     var out = "<dl>\n"
     out += entry("Summary", summary(s))
     out += entry("Description", block(s.description))
-    out += entry("Upstream", upstream)
+    out += entry("Upstream", link_text)
     out += entry("Publisher-recorded publication time (not a signature time)", published)
     out += entry("Sources", listed)
     out += entry("Changes", block(s.changes))
     out += "</dl>\n"
     out
+}
+
+/// One version's upstream link as HTML: a link only for an https URL, "Not supplied" when there is none.
+pub fn upstream(s: Sidecar) -> str {
+    if s.upstream_url == "" { return not_supplied() }
+    link(s.upstream_url)
 }
 
 /// The fragment for a version that lists no sidecar: every field reads "Not supplied".
