@@ -36,6 +36,31 @@ def static(path, name):
     return all(checks)
 
 
+def release_tier(production):
+    """The static paxage is the program PAX ships, so it is wolf's release tier, as the release archives' build line
+    makes it. A second build here, by that line (`wolf build --release`) with the same static link and strip, made
+    apart from tools/build, must give the same bytes. That holds the tier, and it is the byte-identical second build
+    PAX's builder requires of every pin."""
+    check = ROOT / 'target/static-check'
+    if check.exists():
+        shutil.rmtree(check)
+    check.mkdir(parents=True)
+    linker = check / 'cc-static'
+    linker.write_text('#!/bin/sh\nexec "$PAXAGE_STATIC_CC" -static -Wl,--build-id=none "$@"\n')
+    linker.chmod(0o755)
+    cc = shutil.which(os.environ.get('CC', 'cc'))
+    env = dict(os.environ, PAXAGE_ROOT=str(ROOT), PAXAGE_STATIC_CC=cc or 'cc')
+    second = check / 'paxage'
+    built = subprocess.run(['sh', '-c', '. tools/lib-toolchain.sh && rm -rf src/.lu-cache && '
+                            '"$WOLF" build --release --deny-warnings --linker "$1" src/paxage.lu -o "$2" && '
+                            'strip --strip-all "$2"', 'sh', str(linker), str(second)], cwd=ROOT, env=env)
+    if not row(built.returncode == 0 and second.is_file(), 'pax-static-release-build', 'exit=' + str(built.returncode)):
+        return
+    same = production.read_bytes() == second.read_bytes()
+    row(same, 'pax-static-release-tier',
+        f'tools/build --static made {production.stat().st_size} bytes, the release line {second.stat().st_size}')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--build', action='store_true')
@@ -51,6 +76,8 @@ def main():
             return 1
     production = out / 'paxage'
     good = static(production, 'pax-static-production')
+    if opts.build and good:
+        release_tier(production)
     static(out / 'paxage-failpoint', 'pax-static-failpoint')
     static(out / 'qualify-probe', 'pax-static-qualify-probe')
     alias = out / 'pxg'
