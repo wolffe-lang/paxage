@@ -91,6 +91,9 @@ bash tools/check-trust-unit trust_json
 bash tools/check-trust-unit trust_metadata
 bash tools/check-trust-unit trust_state
 step trust-harness python3 -I tools/check-trust-harness
+# A second gauntlet in one checkout meets what the first left in target/: the steps that keep a fixed work
+# directory there run a second time at once, and must give the first run's verdict.
+step trust-harness-rerun python3 -I tools/check-trust-harness
 if [ "$(uname -s)" = Linux ]; then
   prlimit --as=2147483648 bash tools/check-trust-crypto
 else
@@ -98,8 +101,10 @@ else
 fi
 bash tools/check-trust-integration e2e
 step trust-corruption python3 -I tools/check-trust-corruption
+step trust-corruption-rerun python3 -I tools/check-trust-corruption
 if [ "$(uname -s)" = Linux ]; then
   step trust-independent prlimit --as=2147483648 python3 -I tools/check-trust-independent
+  step trust-independent-rerun prlimit --as=2147483648 python3 -I tools/check-trust-independent
   if [ "$PXG_INTEROP" = 1 ]; then
     step trust-openssl-writer bash tools/check-openssl-writer
   else
@@ -108,11 +113,13 @@ if [ "$(uname -s)" = Linux ]; then
   prlimit --as=2147483648 bash tools/check-trust-fuzz-runner
 else
   step trust-independent python3 -I tools/check-trust-independent --bounded
+  step trust-independent-rerun python3 -I tools/check-trust-independent --bounded
   echo 'SKIP trust-large-metadata reason=three byte-limit cases run only on capped Linux'
   echo 'SKIP trust-openssl-writer reason=OpenSSL CLI runs only in the isolated Linux container'
   echo 'SKIP trust-fuzz reason=Linux-only capped 100000 mutations; never on the Mac'
 fi
 step trust-local-replay-limit python3 -I tools/witness-trust-replay "$PWD/target/bin/paxage"
+step trust-local-replay-limit-rerun python3 -I tools/witness-trust-replay "$PWD/target/bin/paxage"
 step copies python3 -I tools/check-copies
 step fetch-https python3 -I tools/check-fetch-https
 if [ "$(uname -s)" = Linux ]; then
