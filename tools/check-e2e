@@ -44,8 +44,8 @@ def verify_unowned_usage(binary):
 
 for binary in [BINARY,LINK]: verify_unowned_usage(binary)
 for binary in [BINARY,LINK]:
-    run(['version'],out='paxage 0.2.1 (pxg; format v1, file trust, pack and stage, linux transactions)\n',err='',binary=binary)
-    run(['--version'],out='paxage 0.2.1 (pxg; format v1, file trust, pack and stage, linux transactions)\n',err='',binary=binary)
+    run(['version'],out='paxage 0.3.0 (pxg; format v1, file trust, pack and stage, linux transactions)\n',err='',binary=binary)
+    run(['--version'],out='paxage 0.3.0 (pxg; format v1, file trust, pack and stage, linux transactions)\n',err='',binary=binary)
     run(['--help'],out=usage,err='',binary=binary)
     # C2: sync stays refused by name; the root verbs never touch the live root or a missing one.
     run(['sync','--root','/do-not-touch'],6,out='',err='paxage: sync refused: upgrade is the one refresh-and-upgrade operation\n',binary=binary)
