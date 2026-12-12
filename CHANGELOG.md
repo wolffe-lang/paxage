@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — 2026-12-14
+## 0.3.0 — 2026-12-12
 
 - Experimental preview, cut from trunk: the first release that reads set-ID packages under a declared `setid` feature and PAX's registered accounts and directories, and that keeps installing past a manifest it cannot read, where a 0.2 client refuses the whole update. It adds `verify --unowned`, `trust reset`, signed site data and the package website, keeps the base meta-package installed, never downgrades implicitly, and carries 0.2.2's fix. The formats gain the `setid` feature and the `site-data` target kind, and the client's rules for manifests it cannot read and for implicit downgrades change ([FORMAT F3](docs/FORMAT.md)).
 - Write paxage's own release once in the source. `paxage version`, the version line the package site's receipt records and the HTTP User-Agent all read it, and a names row holds it equal to `src/wolf.pkg`'s version. The User-Agent names the release's major and minor numbers, as `paxage/0.2` does for 0.2.x.
