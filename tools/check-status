@@ -2,7 +2,8 @@
 """The status text must not deny what the program does.
 
 The program's own usage text is the single source: it lists the verbs and options the build has. From it this tool
-derives which capabilities exist (the signing-ceremony verbs; the HTTPS transport, shown by `--tls-roots` on `fetch`),
+derives which capabilities exist (the signing-ceremony verbs; the HTTPS transport, shown by `--tls-roots` on `fetch`;
+`verify --unowned`; `trust reset`),
 then reads the places that say what the release is and is not: the top paragraph and the closing status paragraph of
 README.md, the index line for the trust verbs in docs/CLI.md, and the newest entry of CHANGELOG.md. A phrase that denies
 a capability the build has (`file transport only`, `no production signing`, `production signing remains out of scope`,
@@ -40,6 +41,10 @@ def capabilities():
     for line in re.split(r'\||\n', usage):
         if line.strip().startswith('fetch --repo') and '--tls-roots' in line:
             caps.add('https')
+        if line.strip().startswith('verify --root') and '--unowned' in line:
+            caps.add('unowned')
+        if line.strip().startswith('trust reset --root'):
+            caps.add('trust-reset')
     return caps
 
 
@@ -61,9 +66,10 @@ def status_text():
 
 def main():
     caps = capabilities()
-    row('status-capabilities-derived-from-usage', caps == {'https', 'external-signing'}, f'derived {sorted(caps)}')
+    row('status-capabilities-derived-from-usage', caps == {'https', 'external-signing', 'unowned', 'trust-reset'},
+        f'derived {sorted(caps)}')
     texts, closing = status_text()
-    for cap in sorted(caps):
+    for cap in sorted(caps & set(DENIALS)):
         for where, text in texts.items():
             hits = [m.group(0) for pat in DENIALS[cap] for m in re.finditer(pat, text, re.I)]
             row(f'status-{cap}-not-denied-in-{where.replace(" ", "-").replace("/", "-")}', not hits,
@@ -71,6 +77,8 @@ def main():
     row('status-readme-names-https', 'https' in closing.lower(), 'the closing paragraph does not name HTTPS')
     row('status-readme-names-signing-ceremony', 'ceremony' in closing.lower() or 'external' in closing.lower(),
         'the closing paragraph does not name the signing ceremony or external signing')
+    row('status-readme-names-unowned', '--unowned' in closing, 'the closing paragraph does not name `verify --unowned`')
+    row('status-readme-names-trust-reset', 'trust reset' in closing, 'the closing paragraph does not name `trust reset`')
     if FAILED:
         print(f'status: {len(FAILED)} red rows: {" ".join(FAILED)}', flush=True)
         return 1
