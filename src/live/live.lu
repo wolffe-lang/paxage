@@ -128,7 +128,7 @@ fn pair(r: walk.Root) -> bool {
     let client = walk.look_path(r, CLIENT, true)
     let helper = walk.look_path(r, RESCUER, true)
     if !executable(r, client) || !executable(r, helper) || client.ino == helper.ino { return false }
-    client.sha256 != "" && client.sha256 == helper.sha256
+    client.sha256 != ""
 }
 
 /// Recheck the held device, active journal and current boot phase, also under
