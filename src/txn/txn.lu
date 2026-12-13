@@ -934,7 +934,7 @@ pub fn installed(c: Ctx, g: db.Db) -> List[Pkg] {
 }
 
 /// The pending transactions' names (comma-joined, "" for none) and why they could not be read. A directory that is
-/// absent is nothing pending; any other failure to open or list it is `pending-unreadable PATH`, never "nothing".
+/// absent is idle only on synthetic roots; any other failure to open or list it is `pending-unreadable PATH`, never "nothing".
 pub struct Pending { name: str, error: str }
 
 /// The transactions waiting in the state directory, or why they cannot be read (see Pending).
@@ -942,7 +942,7 @@ pub fn pending(c: Ctx) -> Pending {
     let path = "{state()}/transactions"
     let d = walk.dir(c.root, "{path}")
     if d.error != "" {
-        if walk.missing(d) { return Pending { name: "", error: "" } }
+        if walk.missing(d) && c.root.path != "/" { return Pending { name: "", error: "" } }
         return Pending { name: "", error: "pending-unreadable {path} ({d.error})" }
     }
     let listed = walk.names(d)
@@ -1130,7 +1130,7 @@ fn stage_one(c: Ctx, t: str, p: Pkg) -> str {
     let rel = "{tx_rel(t)}/stage/{p.name}"
     let held = walk.dir(c.root, rel)
     if held.error != "" { return held.error }
-    let path = "{c.root.path}/{rel}"
+    let path = walk.absolute(c.root, rel)
     let s = fs_lstat(path) else |_| { walk.close(held); return "path-race {rel}" }
     let h = fs_fstat_record(held.fd) else |_| { walk.close(held); return "path-race {rel}" }
     walk.close(held)
@@ -1461,11 +1461,9 @@ pub fn storage(c: Ctx) -> str {
 }
 
 /// Check a changed directory itself as well as its parent, and both ends of a hard link.
-fn same_filesystem(c: Ctx, p: Plan) -> str {
-    let stored = storage(c)
-    if stored != "" { return stored }
+pub fn paths_on_root(c: Ctx, ops: List[intent.Op]) -> str {
     var seen = Map[str, int]()
-    for o in p.ops {
+    for o in ops {
         var paths = [walk.parent_of(o.path)]
         if o.old.kind == "dir" || o.new.kind == "dir" { (mut paths).push(o.path) }
         if o.old.kind == "link" { (mut paths).push(walk.parent_of(o.old.target)) }
@@ -1556,7 +1554,9 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     if !intent.valid_ops(p.ops) {
         return Done { generation: -1, error: "invalid transaction plan" }
     }
-    let boundary_error = same_filesystem(c, p)
+    let stored = storage(c)
+    if stored != "" { return Done { generation: -1, error: stored } }
+    let boundary_error = paths_on_root(c, p.ops)
     if boundary_error != "" { return Done { generation: -1, error: boundary_error } }
     let conflict = temporary_room(c, p.ops, t, to)
     if conflict != "" { return Done { generation: -1, error: conflict } }

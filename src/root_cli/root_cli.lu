@@ -4,6 +4,7 @@
 //! is pending.
 
 use walk
+use live as gate
 use txn
 use intent
 use database as db
@@ -159,14 +160,26 @@ struct Open {
     error: str,
 }
 
-fn trust_dir(c: txn.Ctx) -> str { "{c.root.path}/var/lib/paxage/trust" }
+fn trust_dir(c: txn.Ctx) -> str { walk.absolute(c.root, "var/lib/paxage/trust") }
 
-fn cache_dir(c: txn.Ctx) -> str { "{c.root.path}/var/cache/paxage" }
+fn cache_dir(c: txn.Ctx) -> str { walk.absolute(c.root, "var/cache/paxage") }
 
-fn open_root(path: str, fp: failpoint.Fail) -> txn.Ctx {
-    var r = walk.open_root(path)
-    if r.error == "" && r.path == "/" { r.error = "live-root-unsupported" }
+fn open_root(opts: Opts, fp: failpoint.Fail, verb: str) -> txn.Ctx {
+    var r = walk.open_root(opts.root)
     let uid = os_euid() else |_| { -1 }
+    if r.error == "" { r.error = gate.admit(r, opts.root, verb) }
+    if r.error == "" && r.path == "/" {
+        if opts.now != "" {
+            r.error = "live-root-clock"
+        } else if opts.tls_roots != "" ||
+            verb == "init" && trust_options.file_path(opts.repo) == "" ||
+            verb != "init" && opts.repo != "" {
+            r.error = "live-root-repository"
+        } else if opts.purge || opts.yes {
+            r.error = "live-root-unsupported"
+        }
+    }
+    if r.error != "" && r.fd >= 0 { walk.close_root(r); r.fd = -1 }
     txn.Ctx { root: r, fail: fp, privileged: uid == 0 }
 }
 
@@ -213,7 +226,9 @@ fn take_lock(c: txn.Ctx) -> Open {
         out.error = "lock-inode"
         return out
     }
-    if rec[0] != 0 {
+    if rec[0] != 0 ||
+        c.root.path == "/" &&
+            (rec[6] != 0 || rec[4] != 384 || rec[5] != 1 || rec[9] != c.root.dev) {
         fs_close(fd) else |_| {}
         out.code = 1
         out.error = "lock-inode: {txn.state()}/lock is not a regular file"
@@ -239,6 +254,46 @@ fn release(o: Open) {
     walk.close_root(o.c.root)
 }
 
+/// Check all selected records before planning. A direct request and an
+/// install-driven replacement or dependency have exactly the same limits.
+fn package_policy(pkgs: List[txn.Pkg]) -> str {
+    for p in pkgs {
+        if p.actions.len != 0 { return "live-root-policy {p.name} actions" }
+        for rec in p.recs {
+            if !gate.allowed(rec.path, rec.kind, rec.mode, rec.target) {
+                return "live-root-policy {rec.path}"
+            }
+        }
+    }
+    ""
+}
+
+/// The installed state is private, even on a read-only query. Only the
+/// transactions directory may be absent here: pending reports its own error.
+fn live_state(c: txn.Ctx) -> str {
+    if c.root.path != "/" { return "" }
+    let state_dir = txn.state()
+    for parent in ["var", "var/lib", state_dir, "{state_dir}/generations"] {
+        if !gate.safe_dir(c.root, parent) { return "live-root-state {parent}" }
+    }
+    let held = walk.look_path(c.root, state_dir, false)
+    if held.kind != "dir" || held.mode != 448 { return "live-root-state {state_dir}" }
+    let transaction = walk.look_path(c.root, "{state_dir}/transactions", false)
+    if transaction.kind == "dir" &&
+        (transaction.mode != 448 || transaction.uid != 0 || transaction.dev != c.root.dev) {
+        return "live-root-state {state_dir}/transactions"
+    }
+    let pointer = walk.look_path(c.root, "{state_dir}/current", false)
+    if pointer.kind != "file" ||
+        pointer.uid != 0 ||
+        pointer.dev != c.root.dev ||
+        pointer.nlink != 1 ||
+        pointer.mode != 384 {
+        return "live-root-state {state_dir}/current"
+    }
+    ""
+}
+
 /// Load current, its generation and its packages; refuse a mode mismatch.
 fn load(mut o: Open) {
     o.cur = txn.current(o.c)
@@ -246,6 +301,14 @@ fn load(mut o: Open) {
         o.code = 1
         o.error = o.cur.error
         return
+    }
+    if o.c.root.path == "/" {
+        let gen = "{txn.state()}/generations/{o.cur.generation}"
+        if !gate.safe_dir(o.c.root, gen) || !gate.safe_dir(o.c.root, "{gen}/manifests") {
+            o.code = 1
+            o.error = "live-root-state {gen}"
+            return
+        }
     }
     o.g = txn.load(o.c, o.cur)
     if o.g.error != "" {
@@ -259,6 +322,11 @@ fn load(mut o: Open) {
         o.error = "ownership-mode-mismatch: this root is {o.g.ownership}"
         return
     }
+    if o.c.root.path == "/" && !gate.local_origin(o.g.repository) {
+        o.code = 1
+        o.error = "live-root-repository"
+        return
+    }
     o.pkgs = txn.installed(o.c, o.g)
     for p in o.pkgs {
         if p.name == "" {
@@ -267,14 +335,20 @@ fn load(mut o: Open) {
             return
         }
     }
+    if o.c.root.path == "/" {
+        o.error = package_policy(o.pkgs)
+        if o.error != "" { o.code = 1 }
+    }
 }
 
 fn check_state(c: txn.Ctx) -> str {
+    let checked = live_state(c)
+    if checked != "" { return checked }
     let sd = walk.dir(c.root, txn.state())
     if sd.error != "" { return sd.error }
     let held = fs_fstat_record(sd.fd) else |_| { walk.close(sd); return "path-race {txn.state()}" }
     walk.close(sd)
-    let byname = fs_lstat("{c.root.path}/{txn.state()}") else |_| {
+    let byname = fs_lstat(walk.absolute(c.root, txn.state())) else |_| {
         return "path-race {txn.state()}"
     }
     if byname[9] != held[9] || byname[10] != held[10] || byname[0] != 1 {
@@ -300,7 +374,8 @@ fn mkdir_rel(c: txn.Ctx, rel: str, mode: int) -> str {
             e = "path-race {rel}"
         } else {
             fs_set_mode_fd(fd, mode) else |_| { e = "mode {rel}" }
-            fs_close(fd) else |_| {}
+            if e == "" { fs_sync(fd) else |_| { e = "sync {rel}" } }
+            fs_close(fd) else |_| { e = "close {rel}" }
         }
     }
     if e == "" { e = walk.sync(pd) }
@@ -325,11 +400,94 @@ fn create_rel(c: txn.Ctx, rel: str, bytes: List[byte], mode: int) -> str {
     e
 }
 
-fn init(o: Opts, k: transport.Knobs) -> int {
+/// A crash cannot leave a partially initialized state at the name PID 1 checks.
+/// Never reuse an occupied staging name, even an empty directory or dangling link.
+fn enroll(c: txn.Ctx, g: db.Db, trust: state.State) -> str {
+    let parent = walk.dir(c.root, "var/lib")
+    if parent.error != "" { return parent.error }
+    defer walk.close(parent)
+    var slot = ""
+    for n in 1..65 {
+        let name = ".paxage-init.{n}"
+        var busy = false
+        fs_create_dir_at(parent.fd, name, 448) else |e| match e {
+            exists => { busy = true },
+            _ => { return "reserve state" },
+        }
+        if !busy { slot = name; break }
+    }
+    if slot == "" { return "state staging names exhausted" }
+    let base = "var/lib/{slot}"
+    let held = walk.dir(c.root, base)
+    if held.error != "" { return held.error }
+    defer walk.close(held)
+    let first = fs_fstat_record(held.fd) else |_| { return "state-stat" }
+    if first[9] != c.root.dev { return "cross-filesystem {base}" }
+    fs_set_mode_fd(held.fd, 448) else |_| { return "state-mode" }
+    for rel in [
+        "generations",
+        "generations/0",
+        "generations/0/manifests",
+        "transactions",
+        "trust",
+    ] {
+        let e = mkdir_rel(c, "{base}/{rel}", 448)
+        if e != "" { return e }
+    }
+    let locked = create_rel(c, "{base}/lock", List[byte](), 384)
+    if locked != "" { return locked }
+    let private_trust = walk.absolute(c.root, "{base}/trust")
+    let saved = store.save(private_trust, trust, 0)
+    if saved != "" { return saved }
+    let bytes = db.render(g).bytes()
+    let digest = meta.digest(bytes)
+    let wrote = create_rel(c, "{base}/generations/0/db.pxg", bytes, 420)
+    if wrote != "" { return wrote }
+    let record = db.render_current(db.
+        Current { generation: 0, database: digest, transaction: "", error: "" })
+    let pointed = create_rel(c, "{base}/current", record.bytes(), 384)
+    if pointed != "" { return pointed }
+    let check = store.load(private_trust)
+    if check.error != "" ||
+        check.generation != 1 ||
+        check.value.repository != g.repository ||
+        meta.digest(check.value.root.wire) != meta.digest(trust.root.wire) ||
+        meta.digest(txn.read_rel(c, "{base}/generations/0/db.pxg", 1048576)) != digest ||
+        meta.digest(txn.read_rel(c, "{base}/current", 4096)) != meta.digest(record.bytes()) {
+        return "state-verify"
+    }
+    let ready = walk.sync(held)
+    if ready != "" { return ready }
+    let synced = walk.sync(parent)
+    if synced != "" { return synced }
+    let before = failpoint.hit(c.fail, "init-before-publish", "")
+    if before != "" { return "init-before-publish: {before}" }
+    let guard = gate.recheck(c.root, "init")
+    if guard != "" { return guard }
+    let byname = walk.look(c.root, parent, slot, false)
+    if byname.kind != "dir" ||
+        byname.dev != first[9] ||
+        byname.ino != first[10] ||
+        walk.look(c.root, parent, "paxage", false).kind != "absent" {
+        return "state-changed"
+    }
+    let renamed = walk.rename(c.root, parent, slot, "paxage")
+    if renamed != "" { return renamed }
+    let durable = walk.sync(parent)
+    if durable != "" { return durable }
+    let after = failpoint.hit(c.fail, "init-after-publish", "")
+    if after != "" { return "init-after-publish: {after}" }
+    ""
+}
+
+fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
     if o.repo == "" || o.pinned == "" || o.arch == "" || o.slot == "" {
         return usage("init needs --repo, --pinned-root, --arch and --slot")
     }
     if !schema.identity(o.arch) || !schema.identity(o.slot) { return fail("bad-identity") }
+    let c = open_root(o, fp, "init")
+    if c.root.error != "" { return fail(c.root.error) }
+    defer walk.close_root(c.root)
     let now = now_of(o, k)
     if now < 0 { return fail("metadata-time") }
     let early = trust_options.build_refusal(o.now != "", now)
@@ -337,49 +495,37 @@ fn init(o: Opts, k: transport.Knobs) -> int {
     let opened = transport.open(o.repo, roots_of(o), now, transport.shipped())
     if opened.error != "" { return fail(opened.error) }
     let repo = opened.name
-    let c = open_root(o.root, failpoint.none())
-    if c.root.error != "" { return fail(c.root.error) }
+    if c.root.path == "/" && (opened.network || !gate.local_origin(repo)) {
+        return fail("live-root-repository")
+    }
     let v = qualify.root(c.root.path)
-    if v.error != "" { walk.close_root(c.root); return fail(v.error) }
+    if v.error != "" { return fail(v.error) }
     let uid = os_euid() else |_| { -1 }
     let top = fs_fstat_record(c.root.fd) else |_| {
-        walk.close_root(c.root)
         return fail("root-stat")
     }
     if !c.privileged && top[6] != uid {
-        walk.close_root(c.root)
         return fail("root-owner: an unprivileged root must be the caller's")
     }
     let far = txn.storage(c)
-    if far != "" { walk.close_root(c.root); return fail(far) }
+    if far != "" { return fail(far) }
     let existing = walk.look_path(c.root, txn.state(), false)
     if existing.kind != "absent" {
-        walk.close_root(c.root)
         return fail("state-exists: {txn.state()}")
     }
     let input = io.read(o.pinned, 65536)
-    if input.error != "" { walk.close_root(c.root); return fail("pinned-root: {input.error}") }
+    if input.error != "" { return fail("pinned-root: {input.error}") }
     let pinned = meta.parse(input.bytes, "root")
     let verified = state.bootstrap_error(pinned, now)
-    if verified != "" { walk.close_root(c.root); return fail(verified) }
+    if verified != "" { return fail(verified) }
     var ownership = "logical"
     if c.privileged { ownership = "privileged" }
-    var e = ""
-    for d in ["var", "var/lib"] {
-        if e == "" && walk.look_path(c.root, d, false).kind == "absent" { e = mkdir_rel(c, d, 493) }
-    }
-    for d in [
-        txn.state(),
-        "{txn.state()}/generations",
-        "{txn.state()}/generations/0",
-        "{txn.state()}/generations/0/manifests",
-        "{txn.state()}/transactions",
-        "{txn.state()}/trust",
-    ] {
-        if e == "" { e = mkdir_rel(c, d, 448) }
-    }
-    if e == "" && walk.look_path(c.root, "var/cache", false).kind == "absent" {
-        e = mkdir_rel(c, "var/cache", 493)
+    for d in ["var", "var/lib", "var/cache"] {
+        if walk.look_path(c.root, d, false).kind == "absent" {
+            let made = mkdir_rel(c, d, 493)
+            if made != "" { return fail("init: {made}") }
+        }
+        if c.root.path == "/" && !gate.safe_dir(c.root, d) { return fail("live-root-state {d}") }
     }
     for d in [
         "var/cache/paxage",
@@ -387,21 +533,17 @@ fn init(o: Opts, k: transport.Knobs) -> int {
         "var/cache/paxage/objects",
         "var/cache/paxage/objects/sha256",
     ] {
-        if e == "" { e = mkdir_rel(c, d, 448) }
+        if c.root.path == "/" &&
+            walk.look_path(c.root, d, false).kind != "absent" &&
+            !gate.safe_dir(c.root, d) {
+            return fail("live-root-state {d}")
+        }
+        let made = mkdir_rel(c, d, 448)
+        if made != "" { return fail("init: {made}") }
     }
-    if e == "" { e = create_rel(c, "{txn.state()}/lock", List[byte](), 384) }
-    if e == "" {
-        var s = state.initial(pinned, now)
-        s.repository = repo
-        e = store.save(trust_dir(c), s, 0)
-    }
-    let g0 = db.empty(o.arch, o.slot, repo, ownership)
-    let bytes = db.render(g0).bytes()
-    if e == "" { e = create_rel(c, "{txn.state()}/generations/0/db.pxg", bytes, 420) }
-    let record = db.render_current(db.
-        Current { generation: 0, database: meta.digest(bytes), transaction: "", error: "" })
-    if e == "" { e = create_rel(c, "{txn.state()}/current", record.bytes(), 384) }
-    walk.close_root(c.root)
+    var trust = state.initial(pinned, now)
+    trust.repository = repo
+    let e = enroll(c, db.empty(o.arch, o.slot, repo, ownership), trust)
     if e != "" { return fail("init: {e}") }
     print("init ok")
     0
@@ -410,7 +552,7 @@ fn init(o: Opts, k: transport.Knobs) -> int {
 // ------------------------------------------------------------------ trust reset
 
 fn reset_trust(opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
-    let c = open_root(opts.root, fp)
+    let c = open_root(opts, fp, "trust")
     if c.root.error != "" { return fail(c.root.error) }
     var o = take_lock(c)
     if o.code != 0 {
@@ -782,7 +924,7 @@ fn finish_open(o: Open, code: int, message: str) -> int {
 }
 
 fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
-    let c = open_root(opts.root, fp)
+    let c = open_root(opts, fp, verb)
     if c.root.error != "" { return fail(c.root.error) }
     var o = take_lock(c)
     if o.code != 0 {
@@ -804,6 +946,8 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
             "recovery-needed: {waiting} pending; run pxg rescue --root {c.root.path}",
         )
     }
+    let approved = gate.recheck(c.root, verb)
+    if approved != "" { return finish_open(o, 1, approved) }
     let v = qualify.root(c.root.path)
     if v.error != "" { return finish_open(o, 1, v.error) }
     let far = txn.storage(c)
@@ -825,6 +969,22 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         if now < 0 { return finish_open(o, 1, "metadata-time") }
         let early = trust_options.build_refusal(opts.now != "", now)
         if early != "" { return finish_open(o, 1, early) }
+        if c.root.path == "/" {
+            let origin = fs_realpath(o.g.repository) else |_| {
+                return finish_open(o, 1, "live-root-repository")
+            }
+            if origin != o.g.repository { return finish_open(o, 1, "live-root-repository") }
+            for dir in [
+                "{txn.state()}/trust",
+                "var/cache",
+                "var/cache/paxage",
+                "var/cache/paxage/.part",
+                "var/cache/paxage/objects",
+                "var/cache/paxage/objects/sha256",
+            ] {
+                if !gate.safe_dir(c.root, dir) { return finish_open(o, 1, "live-root-state {dir}") }
+            }
+        }
         r = transport.named(o.g.repository, roots_of(opts), now, k)
         if r.error != "" { return finish_open(o, 1, r.error) }
         let u = universe(o, now, mut r)
@@ -922,8 +1082,16 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         for q in news { if q.name == p.name { kept = true } }
         if !kept { return finish_open(o, 1, "essential {p.name}") }
     }
+    if c.root.path == "/" {
+        let denied = package_policy(news)
+        if denied != "" { return finish_open(o, 1, denied) }
+    }
     var plan = txn.plan(c, o.g, o.pkgs, news, purge)
     if plan.error != "" { return finish_open(o, 1, plan.error) }
+    if c.root.path == "/" {
+        let denied = gate.changes(plan.ops)
+        if denied != "" { return finish_open(o, 1, denied) }
+    }
     var changed = plan.ops.len > 0
     if db.render(plan.next) != db.render(rebased(o.g, plan.next)) { changed = true }
     for line in plan.summary { print(line) }
@@ -943,6 +1111,8 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         let e = fetch_payload(c, mut r, entries, mut plan.stage[i])
         if e != "" { return finish_open(o, 1, e) }
     }
+    let last_check = gate.recheck(c.root, verb)
+    if last_check != "" { return finish_open(o, 1, last_check) }
     let done = txn.execute(c, plan, o.g.generation)
     if done.error != "" { return finish_open(o, 1, done.error) }
     print("{verb} ok generation={done.generation}")
@@ -977,7 +1147,7 @@ fn rebased(g: db.Db, next: db.Db) -> db.Db {
 // ------------------------------------------------------------------ read-only verbs
 
 fn status(opts: Opts) -> int {
-    let c = open_root(opts.root, failpoint.none())
+    let c = open_root(opts, failpoint.none(), "status")
     if c.root.error != "" { return fail(c.root.error) }
     var o = Open {
         c: copy c,
@@ -991,10 +1161,17 @@ fn status(opts: Opts) -> int {
     let pend = txn.pending(c)
     if pend.error != "" { walk.close_root(c.root); return fail(pend.error) }
     let waiting = pend.name
-    o.cur = txn.current(c)
-    if o.cur.error != "" { walk.close_root(c.root); return fail(o.cur.error) }
-    o.g = txn.load(c, o.cur)
-    if o.g.error != "" { walk.close_root(c.root); return fail(o.g.error) }
+    if c.root.path == "/" {
+        let guard = live_state(c)
+        if guard != "" { return finish_open(o, 1, guard) }
+        load(mut o)
+        if o.error != "" { return finish_open(o, 1, o.error) }
+    } else {
+        o.cur = txn.current(c)
+        if o.cur.error != "" { walk.close_root(c.root); return fail(o.cur.error) }
+        o.g = txn.load(c, o.cur)
+        if o.g.error != "" { walk.close_root(c.root); return fail(o.g.error) }
+    }
     let g = o.g
     walk.close_root(c.root)
     if opts.as_json {
@@ -1039,8 +1216,10 @@ fn status(opts: Opts) -> int {
 }
 
 fn verify(opts: Opts) -> int {
-    let c = open_root(opts.root, failpoint.none())
+    let c = open_root(opts, failpoint.none(), "verify")
     if c.root.error != "" { return fail(c.root.error) }
+    let guard = live_state(c)
+    if guard != "" { walk.close_root(c.root); return fail(guard) }
     let pend = txn.pending(c)
     if pend.error != "" { walk.close_root(c.root); return fail(pend.error) }
     let waiting = pend.name
@@ -1161,7 +1340,7 @@ fn unowned_rules(o: Open, patterns: List[unowned.Pattern]) -> unowned.Rules {
 // ------------------------------------------------------------------ rescue
 
 fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
-    let c = open_root(opts.root, fp)
+    let c = open_root(opts, fp, "rescue")
     if c.root.error != "" { return fail(c.root.error) }
     var o = take_lock(c)
     if o.code != 0 {
@@ -1171,6 +1350,8 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     }
     let guard = check_state(c)
     if guard != "" { return finish_open(o, 9, "rescue-unknown-state {guard}") }
+    let approved = gate.recheck(c.root, "rescue")
+    if approved != "" { return finish_open(o, 9, approved) }
     // Even an idle or already committed root needs a complete generation.
     load(mut o)
     if o.error != "" { return finish_open(o, 9, "rescue-ambiguous-generation ({o.error})") }
@@ -1188,6 +1369,14 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     let n = intent.decimal(version.part(t, 1, t.len))
     if t != "t{n}" || n < 1 {
         return finish_open(o, 9, "rescue-ambiguous-generation ({t})")
+    }
+    if c.root.path == "/" {
+        let tx = "{txn.state()}/transactions/{t}"
+        if !gate.safe_dir(c.root, tx) { return finish_open(o, 9, "rescue-unknown-state {tx}") }
+        for path in ["{tx}/backup", "{tx}/stage", "{txn.state()}/generations/{n}"] {
+            let far = txn.boundary(c, path)
+            if far != "" { return finish_open(o, 9, "rescue-unknown-state {far}") }
+        }
     }
     if o.cur.transaction == t && o.cur.generation == n {
         let e = txn.finish(c, t)
@@ -1216,6 +1405,12 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     if it.error != "" { return finish_open(o, 9, it.error) }
     if it.transaction != t || it.from != o.cur.generation {
         return finish_open(o, 9, "rescue-ambiguous-generation (intent {it.transaction})")
+    }
+    if c.root.path == "/" {
+        let denied = gate.changes(it.ops)
+        if denied != "" { return finish_open(o, 9, "rescue-unknown-state {denied}") }
+        let far = txn.paths_on_root(c, it.ops)
+        if far != "" { return finish_open(o, 9, "rescue-unknown-state {far}") }
     }
     let e = txn.undo(c, it)
     if e != "" { return finish_open(o, 9, e) }
@@ -1255,7 +1450,7 @@ pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
         return reset_trust(opts, fp, k)
     }
     if opts.unowned && verb != "verify" { return usage("--unowned is only for verify") }
-    if verb == "init" { return init(opts, k) }
+    if verb == "init" { return init(opts, fp, k) }
     if verb == "status" { return status(opts) }
     if verb == "verify" { return verify(opts) }
     if verb == "rescue" { return rescue(opts, fp) }
