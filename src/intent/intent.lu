@@ -127,7 +127,6 @@ pub fn valid_ops(ops: List[Op]) -> bool {
         if !want_ok(o.old) || !want_ok(o.new) { return false }
         if o.old.kind == "link" && o.old.target == o.path { return false }
         let prior = seen[o.path] else -1
-        if prior >= 0 { return false }
         seen[o.path] = k
         last = phase
     }
