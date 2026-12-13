@@ -174,7 +174,7 @@ fn open_root(opts: Opts, fp: failpoint.Fail, verb: str) -> txn.Ctx {
         } else if opts.tls_roots != "" ||
             verb == "init" && trust_options.file_path(opts.repo) == "" ||
             verb != "init" && opts.repo != "" {
-            r.error = "live-root-repository"
+            r.error = "live-root-unsupported"
         } else if opts.purge || opts.yes {
             r.error = "live-root-unsupported"
         }
