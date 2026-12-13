@@ -518,6 +518,9 @@ def payload(d, job, bins, extra=()):
         for f in sorted((ROOT / 'tools').iterdir()):
             if f.is_file():
                 t.add(f, f'paxage/tools/{f.name}')
+        # check-transactions reads both fixtures when the guest imports it.
+        for name in ('base-passwd', 'base-group'):
+            t.add(ROOT / 'tests/accounts' / name, f'paxage/tests/accounts/{name}')
         for n in ('paxage', 'paxage-failpoint'):
             t.add(bins / n, f'paxage/target/bin/{n}')
         for arc, src in extra:
