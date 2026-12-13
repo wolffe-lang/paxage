@@ -242,6 +242,18 @@ dispatch run the same full gate. A full green run requires both matrix jobs, inc
 and the cross-host canonical-payload byte comparison; a unit-only run is
 insufficient.
 
+The daily [canary](.github/workflows/canary.yml) also uses the digest-pinned
+release of `pxg` to install `molt=0.1.0-1` from the public repository into a
+new disposable root on Ubuntu and macOS. It checks the installed bytes against
+the signed targets, removes the package, and checks that no package files remain.
+Ubuntu runs the installed `molt --version`. macOS checks the same x86-64 Linux
+package without running its ELF; this is a logical install, not a native macOS
+package test. Pull requests that touch the install check use recorded fixtures
+and do not contact the package repository. To run those cases locally, set
+`TMPDIR` to an existing private scratch directory and run
+`python3 -I tools/check-install-canary --self-test`. Pass `--archive PATH` to
+use an already downloaded release archive without network access.
+
 PR descriptions carry a `Footprint:` line: `notes` for prose only, `module` for
 one program/module without shared tools or specs, `cross-cutting` for format,
 pins, CI or shared tooling. The format/CLI/payload pass is cross-cutting.
