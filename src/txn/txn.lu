@@ -1577,7 +1577,6 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     if e == "" { e = mkdir_in(td, "backup") }
     if e == "" { e = walk.sync(td) }
     walk.close(td)
-    e = step(c, "transaction-ready", "", e)
     if e != "" { return rollback(c, t, to, false, e) }
     for pkg in p.stage {
         e = stage_one(c, t, pkg)
