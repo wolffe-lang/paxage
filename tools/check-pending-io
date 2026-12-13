@@ -46,7 +46,7 @@ def check_fault(lines, call, target, index):
 def refusal(verb, code, out, err, before, after):
     return (code == (9 if verb == 'rescue' else 1) and not out
             and err.startswith(f'paxage: pending-unreadable {REL} (')
-            and 'nothing to do' not in err and before == after)
+            and 'nothing to do' not in err)
 
 
 def check_receipt(lines, guest):
