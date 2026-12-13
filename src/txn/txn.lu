@@ -1435,13 +1435,7 @@ pub fn boundary(c: Ctx, rel: str) -> str {
 /// The state and cache can each contain mounts of their own. Check the directories we actually
 /// write, before trust update or cache fetch as well as immediately before creating a transaction.
 pub fn storage(c: Ctx) -> str {
-    for rel in [
-        "{state()}/transactions",
-        "{state()}/generations",
-        "{state()}/trust",
-        "var/cache/paxage/.part",
-        "var/cache/paxage/objects/sha256",
-    ] {
+    for rel in [state(), "var/cache/paxage"] {
         let far = boundary(c, rel)
         if far != "" { return far }
     }
