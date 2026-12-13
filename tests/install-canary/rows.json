@@ -8,7 +8,7 @@
     {"row": "missing-object", "repository": "baseline", "mutation": "drop-payload", "spec": "alpha=1-1", "diagnostic": "target-file"},
     {"row": "failed-install", "repository": "baseline", "mutation": "none", "spec": "alpha=99-1", "diagnostic": "unsatisfiable"}
   ],
-  "program": "#!/bin/sh\nprintf 'sample 1.0\\n'\n",
-  "broken_program": "#!/bin/sh\nprintf 'sample 1.0\\n'\nexit 42\n",
+  "program": "#!/bin/sh\nprintf 'sample 1.0\\nlicense line\\n'\n",
+  "broken_program": "#!/bin/sh\nprintf 'sample 1.0\\nlicense line\\n'\nexit 42\n",
   "version_output": "sample 1.0"
 }
