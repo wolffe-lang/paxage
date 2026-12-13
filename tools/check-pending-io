@@ -58,6 +58,29 @@ def check_receipt(lines, guest):
         raise ValueError(f'incomplete guest receipt: {names!r} {done!r}')
 
 
+def check_trials(guest, historical, failed):
+    verbs = ['rescue'] if historical else [
+        'rescue', 'status', 'verify', 'install', 'remove', 'upgrade', 'autoremove', 'trust']
+    calls = {'openat': ROWS[0], 'getdents64': ROWS[1]}
+    seen, red = [], set()
+    for line in guest:
+        if not line.startswith('GUEST fault '):
+            continue
+        m = re.fullmatch(r'GUEST fault (openat|getdents64) (\w+) dev=\d+ ino=[1-9]\d* '
+                         r'ordinal=[1-9]\d* EIO=1 exit=(-?\d+) unchanged=([01]) accepted=([01])', line)
+        if not m:
+            raise ValueError(f'invalid fault receipt: {line}')
+        call, verb, code, unchanged, accepted = m.groups()
+        seen.append((call, verb))
+        if accepted == '0':
+            red.add(calls[call])
+        elif code != ('9' if verb == 'rescue' else '1') or unchanged != '1':
+            raise ValueError(f'inconsistent fault receipt: {line}')
+    if (Counter(seen) != Counter((c, v) for c in calls for v in verbs)
+            or red != set(failed).intersection(calls.values())):
+        raise ValueError(f'incomplete or inconsistent fault matrix: {seen!r} {red!r}')
+
+
 def identity(path):
     st = path.lstat()
     return st.st_dev, st.st_ino
@@ -177,6 +200,7 @@ def main():
         shutil.rmtree(work)
     lines, markers, _ = pc['boot']('pending-io', job, args.vm, scratch=True, extra=extra, timeout=600)
     check_receipt(lines, markers)
+    check_trials(markers, args.historical, pc['FAILED'])
     if pc['guest_json'](markers, 'GUEST binaries ') != [bins]:
         raise ValueError('guest binary digest mismatch')
     print('pending binaries ' + str(bins))
