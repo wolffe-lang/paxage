@@ -1482,6 +1482,29 @@ fn same_filesystem(c: Ctx, p: Plan) -> str {
     ""
 }
 
+/// Undo removes these names, even when an operation never started. Reserve
+/// both the forward and inverse names before writing the transaction.
+fn temporary_room(c: Ctx, ops: List[intent.Op], t: str, to: int) -> str {
+    for path in ["{state()}/current.{t}", "{state()}/generations/{to}"] {
+        if walk.look_path(c.root, path, false).kind != "absent" {
+            return "temporary-conflict {path}"
+        }
+    }
+    var planned = Map[str, int]()
+    for o in ops { planned[o.path] = 1 }
+    for o in ops {
+        let parent = walk.parent_of(o.path)
+        for leaf in [".paxage-{t}-{o.index}", ".paxage-{t}-u{o.index}"] {
+            let path = walk.join(parent, leaf)
+            let used = planned[path] else 0
+            if used != 0 || walk.look_path(c.root, path, false).kind != "absent" {
+                return "temporary-conflict {path}"
+            }
+        }
+    }
+    ""
+}
+
 /// Space and inodes for backups, staged payloads, new files and the records, with
 /// 1 MiB of headroom; refused before the first durable step.
 fn capacity(c: Ctx, p: Plan) -> str {
@@ -1515,6 +1538,8 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     }
     let boundary_error = same_filesystem(c, p)
     if boundary_error != "" { return Done { generation: -1, error: boundary_error } }
+    let conflict = temporary_room(c, p.ops, t, to)
+    if conflict != "" { return Done { generation: -1, error: conflict } }
     var room = capacity(c, p)
     room = step(c, "capacity", "", room)
     if room != "" { return Done { generation: -1, error: room } }
