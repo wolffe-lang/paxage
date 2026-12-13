@@ -1,5 +1,37 @@
 #!/usr/bin/env python3
-"""Live install canary, with the workflow operations specified by offline rows."""
+"""Install, verify and remove a public package in a private, disposable root."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import runpy
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+CHECKOUT = Path(__file__).resolve().parent.parent
+REPO = 'https://pkg.lupp.us/pax/'
+ROOT_PIN = 'c770e228533144c436ae8e5ee8d62de0a74f56c5bf9e7aade0259701b7b2b0f3'
+RELEASE = '0.2.2'
+# GitHub release asset digests, not fetched checksum sidecars.
+CLIENTS = {
+    ('Darwin', 'arm64'): ('aarch64-apple-darwin', 'd221e7d4245939dc8655acffab8199e71f795b5953756805db31c549824b6cec'),
+    ('Linux', 'x86_64'): ('x86_64-unknown-linux-gnu', '741b8dee5d65769cacf0f7e396418b4e36b047c06c15f7d4a3e87758c447b3a2'),
+}
+# Same public certificate bundle as First Package and the metadata canary.
+CA_URL = 'https://curl.se/ca/cacert-2026-10-20.pem'
+CA_PEM = '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe'
+CA_DER = '7a713f238d42397d0360c7f8523d45bedee6824f583372d6afd96a129ea5c1f1'
+ARCH, SLOT = 'x86_64', 'default'
+PACKAGE, VERSION, BANNER = 'molt', '0.1.0-1', 'molt 0.1.0'
+STATE, CACHE = 'var/lib/paxage', 'var/cache/paxage'
 
 
 class Failure(Exception):
@@ -8,9 +40,239 @@ class Failure(Exception):
         super().__init__(detail)
 
 
-def pending(*args, **kwargs):
-    raise NotImplementedError('install canary operation not implemented')
+def checked(argv, env, stage, timeout=60):
+    try:
+        result = subprocess.run(argv, env=env, cwd=env['HOME'], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, errors='replace', timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Failure(stage, str(exc)) from exc
+    if result.returncode:
+        raise Failure(stage, f'exit={result.returncode} stdout={result.stdout[-1500:]!r} stderr={result.stderr[-1500:]!r}')
+    return result.stdout
 
 
-init_root = assert_status = tree = install = authenticated_inventory = pending
-verify = remove = assert_clean = checked_pin = verify_binary = exercise = pending
+def checked_file(path, digest, length, stage):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or (length is not None and info.st_size != length):
+        raise Failure(stage, f'{path.name}: not a regular file of the expected length ({length})')
+    with path.open('rb') as raw:
+        actual = hashlib.file_digest(raw, 'sha256').hexdigest()
+    if actual != digest:
+        raise Failure(stage, f'{path.name}: sha256={actual}, expected {digest}')
+
+
+def checked_pin(path, digest, length=None):
+    checked_file(path, digest, length, 'pin')
+
+
+def download(url, path, env):
+    checked(['curl', '--disable', '--proto', '=https', '--proto-redir', '=https', '--fail', '--silent',
+             '--show-error', '--location', '--max-time', '90', '--max-filesize', '16777216',
+             '--output', path, url], env, 'download', timeout=100)
+
+
+def release_client(work, env, archive):
+    target, digest = CLIENTS[platform.system(), platform.machine()]
+    stem = f'paxage-{RELEASE}-{target}'
+    if archive is None:
+        download_dir = work / 'release'
+        download_dir.mkdir()
+        archive = download_dir / f'{stem}.tar.gz'
+        download(f'https://github.com/wolffe-lang/paxage/releases/download/v{RELEASE}/{archive.name}', archive, env)
+    checked_pin(archive, digest)
+    client = work / 'pxg'
+    # Read only the expected regular member; don't unpack archive paths or links.
+    with tarfile.open(archive, 'r:gz') as bundle:
+        member = bundle.getmember(f'{stem}/pxg')
+        if not member.isfile() or not 0 < member.size <= 16 * 1024 * 1024:
+            raise Failure('release', 'missing or invalid pxg archive member')
+        with bundle.extractfile(member) as source, client.open('xb') as output:
+            shutil.copyfileobj(source, output)
+    client.chmod(0o700)
+    banner = checked([client, '--version'], env, 'release').strip()
+    if not banner.startswith(f'paxage {RELEASE} (pxg;'):
+        raise Failure('release', f'unexpected client version: {banner!r}')
+    print(f'PASS install-canary-client {target} sha256={digest} {banner}', flush=True)
+    return client
+
+
+def tls_bundle(work, env):
+    pem = work / 'cacert.pem'
+    download(CA_URL, pem, env)
+    checked_pin(pem, CA_PEM)
+    certs = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', pem.read_text(), re.S)
+    if len(certs) != 118:
+        raise Failure('tls-roots', f'unexpected CA count {len(certs)}')
+    der = work / 'ca-roots.der'
+    der.write_bytes(b''.join(ssl.PEM_cert_to_DER_cert(cert) for cert in certs))
+    checked_pin(der, CA_DER)
+    return der
+
+
+def init_root(pxg, root, repo, pin, env, *, now=None):
+    root.mkdir(mode=0o700)
+    args = [pxg, 'init', '--root', root, '--repo', repo, '--pinned-root', pin, '--arch', ARCH, '--slot', SLOT]
+    if now is not None:  # fixture time only
+        args.extend(['--now', now])
+    return checked(args, env, 'init')
+
+
+def install(pxg, root, spec, env, *, now=None, tls_roots=None):
+    args = [pxg, 'install', '--root', root, spec]
+    if tls_roots is not None:
+        args.extend(['--tls-roots', tls_roots])
+    if now is not None:  # fixture time only
+        args.extend(['--now', now])
+    return checked(args, env, 'install', timeout=240)
+
+
+def assert_status(pxg, root, env, generation, packages):
+    status = json.loads(checked([pxg, 'status', '--root', root, '--json'], env, 'status'))
+    expected = dict(generation=generation, pending='', ownership='logical', packages=packages,
+                    residuals=[], proposals=[], accounts=[], pending_actions=[])
+    if status != expected:
+        raise Failure('status', f'expected {expected!r}, got {status!r}')
+
+
+def authenticated_inventory(pxg, root, name, version, env):
+    # Install must have succeeded first. Follow its accepted trust generation,
+    # not a separate unhashed web request or an arbitrary cached targets file.
+    trust = root / STATE / 'trust'
+    generation = json.loads((trust / 'current').read_text())['generation']
+    if type(generation) is not int or generation < 1:
+        raise Failure('targets', 'no accepted trust generation')
+    signed = json.loads((trust / f'g{generation}' / 'targets.json').read_text())['signed']
+    objects = []
+    for kind, suffix in (('manifest', 'manifest'), ('payload', 'payload.tar')):
+        logical = f'{name}-{version}.{suffix}'
+        obj = signed['targets'][logical]
+        digest, length = obj['hashes']['sha256'], obj['length']
+        identity = dict(kind=kind, name=name, version=version, architecture=ARCH)
+        if obj['custom'] != identity or not re.fullmatch('[0-9a-f]{64}', digest) or type(length) is not int or length < 0:
+            raise Failure('targets', f'invalid signed target record for {logical}')
+        path = root / CACHE / 'objects/sha256' / digest
+        checked_file(path, digest, length, 'targets')
+        objects.append((path, length))
+        print(f'PASS install-canary-signed-target targets={signed["version"]} {logical} sha256={digest} length={length}',
+              flush=True)
+    (manifest, _), (payload, length) = objects
+    return json.loads(checked([pxg, 'list-payload', payload, '--length', str(length), '--manifest', manifest, '--json'],
+                              env, 'inventory'))
+
+
+def verify_binary(path, entry):
+    if entry['type'] != 'file' or not path.lstat().st_mode & stat.S_IXUSR:
+        raise Failure('installed-bytes', f'{path.name}: expected an executable regular file')
+    checked_file(path, entry['sha256'], entry['length'], 'installed-bytes')
+
+
+def assert_linux_elf(path):
+    with path.open('rb') as handle:
+        header = handle.read(64)
+    if (len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01'
+            or header[16:18] not in (b'\x02\0', b'\x03\0') or header[18:20] != b'\x3e\0'):
+        raise Failure('binary-format', f'{path.name}: not an x86-64 ELF executable')
+
+
+def exercise(path, expected, env):
+    result = checked([path, '--version'], env, 'execute', timeout=15).strip()
+    if result != expected:
+        raise Failure('execute', f'expected {expected!r}, got {result!r}')
+    return result
+
+
+def verify(pxg, root, env):
+    return checked([pxg, 'verify', '--root', root], env, 'verify')
+
+
+def remove(pxg, root, name, env):
+    return checked([pxg, 'remove', '--root', root, name], env, 'remove')
+
+
+def tree(root):
+    """Snapshot the visible tree without following links or descending into client state."""
+    paths = {}
+
+    def visit(directory):
+        for path in directory.iterdir():
+            relative = path.relative_to(root).as_posix()
+            mode = path.lstat().st_mode
+            paths[relative] = mode
+            if stat.S_ISDIR(mode) and relative not in (STATE, CACHE):
+                visit(path)
+
+    visit(root)
+    return paths
+
+
+def assert_clean(root, baseline):
+    actual = tree(root)
+    if actual != baseline:
+        changed = sorted(k for k in actual.keys() | baseline.keys() if actual.get(k) != baseline.get(k))
+        raise Failure('clean-root', f'paths differ from initialized root: {changed[:20]!r}')
+
+
+def live(pxg, work, env):
+    pin = CHECKOUT / 'ci/canary-root.json'
+    checked_pin(pin, ROOT_PIN, 2305)
+    roots = tls_bundle(work, env)
+    root = work / 'root'
+    init_root(pxg, root, REPO, pin, env)
+    assert_status(pxg, root, env, 0, [])
+    baseline = tree(root)
+    print(install(pxg, root, f'{PACKAGE}={VERSION}', env, tls_roots=roots).strip(), flush=True)
+    assert_status(pxg, root, env, 1, [dict(name=PACKAGE, version=VERSION, arch=ARCH, slot=SLOT, reason='explicit')])
+    print(f'PASS install-canary-install {PACKAGE}={VERSION} generation=1 ownership=logical', flush=True)
+    print(verify(pxg, root, env).strip(), flush=True)
+    inventory = authenticated_inventory(pxg, root, PACKAGE, VERSION, env)
+    binary = root / 'bin' / PACKAGE
+    entries = [entry for entry in inventory if entry['path'] == f'bin/{PACKAGE}']
+    if len(entries) != 1 or not stat.S_ISDIR(binary.parent.lstat().st_mode):
+        raise Failure('installed-bytes', f'no unique installed inventory entry for bin/{PACKAGE}')
+    entry = entries[0]
+    verify_binary(binary, entry)
+    assert_linux_elf(binary)
+    print(f'PASS install-canary-installed-bytes bin/{PACKAGE} sha256={entry["sha256"]} length={entry["length"]}', flush=True)
+    if platform.system() == 'Linux':
+        result = exercise(binary, BANNER, env)
+        print(f'PASS install-canary-execute {result}', flush=True)
+    else:
+        print('SKIP install-canary-execute reason=the public package is an x86-64 Linux ELF, not a macOS executable', flush=True)
+    print(remove(pxg, root, PACKAGE, env).strip(), flush=True)
+    assert_status(pxg, root, env, 2, [])
+    assert_clean(root, baseline)
+    print('PASS install-canary-clean-root generation=2 no packages or leftover paths', flush=True)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--self-test', action='store_true', help='run against recorded repositories, not the live repository')
+    parser.add_argument('--archive', type=Path, help='use this local release archive, still checking its pinned digest')
+    options = parser.parse_args()
+    os.umask(0o077)
+    try:
+        if os.geteuid() == 0:
+            raise Failure('setup', 'run as an ordinary user, not as root')
+        if (platform.system(), platform.machine()) not in CLIENTS:
+            raise Failure('setup', f'unsupported host: {platform.system()} {platform.machine()}')
+        # The runner sets TMPDIR to a directory on its working filesystem.
+        with tempfile.TemporaryDirectory(prefix='install-canary.') as temp:
+            work = Path(temp).resolve()
+            home = work / 'home'
+            home.mkdir()
+            env = dict(HOME=str(home), TMPDIR=str(work), PATH='/usr/bin:/bin', SHELL='/bin/sh', LC_ALL='C')
+            pxg = release_client(work, env, options.archive)
+            if options.self_test:
+                rows = runpy.run_path(str(CHECKOUT / 'tests/install-canary/check.py'))
+                return rows['run_rows'](sys.modules[__name__], pxg, work, env)
+            return live(pxg, work, env)
+    except Failure as exc:
+        print(f'FAIL install-canary-{exc.stage} {exc}', flush=True)
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as exc:
+        print(f'FAIL install-canary-data {type(exc).__name__}: {exc}', flush=True)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
