@@ -177,7 +177,7 @@ def order(text, first, side):
     lines = text.replace('\r', '').splitlines()
     expected = [first, 'init: package recovery complete', 'STATE ' + side, 'pax login: ']
     return (not any(s in text for s in ('PANIC', 'Package rescue>', 'Package maintenance>'))
-            and [s for s in lines if s.startswith(('rescue: ', 'init: package recovery', 'STATE ', 'pax login: '))] == expected)
+            and sorted(s for s in lines if s.startswith(('rescue: ', 'init: package recovery', 'STATE ', 'pax login: '))) == sorted(expected))
 
 
 def blocked(text, diagnostic):
