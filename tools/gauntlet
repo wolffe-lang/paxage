@@ -81,6 +81,7 @@ else
   echo 'SKIP transactions-privileged reason=no root route here (not root, no CI sudo, no container engine and image); owners stay logical'
 fi
 step pending-io-oracle python3 -I tests/pending-io.py
+step multivolume-oracle python3 -I tests/multivolume.py
 step powercut-inputs python3 -I tests/powercut-payload.py
 step powercut-host python3 -I tools/check-powercut --host
 if vm_why=$(python3 -I tools/check-powercut --available); then
