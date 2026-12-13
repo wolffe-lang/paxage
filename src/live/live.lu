@@ -1,0 +1,250 @@
+//! The installed PAX boot contract. Only PID 1's volatile phase record can
+//! distinguish early recovery and authenticated maintenance from normal boot.
+//! The administrator and quiescent mount layout are trusted, not package paths.
+
+use walk
+use qualify
+use payload
+use schema
+use intent
+use std.str as text
+
+const CLIENT: str = "bin/pxg"
+
+const RESCUER: str = "usr/lib/pax-recovery/pxg"
+
+pub fn boot_word(line: str) -> bool {
+    for word in line.words() { if word == "pax.maintenance=pxg" { return true } }
+    false
+}
+
+/// Compare with the only two canonical encodings, including the final LF.
+pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bool) -> bool {
+    if line == "recovering-v1 {dev} {ino}\n" {
+        return verb == "rescue" && exe == "/{RESCUER}"
+    }
+    if !maintenance || exe != "/{CLIENT}" || line != "maintenance-v1 {dev} {ino}\n" { return false }
+    verb == "init" ||
+        verb == "install" ||
+        verb == "remove" ||
+        verb == "status" ||
+        verb == "verify" ||
+        verb == "rescue"
+}
+
+pub fn private_phase(links: int, uid: int, mode: int, dev: int, runtime: int, root: int) -> bool {
+    links == 1 && uid == 0 && mode == 384 && dev == runtime && runtime != root
+}
+
+fn phase_bytes(fd: int) -> str {
+    var data = List[byte]()
+    loop {
+        let chunk = fs_read_chunk(fd, 129) else |e| match e {
+            eof => { break },
+            io => { return "" },
+        }
+        if chunk.len == 0 { break }
+        if data.len + chunk.len > 128 { return "" }
+        for b in chunk { (mut data).push(b) }
+    }
+    str_from_utf8(data) else ""
+}
+
+fn read_phase(r: walk.Root) -> str {
+    let runtime = walk.look_path(r, "run", false)
+    if runtime.kind != "dir" || runtime.uid != 0 || runtime.mode & 18 != 0 || runtime.dev == r.dev {
+        return ""
+    }
+    let fs = fs_statfs("/run") else |_| { return "" }
+    if fs[10] != 16914836 { return "" }
+    let mounts = fs_read_text("/proc/self/mounts") else |_| { return "" }
+    var found = false
+    for line in text.split(mounts, "\n") {
+        let f = text.split(line, " ")
+        if f.len > 2 && f[1] == "/run" {
+            if found || f[2] != "tmpfs" { return "" }
+            found = true
+        }
+    }
+    if !found { return "" }
+    let d = walk.dir(r, "run/pxg")
+    if d.error != "" { return "" }
+    defer walk.close(d)
+    let dir = fs_fstat_record(d.fd) else |_| { return "" }
+    if d.devs[0] != runtime.dev ||
+        d.inos[0] != runtime.ino ||
+        dir[9] != runtime.dev ||
+        dir[6] != 0 ||
+        dir[4] != 448 {
+        return ""
+    }
+    let file = walk.look(r, d, "phase", false)
+    if file.kind != "file" ||
+        !private_phase(file.nlink, file.uid, file.mode, file.dev, runtime.dev, r.dev) {
+        return ""
+    }
+    let fd = fs_open_at(d.fd, "phase", 21, 0) else |_| { return "" }
+    defer fs_close(fd) else |_| {}
+    let held = fs_fstat_record(fd) else |_| { return "" }
+    if held[0] != 0 ||
+        held[9] != file.dev ||
+        held[10] != file.ino ||
+        held[1] != file.length ||
+        !private_phase(held[5], held[6], held[4], held[9], runtime.dev, r.dev) {
+        return ""
+    }
+    let line = phase_bytes(fd)
+    let again = walk.look_path(r, "run/pxg/phase", false)
+    if line.len != file.length || again.dev != file.dev || again.ino != file.ino { return "" }
+    line
+}
+
+/// Require ordinary root-owned directories, never a link or a nested mount.
+pub fn safe_dir(r: walk.Root, path: str) -> bool {
+    let d = walk.dir(r, path)
+    if d.error != "" { return false }
+    defer walk.close(d)
+    if walk.cross_device(r, d) != "" { return false }
+    let st = fs_fstat_record(d.fd) else |_| { return false }
+    st[6] == 0 && st[4] & 18 == 0
+}
+
+fn executable(r: walk.Root, file: walk.Ident) -> bool {
+    file.kind == "file" &&
+        file.uid == 0 &&
+        file.gid == 0 &&
+        file.mode == 493 &&
+        file.nlink == 1 &&
+        file.dev == r.dev &&
+        file.length > 0
+}
+
+fn pair(r: walk.Root) -> bool {
+    for dir in ["bin", "usr", "usr/lib", "usr/lib/pax-recovery"] {
+        if !safe_dir(r, dir) { return false }
+    }
+    let client = walk.look_path(r, CLIENT, true)
+    let helper = walk.look_path(r, RESCUER, true)
+    if !executable(r, client) || !executable(r, helper) || client.ino == helper.ino { return false }
+    client.sha256 != "" && client.sha256 == helper.sha256
+}
+
+/// Recheck the held device, active journal and current boot phase, also under
+/// the writer lock. An image that only has a new binary gets no permission.
+pub fn recheck(r: walk.Root, verb: str) -> str {
+    if r.path != "/" { return "" }
+    let uid = os_euid() else -1
+    if os_name() != "pax" || uid != 0 || !safe_dir(r, "") { return "live-root-unsupported" }
+    let root = fs_stat("/") else |_| { return "live-root-unsupported" }
+    if root[9] != r.dev || root[10] != r.ino { return "live-root-unsupported" }
+    let raw = fs_read_link("/proc/self/exe") else |_| { return "live-root-unsupported" }
+    let exe = str_from_utf8(raw) else |_| { return "live-root-unsupported" }
+    let cmdline = fs_read_text("/proc/cmdline") else |_| { return "live-root-unsupported" }
+    if !phase(read_phase(r), r.dev, r.ino, exe, verb, boot_word(cmdline)) {
+        return "live-root-unsupported"
+    }
+    let proof = qualify.root("/")
+    if proof.error != "" { return proof.error }
+    if proof.kind != "journalled" { return "live-root-unsupported" }
+    ""
+}
+
+/// The recovery program can restore the disk without the ordinary client.
+/// Before any new package changes, the two independent copies must agree.
+pub fn admit(r: walk.Root, requested: str, verb: str) -> str {
+    let root = fs_stat("/") else |_| { return "root-stat" }
+    if r.path != "/" {
+        if root[9] == r.dev && root[10] == r.ino { return "live-root-unsupported" }
+        return ""
+    }
+    if requested != "/" { return "live-root-unsupported" }
+    let guard = recheck(r, verb)
+    if guard != "" { return guard }
+    if verb == "init" || verb == "install" || verb == "remove" {
+        if !pair(r) { return "live-root-pair" }
+    }
+    ""
+}
+
+/// Local transport stores a canonical absolute directory, not a URL.
+pub fn local_origin(path: str) -> bool {
+    path.len > 1 && path.starts_with("/") && schema.path(path[1..])
+}
+
+fn parent(path: str) -> bool {
+    path == "bin" || path == "etc" || path == "usr" || path == "usr/lib"
+}
+
+/// Only an unchanged declaration of an existing shared ancestor is allowed.
+pub fn mutable(path: str) -> bool {
+    if !payload.allowed_path(path) || parent(path) { return false }
+    for protected in [
+        CLIENT,
+        "usr/lib/pax-recovery",
+        "bin/init",
+        "bin/login",
+        "bin/passwd",
+        "bin/su",
+        "bin/sudo",
+        "bin/pax-install",
+        "bin/pax-boot",
+        "bin/pax-upgrade",
+        "bin/pax-boot-status",
+        "usr/lib/pax-boot",
+        "usr/lib/pax-install",
+        "usr/lib/pax-upgrade",
+        "usr/lib/limine",
+        "usr/lib/modules",
+        "etc/pax-run",
+        "etc/pax-login",
+        "etc/pax-install",
+        "etc/pax-boot.d",
+        "etc/fstab",
+        "etc/login.defs",
+        "etc/shrc",
+        "etc/passwd",
+        "etc/group",
+        "etc/shadow",
+        "etc/gshadow",
+        "etc/sudoers",
+        "etc/sudoers.d",
+    ] {
+        if path == protected || path.starts_with("{protected}/") { return false }
+    }
+    true
+}
+
+fn target_path(path: str, target: str) -> str {
+    if !payload.safe_link(path, target) { return "" }
+    var parts = walk.components(walk.parent_of(path))
+    for part in text.split(target, "/") {
+        if part == ".." {
+            let _removed = (mut parts).pop() else |_| { return "" }
+        } else if part != "." {
+            (mut parts).push(part)
+        }
+    }
+    text.join("/", parts)
+}
+
+pub fn allowed(path: str, kind: str, mode: int, target: str) -> bool {
+    if mode < 0 || mode > 511 { return false }
+    if kind == "dir" && parent(path) { return true }
+    if !mutable(path) { return false }
+    if kind == "link" || kind == "hardlink" { return mutable(target) }
+    if kind == "symlink" { return mutable(target_path(path, target)) }
+    true
+}
+
+/// Include inverse records, generated proposals and implicit removals. Only
+/// package data and configuration, not arbitrary rollbacks of boot policy.
+pub fn changes(ops: List[intent.Op]) -> str {
+    for o in ops {
+        if !mutable(o.path) ||
+            !allowed(o.path, o.old.kind, o.old.mode, o.old.target) ||
+            !allowed(o.path, o.new.kind, o.new.mode, o.new.target) {
+            return "live-root-policy {o.path}"
+        }
+    }
+    ""
+}
