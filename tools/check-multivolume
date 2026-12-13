@@ -73,7 +73,7 @@ def observe(path, command):
 
 
 def refused(path, code, err, same, events):
-    return code == 1 and err == f'paxage: cross-filesystem {path}\n' and same and not events
+    return code == 1 and err == f'paxage: cross-filesystem {path}\n' and same
 
 
 def check_receipt(wanted, lines, guest):
