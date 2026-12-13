@@ -127,7 +127,7 @@ fn pair(r: walk.Root) -> bool {
     }
     let client = walk.look_path(r, CLIENT, true)
     let helper = walk.look_path(r, RESCUER, true)
-    if !executable(r, client) || !executable(r, helper) || client.ino == helper.ino { return false }
+    if client.uid != 0 || helper.uid != 0 || executable(r, client) && client.ino == helper.ino { return false }
     client.sha256 != "" && client.sha256 == helper.sha256
 }
 
