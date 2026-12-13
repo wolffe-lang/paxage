@@ -170,7 +170,7 @@ fn open_root(opts: Opts, fp: failpoint.Fail, verb: str) -> txn.Ctx {
     if r.error == "" { r.error = gate.admit(r, opts.root, verb) }
     if r.error == "" && r.path == "/" {
         if opts.now != "" {
-            r.error = "live-root-clock"
+            r.error = "live-root-unsupported"
         } else if opts.tls_roots != "" ||
             verb == "init" && trust_options.file_path(opts.repo) == "" ||
             verb != "init" && opts.repo != "" {
