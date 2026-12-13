@@ -1561,7 +1561,7 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     let conflict = temporary_room(c, p.ops, t, to)
     if conflict != "" { return Done { generation: -1, error: conflict } }
     let links = link_room(c, p.ops)
-    if links != "" { return Done { generation: -1, error: links } }
+    if links == "plant" { return Done { generation: -1, error: links } }
     var room = capacity(c, p)
     room = step(c, "capacity", "", room)
     if room != "" { return Done { generation: -1, error: room } }
