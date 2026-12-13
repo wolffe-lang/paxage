@@ -44,6 +44,21 @@ class Evidence(unittest.TestCase):
             with self.subTest(status=status, out=out, err=err, after=after):
                 self.assertFalse(judge('rescue', status, out, err, 'a', after))
 
+    def test_each_verb_must_have_its_own_fault_receipt(self):
+        verify = self.io['check_trials']
+        markers = [f'GUEST fault {call} rescue dev=77 ino=12 ordinal=1 EIO=1 exit=9 unchanged=1 accepted=1'
+                   for call in ('openat', 'getdents64')]
+        verify(markers, True, [])
+        verify([m.replace('exit=9', 'exit=0').replace('accepted=1', 'accepted=0') for m in markers],
+               True, self.io['ROWS'][:2])
+        for bad in (markers[:-1], markers + markers, [m.replace('EIO=1', 'EIO=0') for m in markers],
+                    [m.replace('exit=9', 'exit=0') for m in markers],
+                    [m.replace('unchanged=1', 'unchanged=0') for m in markers]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify(bad, True, [])
+        with self.assertRaises(ValueError):
+            verify(markers, False, [])
+
     def test_incomplete_or_duplicate_guest_receipt_is_not_a_pass(self):
         verify = self.io['check_receipt']
         rows = self.io['ROWS']
