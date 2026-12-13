@@ -1,0 +1,129 @@
+//! Live admission without a real machine root or a writable phase file.
+
+use live
+
+fn row(ok: bool, name: str) -> bool {
+    if ok { print("PASS {name}") } else { eprint("FAIL {name}") }
+    ok
+}
+
+fn main() -> int {
+    var ok = true
+    let session = "maintenance-v1 254 2\n"
+    let recovery = "recovering-v1 254 2\n"
+    let helper = "/usr/lib/pax-recovery/pxg"
+    let client = "/bin/pxg"
+    for verb in ["init", "install", "remove", "status", "verify", "rescue"] {
+        if !row(live.phase(session, 254, 2, client, verb, true), "LIVE-maintenance-{verb}") {
+            ok = false
+        }
+        if !row(
+            live.phase(recovery, 254, 2, helper, verb, false) == (verb == "rescue"),
+            "LIVE-recovery-{verb}",
+        ) {
+            ok = false
+        }
+    }
+    for verb in ["upgrade", "autoremove", "trust", "unknown"] {
+        if !row(!live.phase(session, 254, 2, client, verb, true), "LIVE-reject-{verb}") {
+            ok = false
+        }
+    }
+    if !row(!live.phase(session, 254, 2, client, "init", false), "LIVE-no-boot-word") { ok = false }
+    if !row(!live.phase(session, 254, 2, helper, "install", true), "LIVE-not-client") { ok = false }
+    if !row(!live.phase(recovery, 254, 2, client, "rescue", true), "LIVE-not-rescuer") {
+        ok = false
+    }
+    if !row(live.phase(recovery, 254, 2, helper, "rescue", true), "LIVE-recovery-before-auth") {
+        ok = false
+    }
+    if !row(!live.phase(session, 255, 2, client, "install", true), "LIVE-wrong-device") {
+        ok = false
+    }
+    if !row(!live.phase(session, 254, 3, client, "install", true), "LIVE-wrong-inode") {
+        ok = false
+    }
+    var index = 0
+    for text in [
+        "",
+        "maintenance-v1 254 2",
+        "maintenance-v1 0254 2\n",
+        "maintenance-v1 254 02\n",
+        "maintenance-v2 254 2\n",
+        "{session}{session}",
+        "{session}extra",
+        "maintenance-v1 254 2\r\n",
+    ] {
+        if !row(!live.phase(text, 254, 2, client, "install", true), "LIVE-malformed-{index}") {
+            ok = false
+        }
+        index += 1
+    }
+    if !row(
+        live.boot_word("quiet pax.maintenance=pxg root=/dev/vda rw\n") &&
+            !live.boot_word("quiet notpax.maintenance=pxg pax.maintenance=pxg2"),
+        "LIVE-boot-word",
+    ) {
+        ok = false
+    }
+    if !row(live.private_phase(1, 0, 384, 8, 8, 254), "LIVE-private-record") { ok = false }
+    if !row(
+        !live.private_phase(2, 0, 384, 8, 8, 254) &&
+            !live.private_phase(1, 1000, 384, 8, 8, 254) &&
+            !live.private_phase(1, 0, 420, 8, 8, 254) &&
+            !live.private_phase(1, 0, 384, 8, 9, 254) &&
+            !live.private_phase(1, 0, 384, 254, 254, 254),
+        "LIVE-private-record-refusals",
+    ) {
+        ok = false
+    }
+    for path in [
+        "bin/pxg",
+        "usr/lib/pax-recovery/pxg",
+        "usr/lib/pax-recovery/other",
+        "bin/init",
+        "bin/login",
+        "etc/pax-run",
+        "etc/pax-login",
+        "etc/fstab",
+        "etc/pax-boot.d/example",
+        "etc/passwd",
+        "etc/group",
+        "etc/shadow",
+        "etc/sudoers.d/example",
+        "usr/lib/pax-upgrade/run",
+        "etc/pax-boot.d/pax-upgrade",
+    ] {
+        if !row(!live.allowed(path, "file", 420, ""), "LIVE-reserve-{path}") { ok = false }
+    }
+    if !row(
+        live.allowed("usr/share/leaf", "file", 420, "") &&
+            live.allowed("etc/leaf.conf", "file", 384, ""),
+        "LIVE-ordinary",
+    ) {
+        ok = false
+    }
+    if !row(
+        live.allowed("etc", "dir", 493, "") && !live.mutable("etc"),
+        "LIVE-parent-declare-only",
+    ) {
+        ok = false
+    }
+    if !row(
+        !live.allowed("usr/bin/view", "symlink", 0, "../../bin/pxg") &&
+            !live.allowed("usr/share/copy", "hardlink", 493, "bin/init"),
+        "LIVE-reserved-link",
+    ) {
+        ok = false
+    }
+    if !row(!live.allowed("usr/bin/demo", "file", 2541, ""), "LIVE-defer-set-id") { ok = false }
+    if !row(
+        live.local_origin("/mnt/packages") &&
+            !live.local_origin("https://example.invalid") &&
+            !live.local_origin("/mnt/../other"),
+        "LIVE-local-origin",
+    ) {
+        ok = false
+    }
+    if ok { 0 } else { 1 }
+}
