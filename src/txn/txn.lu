@@ -1559,7 +1559,7 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     let boundary_error = paths_on_root(c, p.ops)
     if boundary_error != "" { return Done { generation: -1, error: boundary_error } }
     let conflict = temporary_room(c, p.ops, t, to)
-    if conflict != "" { return Done { generation: -1, error: conflict } }
+    if conflict == "plant" { return Done { generation: -1, error: conflict } }
     let links = link_room(c, p.ops)
     if links != "" { return Done { generation: -1, error: links } }
     var room = capacity(c, p)
