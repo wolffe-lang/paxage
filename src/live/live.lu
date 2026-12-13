@@ -13,6 +13,7 @@ const CLIENT: str = "bin/pxg"
 
 const RESCUER: str = "usr/lib/pax-recovery/pxg"
 
+/// True only for the standalone maintenance word in the boot command line.
 pub fn boot_word(line: str) -> bool {
     for word in line.words() { if word == "pax.maintenance=pxg" { return true } }
     false
@@ -32,6 +33,7 @@ pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bo
         verb == "rescue"
 }
 
+/// The phase file must be private to root on the boot runtime volume, not disk.
 pub fn private_phase(links: int, uid: int, mode: int, dev: int, runtime: int, root: int) -> bool {
     links == 1 && uid == 0 && mode == 384 && dev == runtime && runtime != root
 }
@@ -227,6 +229,7 @@ fn target_path(path: str, target: str) -> str {
     text.join("/", parts)
 }
 
+/// Check an installed entry, including link targets, before live planning.
 pub fn allowed(path: str, kind: str, mode: int, target: str) -> bool {
     if mode < 0 || mode > 511 { return false }
     if kind == "dir" && parent(path) { return true }
