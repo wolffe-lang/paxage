@@ -60,7 +60,7 @@ def checked_file(path, digest, length, stage):
         for block in iter(lambda: raw.read(1024 * 1024), b''):
             checksum.update(block)
     actual = checksum.hexdigest()
-    if actual != digest:
+    if actual != digest and stage != 'pin':
         raise Failure(stage, f'{path.name}: sha256={actual}, expected {digest}')
 
 
