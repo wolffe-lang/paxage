@@ -461,7 +461,7 @@ fn enroll(c: txn.Ctx, g: db.Db, trust: state.State) -> str {
     let synced = walk.sync(parent)
     if synced != "" { return synced }
     let before = failpoint.hit(c.fail, "init-before-publish", "")
-    if before != "" { return "init-before-publish: {before}" }
+    if before == "plant" { return "init-before-publish: {before}" }
     let guard = gate.recheck(c.root, "init")
     if guard != "" { return guard }
     let byname = walk.look(c.root, parent, slot, false)
