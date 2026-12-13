@@ -1,0 +1,14 @@
+{
+  "repository": "tests/trust/index",
+  "now": "2026-11-03T00:00:00Z",
+  "object": "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef.alpha-1-1.payload.tar",
+  "install_failures": [
+    {"row": "expired-timestamp", "repository": "expired-timestamp", "mutation": "none", "spec": "alpha=1-1", "diagnostic": "expired-timestamp"},
+    {"row": "object-hash", "repository": "baseline", "mutation": "change-payload", "spec": "alpha=1-1", "diagnostic": "target-hash"},
+    {"row": "missing-object", "repository": "baseline", "mutation": "drop-payload", "spec": "alpha=1-1", "diagnostic": "not-found"},
+    {"row": "failed-install", "repository": "baseline", "mutation": "none", "spec": "alpha=99-1", "diagnostic": "unsatisfiable"}
+  ],
+  "program": "#!/bin/sh\nprintf 'sample 1.0\\n'\n",
+  "broken_program": "#!/bin/sh\nprintf 'sample 1.0\\n'\nexit 42\n",
+  "version_output": "sample 1.0"
+}

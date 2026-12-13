@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Live install canary, with the workflow operations specified by offline rows."""
+
+
+class Failure(Exception):
+    def __init__(self, stage, detail):
+        self.stage = stage
+        super().__init__(detail)
+
+
+def pending(*args, **kwargs):
+    raise NotImplementedError('install canary operation not implemented')
+
+
+init_root = assert_status = tree = install = authenticated_inventory = pending
+verify = remove = assert_clean = checked_pin = verify_binary = exercise = pending
