@@ -1171,10 +1171,9 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     }
     let guard = check_state(c)
     if guard != "" { return finish_open(o, 9, "rescue-unknown-state {guard}") }
-    o.cur = txn.current(c)
-    if o.cur.error != "" { return finish_open(o, 9, "rescue-ambiguous-generation ({o.cur.error})") }
-    o.g = txn.load(c, o.cur)
-    if o.g.error != "" { return finish_open(o, 9, "rescue-ambiguous-generation ({o.g.error})") }
+    // Even an idle or already committed root needs a complete generation.
+    load(mut o)
+    if o.error != "" { return finish_open(o, 9, "rescue-ambiguous-generation ({o.error})") }
     let pend = txn.pending(c)
     if pend.error != "" { return finish_open(o, 9, pend.error) }
     let waiting = pend.name
@@ -1187,7 +1186,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     }
     let t = waiting
     let n = intent.decimal(version.part(t, 1, t.len))
-    if !text.starts_with(t, "t") || n < 1 {
+    if t != "t{n}" || n < 1 {
         return finish_open(o, 9, "rescue-ambiguous-generation ({t})")
     }
     if o.cur.transaction == t && o.cur.generation == n {

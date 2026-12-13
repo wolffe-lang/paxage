@@ -920,7 +920,14 @@ pub fn installed(c: Ctx, g: db.Db) -> List[Pkg] {
             1048576,
         )
         var pkg = decode(bytes, p.reason)
-        if bytes.len == 0 || pkg.digest != p.manifest || pkg.name != p.name { pkg.name = "" }
+        if bytes.len == 0 ||
+            pkg.digest != p.manifest ||
+            pkg.name != p.name ||
+            pkg.version != p.version ||
+            pkg.arch != p.arch ||
+            pkg.slot != p.slot {
+            pkg.name = ""
+        }
         (mut out).push(pkg)
     }
     out
