@@ -1421,41 +1421,51 @@ fn rollback(c: Ctx, t: str, to: int, durable: bool, error: str) -> Done {
     Done { generation: -1, error: "{error}; rolled back" }
 }
 
-/// The nearest directory at or above rel that exists must lie on the root's own device (TRANSACTIONS X2). A mount
-/// below the root is another filesystem, with its own journal and free space, which the root's qualification and
-/// capacity check never covered. Returns "cross-filesystem PATH" for the first component on another device, else "".
-/// A bind mount of the same device passes. An error the walk itself reports is left to the step that needs the directory.
+/// Check every existing component, including the prefix the walk held before a missing child.
+/// A failed lookup other than absence cannot prove a safe destination. A same-device bind mount passes.
 pub fn boundary(c: Ctx, rel: str) -> str {
-    var at = rel
-    while at != "" {
-        let d = walk.dir(c.root, at)
-        if d.error == "" {
-            let far = walk.cross_device(c.root, d)
-            walk.close(d)
-            if far != "" { return "cross-filesystem {far}" }
-            return ""
-        }
-        if !walk.missing(d) { return "" }
-        at = walk.parent_of(at)
+    let d = walk.dir(c.root, rel)
+    let far = walk.cross_device(c.root, d)
+    walk.close(d)
+    if far != "" { return "cross-filesystem {far}" }
+    if walk.missing(d) { return "" }
+    d.error
+}
+
+/// The state and cache can each contain mounts of their own. Check the directories we actually
+/// write, before trust update or cache fetch as well as immediately before creating a transaction.
+pub fn storage(c: Ctx) -> str {
+    for rel in [
+        "{state()}/transactions",
+        "{state()}/generations",
+        "{state()}/trust",
+        "var/cache/paxage/.part",
+        "var/cache/paxage/objects/sha256",
+    ] {
+        let far = boundary(c, rel)
+        if far != "" { return far }
     }
     ""
 }
 
-/// The state, the cache and every directory the plan touches are held to the root's device before the first durable step.
+/// Check a changed directory itself as well as its parent, and both ends of a hard link.
 fn same_filesystem(c: Ctx, p: Plan) -> str {
-    for rel in [state(), "var/cache/paxage"] {
-        let far = boundary(c, rel)
-        if far != "" { return far }
-    }
+    let stored = storage(c)
+    if stored != "" { return stored }
     var seen = Map[str, int]()
     for o in p.ops {
-        let parent = walk.parent_of(o.path)
-        if parent == "" { continue }
-        let known = seen[parent] else -1
-        if known >= 0 { continue }
-        seen[parent] = 1
-        let far = boundary(c, parent)
-        if far != "" { return far }
+        var paths = [walk.parent_of(o.path)]
+        if o.old.kind == "dir" || o.new.kind == "dir" { (mut paths).push(o.path) }
+        if o.old.kind == "link" { (mut paths).push(walk.parent_of(o.old.target)) }
+        if o.new.kind == "link" { (mut paths).push(walk.parent_of(o.new.target)) }
+        for path in paths {
+            if path == "" { continue }
+            let known = seen[path] else -1
+            if known >= 0 { continue }
+            seen[path] = 1
+            let far = boundary(c, path)
+            if far != "" { return far }
+        }
     }
     ""
 }
