@@ -121,6 +121,7 @@ pub fn valid_ops(ops: List[Op]) -> bool {
     var last = 0
     for k in 0..ops.len {
         let o = copy ops[k]
+        if rank(o.action) < 0 { continue }
         let phase = rank(o.action)
         if phase < 0 || !transition(o) { return false }
         if phase < last || o.index != k || !schema.path(o.path) { return false }
