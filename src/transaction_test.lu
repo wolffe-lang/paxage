@@ -86,19 +86,27 @@ fn main() -> int {
     if !row(same(intent.render(back), bytes), "X5-intent-canonical") { ok = false }
     var mismatch = sample()
     mismatch.ops[0].action = "mkdir"
-    if !row(intent.parse(intent.render(mismatch)).error != "", "X5-intent-action-kind") { ok = false }
+    if !row(intent.parse(intent.render(mismatch)).error != "", "X5-intent-action-kind") {
+        ok = false
+    }
     var no_backup = sample()
     no_backup.ops[0].backup = false
-    if !row(intent.parse(intent.render(no_backup)).error != "", "X5-intent-backup-required") { ok = false }
+    if !row(intent.parse(intent.render(no_backup)).error != "", "X5-intent-backup-required") {
+        ok = false
+    }
     var bad_path = sample()
     bad_path.ops[0].path = "usr//share"
     if !row(intent.parse(intent.render(bad_path)).error != "", "X5-intent-path") { ok = false }
     var bad_link = sample()
     bad_link.ops[1].new.target = ""
-    if !row(intent.parse(intent.render(bad_link)).error != "", "X5-intent-link-source") { ok = false }
+    if !row(intent.parse(intent.render(bad_link)).error != "", "X5-intent-link-source") {
+        ok = false
+    }
     var bad_db = sample()
     bad_db.database = "missing"
-    if !row(intent.parse(intent.render(bad_db)).error != "", "X5-intent-database-digest") { ok = false }
+    if !row(intent.parse(intent.render(bad_db)).error != "", "X5-intent-database-digest") {
+        ok = false
+    }
     var tampered = copy bytes
     tampered[20] = 88 as byte
     if !row(

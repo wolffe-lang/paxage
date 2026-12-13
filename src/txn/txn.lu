@@ -1498,6 +1498,9 @@ fn capacity(c: Ctx, p: Plan) -> str {
 pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     let to = from + 1
     let t = "t{to}"
+    if !intent.valid_ops(p.ops) {
+        return Done { generation: -1, error: "invalid transaction plan" }
+    }
     let boundary_error = same_filesystem(c, p)
     if boundary_error != "" { return Done { generation: -1, error: boundary_error } }
     var room = capacity(c, p)
