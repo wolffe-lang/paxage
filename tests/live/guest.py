@@ -7,6 +7,7 @@ not a power cut. A missing prerequisite is never a client refusal.
 """
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,7 @@ CASES = {'idle': ('nothing to do', 'old'), 'discard': ('discarded t2', 'old'),
          'bad-intent': ('rescue-malformed-intent', None),
          'missing-backup': ('rescue-missing-backup', None),
          'missing-tx': ('pending-unreadable', None)}
+ENROLL = ('enroll', 'pair-link', 'pair-mismatch')
 MAINT = 'Package maintenance> '
 RESCUE = 'Package rescue> '
 LOGIN = 'pax login: '
@@ -58,12 +60,20 @@ def image(opts, ct, repo, case, top, password):
         shutil.copyfile(ct.BIN, root / dest)
         (root / dest).chmod(0o755)
         need(ct.sha(root / dest) == ct.sha(ct.BIN), 'mismatched production executable')
-    need(not os.path.samefile(root / 'bin/pxg', root / 'usr/lib/pax-recovery/pxg'), 'linked rescue pair')
+    helper = root / 'usr/lib/pax-recovery/pxg'
+    need(not os.path.samefile(root / 'bin/pxg', helper), 'linked rescue pair')
+    # These two fresh disks test enrollment only. No recovery is pending.
+    if case == 'pair-link':
+        helper.unlink()
+        os.link(root / 'bin/pxg', helper)
+    elif case == 'pair-mismatch':
+        shutil.copyfile(opts.bin / 'observer', helper)
+        need(ct.sha(helper) != ct.sha(ct.BIN), 'mismatch control is identical')
     observer = root / 'etc/pax-boot.d/observer'
     shutil.copyfile(opts.bin / 'observer', observer)
     observer.chmod(0o755)
     cmdline = 'quiet root=/dev/vda rootfstype=ext3 rw'
-    if case == 'enroll':
+    if case in ENROLL:
         cmdline += ' pax.maintenance=pxg'
         shadow = run(opts.bin / 'mkshadow', '--cost', '14', '8', '1', data=f'root {password}\n'.encode())
         FX['put'](root / 'etc/shadow', shadow)
@@ -85,6 +95,14 @@ def image(opts, ct, repo, case, top, password):
     disk = top / 'root.img'
     run('mke2fs', '-t', 'ext3', '-b', '4096', '-q', '-F', '-d', root, disk, '192M')
     run('e2fsck', '-fn', disk)
+    if case in ENROLL:
+        # The image builder, not the source tree, decides whether two files
+        # share an inode on the booted disk.
+        def inode(path):
+            result = run('debugfs', '-R', 'stat ' + path, disk)
+            return re.search(rb'^Inode: (\d+)', result, re.M)[1]
+        linked = inode('/bin/pxg') == inode('/usr/lib/pax-recovery/pxg')
+        need(linked == (case == 'pair-link'), 'image changed the intended pair relationship')
     conf = top / 'boot.conf'
     conf.write_text('timeout: 0\nquiet: yes\n/PAX\n    protocol: limine\n    path: boot():/boot/pax\n    cmdline: ' + cmdline + '\n')
     iso = top / 'boot.iso'
@@ -102,12 +120,16 @@ def command(con, line):
     return int(matches[0]), output.splitlines()
 
 
-def enroll(con, repo, password):
+def enroll(con, repo, password, case='enroll'):
     need(con.wait('Maintenance root password: ', 60), 'no maintenance authentication')
     con.type(password)
     need(con.wait(MAINT, 60), 'authentication did not open maintenance')
     tail = ' --pinned-root /checks/root.json --arch x86_64 --slot default'
     init = 'init --repo ' + repo.url + tail
+    if case != 'enroll':
+        code, lines = command(con, init)
+        diagnostic = next((s for s in lines if s.startswith('paxage: ')), 'no diagnostic')
+        return [(case.upper(), code == 1 and diagnostic == 'paxage: live-root-pair', f'exit={code} {diagnostic}')]
     answers = []
     for name, cmd, reason in [('NOW', init + ' --now ' + FX['NOW'], 'live-root-clock'),
                               ('NETWORK', 'init --repo https://example.invalid/repository' + tail, 'live-root-repository'),
@@ -127,6 +149,11 @@ def enroll(con, repo, password):
         code, lines = command(con, 'install ' + name)
         ok = code == 1 and any(s.startswith('paxage: live-root-policy ') for s in lines)
         answers.append(('POLICY-' + key.upper(), ok, f'exit={code}'))
+    code, lines = command(con, 'status --json')
+    reports = [json.loads(s) for s in lines if s.startswith('{')]
+    empty = (len(reports) == 1 and reports[0].get('generation') == 0 and reports[0].get('pending') == ''
+             and reports[0].get('ownership') == 'privileged' and reports[0].get('packages') == [])
+    answers.append(('STATUS', code == 0 and empty, f'exit={code}'))
     for name, cmd, expected in [('INSTALL', 'install paper=1-1', 'install ok generation=1'),
                                 ('REPLACE', 'install paper=2-1', 'install ok generation=2'),
                                 ('CONFIG', 'install ordinary-config', 'install ok generation=3'),
@@ -145,8 +172,8 @@ def boot(opts, ct, repo, case, console):
     iso, disk = image(opts, ct, repo, case, top, password)
     con = console(top, iso, disk)
     try:
-        if case == 'enroll':
-            answers = enroll(con, repo, password)
+        if case in ENROLL:
+            answers = enroll(con, repo, password, case)
         else:
             need(con.wait('pax login: |Package rescue> ', 90), 'no gate outcome')
             if RESCUE.encode() in con.seen:
@@ -162,7 +189,7 @@ def boot(opts, ct, repo, case, console):
     text = normalized(data)
     need('PANIC' not in text and len(re.findall(r'^root: .* on /: ext3, read-write, data=ordered$', text, re.M)) == 1,
          'wrong root or failed boot')
-    if case == 'enroll':
+    if case in ENROLL:
         need('STATE ' not in text and LOGIN not in text, 'service during maintenance')
         return answers
     if case == 'fresh':
@@ -195,7 +222,7 @@ def main():
     ct.BIN = HERE.parents[1] / 'target/static/paxage'
     repo = FX['publish'](ct, args.out)
     red = 0
-    for case in (['fresh'] if args.fresh_only else ['fresh', 'enroll', *CASES]):
+    for case in (['fresh'] if args.fresh_only else ['fresh', *ENROLL, *CASES]):
         try:
             for key, ok, why in boot(args, ct, repo, case, rows.Console):
                 print(('PASS' if ok else 'FAIL') + f' PXG-LIVE-{key}-{args.leg}' + ('' if ok else ' ' + why), flush=True)
