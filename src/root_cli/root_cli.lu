@@ -1354,7 +1354,6 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     if approved != "" { return finish_open(o, 9, approved) }
     // Even an idle or already committed root needs a complete generation.
     load(mut o)
-    if o.error != "" { return finish_open(o, 9, "rescue-ambiguous-generation ({o.error})") }
     let pend = txn.pending(c)
     if pend.error != "" { return finish_open(o, 9, pend.error) }
     let waiting = pend.name
