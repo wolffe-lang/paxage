@@ -6,11 +6,19 @@ on:
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/canary.yml'
+      - 'ci/canary-root.json'
+      - 'tools/check-install-canary'
+      - 'tests/install-canary/**'
+      - 'tests/trust/index/**'
 permissions:
   contents: read
 jobs:
   canary:
     name: canary
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -23,3 +31,24 @@ jobs:
         run: python3 -I tools/check-canary --self-test
       - name: published repository
         run: python3 -I tools/check-canary
+  live-install:
+    name: install canary (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: recorded install cases
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: python3 -I tools/check-install-canary --self-test
+      - name: install from the published repository
+        if: github.event_name != 'pull_request'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: python3 -I tools/check-install-canary
