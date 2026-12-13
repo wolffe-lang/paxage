@@ -175,10 +175,11 @@ def assert_linux_elf(path):
 
 
 def exercise(path, expected, env):
-    result = checked([path, '--version'], env, 'execute', timeout=15).strip()
-    if result != expected:
-        raise Failure('execute', f'expected {expected!r}, got {result!r}')
-    return result
+    result = checked([path, '--version'], env, 'execute', timeout=15)
+    banner = result.partition('\n')[0]
+    if banner != expected:
+        raise Failure('execute', f'expected {expected!r}, got {banner[:200]!r}')
+    return banner
 
 
 def verify(pxg, root, env):
@@ -256,8 +257,11 @@ def main():
             raise Failure('setup', 'run as an ordinary user, not as root')
         if (platform.system(), platform.machine()) not in CLIENTS:
             raise Failure('setup', f'unsupported host: {platform.system()} {platform.machine()}')
-        # The runner sets TMPDIR to a directory on its working filesystem.
-        with tempfile.TemporaryDirectory(prefix='install-canary.') as temp:
+        # Require an explicit scratch parent so tempfile cannot fall back to /tmp.
+        if not os.environ.get('TMPDIR'):
+            raise Failure('setup', 'set TMPDIR to an existing scratch directory on a qualified filesystem')
+        parent = Path(os.environ['TMPDIR']).resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix='install-canary.', dir=parent) as temp:
             work = Path(temp).resolve()
             home = work / 'home'
             home.mkdir()
