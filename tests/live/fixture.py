@@ -78,7 +78,7 @@ def inventory(root, package_only=False):
             data = os.readlink(path)
         elif not stat.S_ISDIR(mode):
             raise ValueError('unexpected fixture entry ' + str(rel))
-        result[rel.as_posix()] = (mode, st.st_uid, st.st_gid, data, links)
+        result[rel.as_posix()] = (mode, st.st_uid, st.st_gid, data)
     return result
 
 
