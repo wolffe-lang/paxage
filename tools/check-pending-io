@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""X6: make the first transactions directory open or enumeration fail in the Linux guest.
+
+Run with --vm target/static after tools/build --static. The Ubuntu guest,
+KVM and image pins are check-powercut's. Only strace's own child in this
+throwaway guest is traced. A missing or misdirected fault is a harness error,
+not evidence against the client. --historical tests rescue alone on old builds.
+"""
+import argparse
+from collections import Counter
+import hashlib
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+
+TOOLS = Path(__file__).resolve().parent
+ROWS = ('PXG-PENDING-OPEN-EIO', 'PXG-PENDING-READ-EIO', 'PXG-PENDING-CONTROL')
+REL = 'var/lib/paxage/transactions'
+
+
+def ordinal(lines, call, target):
+    """strace counts calls separately. Match a decoded parent + basename or held fd."""
+    if call == 'openat':
+        prefix = rf'openat\(\d+<{re.escape(str(target.parent))}>, "transactions", '
+    else:
+        prefix = rf'getdents64\(\d+<{re.escape(str(target))}>, '
+    calls = (line for line in lines if line.startswith(call + '('))
+    for index, line in enumerate(calls, 1):
+        if re.match(prefix, line):
+            return index
+    raise ValueError(f'no {call} on {target}')
+
+
+def check_fault(lines, call, target, index):
+    injected = [line for line in lines if '(INJECTED)' in line]
+    calls = [line for line in lines if line.startswith(call + '(')]
+    if (ordinal(lines, call, target) != index or injected != [calls[index - 1]]
+            or not re.search(r'= -1 EIO .*\(INJECTED\)$', injected[0])):
+        raise ValueError(f'expected a single EIO on first {call} of {target}, got {injected!r}')
+
+
+def refusal(verb, code, out, err, before, after):
+    return (code == (9 if verb == 'rescue' else 1) and not out
+            and err.startswith(f'paxage: pending-unreadable {REL} (')
+            and 'nothing to do' not in err and before == after)
+
+
+def check_receipt(lines, guest):
+    names = [line.split()[1] for line in lines]
+    red = sum(line.startswith('FAIL ') for line in lines)
+    done = [line for line in guest if line.startswith(('GUEST done', 'GUEST exit'))]
+    if (Counter(names) != Counter(ROWS)
+            or done != [f'GUEST done phase=pending-io red={red}', f'GUEST exit {int(bool(red))}']):
+        raise ValueError(f'incomplete guest receipt: {names!r} {done!r}')
+
+
+def identity(path):
+    st = path.lstat()
+    return st.st_dev, st.st_ino
+
+
+def trial(ct, roots, base, verb, args, call, tracer, log):
+    root = roots.copy(base, verb)
+    tx = root / REL
+    tag = 't1' if verb == 'rescue' else 't2'
+    pending = tx / tag
+
+    def prepare():
+        pending.mkdir(mode=0o700)
+        (pending / 'sentinel').write_bytes(b'pending\n')
+
+    def traced(index=None):
+        options = [tracer, '-qq', '-y', '-s', '4096', '-o', log, '-e', 'trace=' + call]
+        if index is not None:
+            options += ['-e', f'inject={call}:error=EIO:when={index}']
+        result = subprocess.run([*options, ct.BIN, *args, '--root', root], capture_output=True,
+                                text=True, timeout=60, preexec_fn=ct.no_core)
+        return result, log.read_text().splitlines()
+
+    # Rescue calibrates against an empty directory so it cannot discard the
+    # pending fixture. All other commands encounter an actual pending entry.
+    if verb != 'rescue':
+        prepare()
+    normal, trace = traced()
+    if normal.returncode != (0 if verb in ('rescue', 'status') else 8):
+        raise ValueError(f'{verb} control: {ct.describe(normal)}')
+    index = ordinal(trace, call, tx)
+    if verb == 'rescue':
+        prepare()
+    before = ct.tree_digest(root)
+    # No competing writer in this VM. Hold the inode throughout the operation
+    # and require the path strace decoded to resolve to that very inode.
+    fd = os.open(tx, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        held = os.fstat(fd)
+        key = held.st_dev, held.st_ino
+        if identity(tx) != key:
+            raise ValueError('pending directory changed before injection')
+        actual, trace = traced(index)
+        check_fault(trace, call, tx, index)
+        if identity(tx) != key:
+            raise ValueError('pending directory changed during injection')
+    finally:
+        os.close(fd)
+    after = ct.tree_digest(root)
+    good = refusal(verb, actual.returncode, actual.stdout, actual.stderr, before, after)
+    print(f'GUEST fault {call} {verb} dev={key[0]} ino={key[1]} ordinal={index} EIO=1 '
+          f'exit={actual.returncode} unchanged={int(before == after)} accepted={int(good)}', flush=True)
+    return '' if good else f'{verb} {ct.describe(actual)} unchanged={before == after}'
+
+
+def guest(job, ct, disk, mkfs, mount, umount, emit):
+    tracer = '/mnt/p/strace' if job['extra_strace'] else shutil.which('strace')
+    if not tracer:
+        raise ValueError('strace absent from guest; supply --strace')
+    print('GUEST strace ' + hashlib.sha256(Path(tracer).read_bytes()).hexdigest(), flush=True)
+    # Only the guest's new scratch disk, identified by the harness's virtio serial.
+    at = Path('/mnt/pending')
+    mkfs('ext3', disk)
+    if mount('ext3', disk, at).returncode:
+        raise ValueError('mount ext3')
+    try:
+        ct.WORK = at
+        ct.EXCLUDED = ()  # Even trust and cache must not change on this refusal.
+        fixture = ct.fixture_dir(at / 'fixture')
+        ct.fixture_dir(fixture / 'packages')
+        repo = ct.Repo(fixture)
+        repo.setup()
+        roots = ct.Roots(repo)
+        empty = roots.ready('initial')
+        commands = [('rescue', ['rescue'], empty)]
+        if not job['historical']:
+            repo.publish([ct.simple('lone')])
+            installed = roots.ready('installed', 'lone')
+            for args in (['status'], ['verify'], ['install', 'lone', '--now', ct.NOW],
+                         ['remove', 'lone'], ['upgrade', '--now', ct.NOW], ['autoremove', '--yes'],
+                         ['trust', 'reset', '--pinned-root', repo.pinned, '--now', ct.NOW]):
+                commands.append((args[0], args, installed))
+        for row, call in zip(ROWS, ('openat', 'getdents64')):
+            errors = [trial(ct, roots, root, verb, args, call, tracer, at / 'trace')
+                      for verb, args, root in commands]
+            emit(not any(errors), row, '; '.join(x for x in errors if x)[:380])
+        tx = empty / REL
+        (tx / 't1').mkdir()
+        (tx / 't1/sentinel').write_bytes(b'pending\n')
+        first = ct.pxg('rescue', '--root', empty)
+        after = ct.tree_digest(empty)
+        second = ct.pxg('rescue', '--root', empty)
+        idle = (second.returncode == 0 and second.stdout == 'rescue: nothing to do\n'
+                and after == ct.tree_digest(empty) and not list(tx.iterdir()))
+        tx.rmdir()
+        absent = ct.pxg('rescue', '--root', empty)
+        emit(first.returncode == 0 and first.stdout == 'rescue: discarded t1\n' and idle
+             and absent.returncode == 0 and absent.stdout == second.stdout and not tx.exists(), ROWS[2])
+    finally:
+        if umount(at).returncode:
+            raise ValueError('umount ext3')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--vm', type=Path, required=True, metavar='BIN_DIR')
+    ap.add_argument('--historical', action='store_true')
+    ap.add_argument('--strace', type=Path, help='optional Ubuntu-compatible executable for the guest')
+    args = ap.parse_args()
+    pc = runpy.run_path(str(TOOLS / 'check-powercut'))
+    pc['inputs_digests']()
+    job = dict(phase='pending-io', historical=args.historical, extra_strace=bool(args.strace))
+    extra = [('strace', args.strace)] if args.strace else []
+    bins = {n: pc['sha256_file'](args.vm / n) for n in ('paxage', 'paxage-failpoint')}
+    work = pc['WORK'] / 'vm/pending-io'
+    if work.exists():
+        shutil.rmtree(work)
+    lines, markers, _ = pc['boot']('pending-io', job, args.vm, scratch=True, extra=extra, timeout=600)
+    check_receipt(lines, markers)
+    if pc['guest_json'](markers, 'GUEST binaries ') != [bins]:
+        raise ValueError('guest binary digest mismatch')
+    print('pending binaries ' + str(bins))
+    for line in markers:
+        if line.startswith(('GUEST strace ', 'GUEST fault ')):
+            print(line)
+    return int(bool(pc['FAILED']))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
