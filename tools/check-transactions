@@ -992,6 +992,31 @@ def no_transaction_started(root):
     return tx.is_dir() and not any(tx.iterdir())
 
 
+@row('storage-init-path')
+def storage_init_path(r):
+    root = r.fresh('storage-init-path')
+    cache = root / 'var/cache/paxage'
+    cache.mkdir(parents=True, mode=0o700)
+    os.symlink(r.outside / 'sentinel', cache / '.part')
+    before = reset_tree(root), reset_tree(r.outside)
+    p = pxg('init', '--root', root, '--repo', r.repo.url, '--pinned-root', r.repo.pinned,
+            '--arch', ARCH, '--slot', SLOT, '--now', NOW)
+    check(p.returncode == 1 and 'var/cache/paxage/.part' in p.stderr
+          and before == (reset_tree(root), reset_tree(r.outside)), 'storage-init-path', describe(p))
+
+
+@row('storage-install-path')
+def storage_install_path(r):
+    root = r.ready('storage-install-path')
+    leaf = root / 'var/cache/paxage/objects/sha256'
+    leaf.rmdir()
+    os.symlink(r.outside / 'sentinel', leaf)
+    before = reset_tree(root), reset_tree(r.outside)
+    p = pxg('install', '--root', root, 'lone', '--now', NOW)
+    check(p.returncode == 1 and 'var/cache/paxage/objects/sha256' in p.stderr
+          and before == (reset_tree(root), reset_tree(r.outside)), 'storage-install-path', describe(p))
+
+
 @row('cross-filesystem')
 def cross_filesystem(r):
     # A filesystem mounted below the root is not covered by the root's qualification or capacity check: refused by name,
