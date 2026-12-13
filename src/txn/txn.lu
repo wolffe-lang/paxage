@@ -1627,7 +1627,6 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     }
     e = validate(c, p.ops)
     if e == "" { e = accounts_consistent(c, p.next) }
-    e = step(c, "validate", "", e)
     if e != "" { return rollback(c, t, to, true, e) }
     // Generation N: manifests by digest, then db.pxg, all synced.
     let gens = walk.dir(c.root, "{state()}/generations")
