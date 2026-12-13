@@ -362,8 +362,10 @@ schema, `needs feature F` reads `needs schema N`.
 Each prints its plan (`install`, `upgrade`, `remove`, `mark`, `residual`,
 `proposal`, `purge`, `pending` lines), then `VERB ok generation=N`, or `VERB ok
 nothing to do`. `--dry-run` prints the plan and writes nothing but trust and
-cache state. A refusal before the first durable step writes nothing in the root; a destination on another
-filesystem than the root is one (`cross-filesystem PATH`, TRANSACTIONS X2).
+cache state. A refusal before staging changes no package files or database
+generation. Trust and cache updates may already have completed when a destination
+on another filesystem is refused (`cross-filesystem PATH`, TRANSACTIONS X2).
+The transaction, trust and cache storage directories are checked before those updates.
 A failure after it is undone in-process (`rolled back`) or left for `rescue`
 (`rollback refused`).
 

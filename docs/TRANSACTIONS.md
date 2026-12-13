@@ -55,8 +55,18 @@ plan touches must lie on the root's own device. A filesystem mounted below the r
 (another disk, a tmpfs) has its own journal and free space, which the qualification and
 the capacity check above never covered, so `init` and every transaction refuse
 `cross-filesystem PATH` (exit 1), naming the first component on another device, before
-a `transactions/tN` exists or a file changes. The test is the device number: a bind
-mount of the same filesystem is the same device and passes.
+a `transactions/tN` exists or a package file changes. The test is the device
+number: a bind mount of the same filesystem is the same device and passes.
+
+Checking just the top of the state and cache trees is not enough. Before
+initializing state or writing trust or cache entries, walk the existing parts of
+`transactions` (the parent of staging and backups), `generations`, `trust`,
+`.part` and `objects/sha256`. A missing child does not excuse an earlier device
+change. Any other lookup error stops admission. Before creating a transaction,
+repeat these checks and check each destination parent, each directory being
+changed and each hard link's source parent. A payload refusal can follow a trust
+or cache update, which is outside package rollback. These checks assume an
+administrator does not change the mount layout during the operation.
 
 ## X3 — The descriptor walk
 
