@@ -87,12 +87,25 @@ class Observer(unittest.TestCase):
         cases = self.fixture['POLICY']
         answers = [(1, ['paxage: live-root-clock']), (1, ['paxage: live-root-repository']), (0, ['init ok'])]
         answers += [(1, ['paxage: unowned-collision bin/pxg'])] * len(cases)
-        answers += [(1, [])] * 6
+        answers += [(1, [])] * 7
         with patch.dict(guest['enroll'].__globals__, command=Mock(side_effect=answers)):
             results = guest['enroll'](con, SimpleNamespace(url='file:///fixture'), 'unused')
         self.assertTrue(all(ok for _, ok, _ in results[:3]))
         self.assertEqual({k for k, ok, _ in results if not ok and k.startswith('POLICY-')},
                          {'POLICY-' + k.upper() for k in cases})
+
+    def test_bad_pair_needs_its_own_refusal(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        guest = runpy.run_path(str(HERE / 'guest.py'))
+        for case in ('pair-link', 'pair-mismatch'):
+            for reason in ('live-root-pair', 'live-root-unsupported'):
+                con = Mock(cursor=0, seen=b'')
+                call = Mock(return_value=(1, ['paxage: ' + reason]))
+                with patch.dict(guest['enroll'].__globals__, command=call):
+                    out = guest['enroll'](con, SimpleNamespace(url='file:///fixture'), 'unused', case)
+                self.assertEqual([(n, ok) for n, ok, _ in out], [(case.upper(), reason == 'live-root-pair')])
+                self.assertEqual(call.call_count, 1)
 
     def test_signed_case_inventory(self):
         cases = self.fixture['POLICY']
