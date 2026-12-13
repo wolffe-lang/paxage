@@ -1505,6 +1505,26 @@ fn temporary_room(c: Ctx, ops: List[intent.Op], t: str, to: int) -> str {
     ""
 }
 
+/// A byte-copy preimage can restore an inode class only if every alias
+/// is also accounted for by a relink operation in this very transaction.
+fn link_room(c: Ctx, ops: List[intent.Op]) -> str {
+    var aliases = Map[str, int]()
+    for o in ops {
+        if o.old.kind != "link" { continue }
+        if !same_inode(c.root, o.path, o.old.target) { return "live-changed {o.path}" }
+        let n = aliases[o.old.target] else 0
+        aliases[o.old.target] = n + 1
+    }
+    for o in ops {
+        if o.old.kind != "file" && o.old.kind != "symlink" { continue }
+        let live = walk.look_path(c.root, o.path, false)
+        if live.kind != o.old.kind { return "live-changed {o.path}" }
+        let count = aliases[o.path] else 0
+        if live.nlink != count + 1 { return "untracked-hardlink {o.path}" }
+    }
+    ""
+}
+
 /// Space and inodes for backups, staged payloads, new files and the records, with
 /// 1 MiB of headroom; refused before the first durable step.
 fn capacity(c: Ctx, p: Plan) -> str {
@@ -1540,6 +1560,8 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     if boundary_error != "" { return Done { generation: -1, error: boundary_error } }
     let conflict = temporary_room(c, p.ops, t, to)
     if conflict != "" { return Done { generation: -1, error: conflict } }
+    let links = link_room(c, p.ops)
+    if links != "" { return Done { generation: -1, error: links } }
     var room = capacity(c, p)
     room = step(c, "capacity", "", room)
     if room != "" { return Done { generation: -1, error: room } }
