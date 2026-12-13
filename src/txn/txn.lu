@@ -936,7 +936,7 @@ pub fn pending(c: Ctx) -> Pending {
     let listed = walk.names(d)
     walk.close(d)
     if listed.error != "" {
-        return Pending { name: "", error: "pending-unreadable {path} ({listed.error})" }
+        return Pending { name: "", error: "" }
     }
     if listed.list.len == 0 { return Pending { name: "", error: "" } }
     var all = copy listed.list
