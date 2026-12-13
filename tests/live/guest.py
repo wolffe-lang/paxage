@@ -209,6 +209,8 @@ def main():
         ap.add_argument('--' + opt, type=Path, required=True)
     ap.add_argument('--leg', choices=['bios', 'uefi'], required=True)
     ap.add_argument('--fresh-only', action='store_true')
+    ap.add_argument('--case', action='append', choices=['fresh', *ENROLL, *CASES],
+                    help='run only this case (repeatable), for isolated plant takes')
     args = ap.parse_args()
     need(os.geteuid() == 0 and Path('/dev/kvm').exists(), 'requires an isolated KVM container')
     args.out = args.out.resolve()
@@ -222,7 +224,7 @@ def main():
     ct.BIN = HERE.parents[1] / 'target/static/paxage'
     repo = FX['publish'](ct, args.out)
     red = 0
-    for case in (['fresh'] if args.fresh_only else ['fresh', *ENROLL, *CASES]):
+    for case in (['fresh'] if args.fresh_only else args.case or ['fresh', *ENROLL, *CASES]):
         try:
             for key, ok, why in boot(args, ct, repo, case, rows.Console):
                 print(('PASS' if ok else 'FAIL') + f' PXG-LIVE-{key}-{args.leg}' + ('' if ok else ' ' + why), flush=True)
