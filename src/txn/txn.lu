@@ -1577,6 +1577,7 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     if e == "" { e = mkdir_in(td, "backup") }
     if e == "" { e = walk.sync(td) }
     walk.close(td)
+    e = step(c, "transaction-ready", "", e)
     if e != "" { return rollback(c, t, to, false, e) }
     for pkg in p.stage {
         e = stage_one(c, t, pkg)
@@ -1594,6 +1595,7 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     if bd.error != "" { return rollback(c, t, to, false, bd.error) }
     e = walk.sync(bd)
     walk.close(bd)
+    e = step(c, "backups-synced", "", e)
     if e != "" { return rollback(c, t, to, false, e) }
     // The next generation's bytes are fixed now so the intent can bind them.
     let db_text = db.render(p.next)
@@ -1625,6 +1627,7 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     }
     e = validate(c, p.ops)
     if e == "" { e = accounts_consistent(c, p.next) }
+    e = step(c, "validate", "", e)
     if e != "" { return rollback(c, t, to, true, e) }
     // Generation N: manifests by digest, then db.pxg, all synced.
     let gens = walk.dir(c.root, "{state()}/generations")
