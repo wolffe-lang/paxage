@@ -2,6 +2,8 @@
 //! separated (F5 paths and link targets hold no control bytes), ending with the
 //! SHA-256 of every preceding byte. Rescue reads nothing else to undo.
 
+use schema
+use payload
 use std.str as text
 use std.x.crypto.sha2 as sha2
 
@@ -67,12 +69,69 @@ fn want_at(f: List[str], at: int) -> Want {
 }
 
 fn want_ok(w: Want) -> bool {
-    if w.mode < 0 || w.uid < 0 || w.gid < 0 || w.length < 0 { return false }
-    w.kind == "absent" ||
-        w.kind == "file" ||
-        w.kind == "dir" ||
-        w.kind == "symlink" ||
-        w.kind == "link"
+    if w.mode < 0 ||
+        w.mode > 4095 ||
+        w.uid < 0 ||
+        w.uid > 4294967295 ||
+        w.gid < 0 ||
+        w.gid > 4294967295 ||
+        w.length < 0 {
+        return false
+    }
+    if w.kind == "file" || w.kind == "link" {
+        if !schema.digest(w.sha256) { return false }
+        if w.kind == "link" { return schema.path(w.target) }
+        return w.target == ""
+    }
+    if w.length != 0 || w.sha256 != "" { return false }
+    if w.kind == "symlink" { return w.mode == 0 && w.target != "" }
+    if w.target != "" { return false }
+    w.kind == "dir" || w.kind == "absent" && w.mode == 0 && w.uid == 0 && w.gid == 0
+}
+
+fn rank(action: str) -> int {
+    if action == "mkdir" { return 0 }
+    if action == "chmeta" { return 1 }
+    if action == "put" { return 2 }
+    if action == "link" { return 3 }
+    if action == "delete" { return 4 }
+    if action == "rmdir" { return 5 }
+    -1
+}
+
+fn transition(o: Op) -> bool {
+    if o.backup != (o.old.kind == "file") { return false }
+    if o.action == "mkdir" { return o.old.kind == "absent" && o.new.kind == "dir" }
+    if o.action == "chmeta" { return o.old.kind == "dir" && o.new.kind == "dir" }
+    if o.action == "rmdir" { return o.old.kind == "dir" && o.new.kind == "absent" }
+    if o.old.kind == "dir" { return false }
+    if o.action == "delete" { return o.old.kind != "absent" && o.new.kind == "absent" }
+    if o.action == "link" { return o.new.kind == "link" && o.new.target != o.path }
+    if o.action == "put" {
+        return o.new.kind == "file" ||
+            o.new.kind == "symlink" && payload.safe_link(o.path, o.new.target)
+    }
+    false
+}
+
+/// A digest covers bytes, not their meaning. Check both the writer's plan and the
+/// reader's inverse against the same constraints before publishing or applying it.
+pub fn valid_ops(ops: List[Op]) -> bool {
+    var seen = Map[str, int]()
+    var last = 0
+    for k in 0..ops.len {
+        let o = copy ops[k]
+        let phase = rank(o.action)
+        if phase < 0 || !transition(o) { return false }
+        if phase < last || o.index != k || !schema.path(o.path) { return false }
+        if !want_ok(o.old) || !want_ok(o.new) { return false }
+        if o.old.kind == "link" && o.old.target == o.path { return false }
+        let prior = seen[o.path] else -1
+        if prior >= 0 { return false }
+        seen[o.path] = k
+        last = phase
+    }
+    true
 }
 
 fn malformed(why: str) -> Intent {
@@ -117,9 +176,13 @@ pub fn parse(bytes: List[byte]) -> Intent {
         return malformed("counts")
     }
     if out.transaction != "t{out.to}" { return malformed("transaction") }
+    if !schema.digest(out.database) { return malformed("database") }
+    if values[1] != "{out.from}" || values[2] != "{out.to}" || values[4] != "{count}" {
+        return malformed("number")
+    }
     for k in 0..count {
         let f = text.split(lines[k + 6], "\t")
-        if f.len != 19 || f[0] != "op" || decimal(f[1]) != k { return malformed("op {k}") }
+        if f.len != 19 || f[0] != "op" || f[1] != "{k}" { return malformed("op {k}") }
         let op = Op {
             index: k,
             action: f[2],
@@ -128,10 +191,12 @@ pub fn parse(bytes: List[byte]) -> Intent {
             new: want_at(f, 11),
             backup: f[18] == "1",
         }
-        if !want_ok(op.old) || !want_ok(op.new) || f[18] != "0" && f[18] != "1" || op.path == "" {
-            return malformed("op {k}")
+        if f[18] != "0" && f[18] != "1" { return malformed("op {k}") }
+        for at in [5, 6, 7, 8, 12, 13, 14, 15] {
+            if f[at].len > 1 && f[at].starts_with("0") { return malformed("op {k}") }
         }
         (mut out.ops).push(op)
     }
+    if !valid_ops(out.ops) { return malformed("operations") }
     out
 }
