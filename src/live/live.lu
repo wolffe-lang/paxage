@@ -22,7 +22,7 @@ pub fn boot_word(line: str) -> bool {
 /// Compare with the only two canonical encodings, including the final LF.
 pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bool) -> bool {
     if line == "recovering-v1 {dev} {ino}\n" {
-        return verb == "rescue" && exe == "/{RESCUER}"
+        return false
     }
     if !maintenance || exe != "/{CLIENT}" || line != "maintenance-v1 {dev} {ino}\n" { return false }
     verb == "init" ||
