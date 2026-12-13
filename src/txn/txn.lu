@@ -888,6 +888,11 @@ pub fn load(c: Ctx, cur: db.Current) -> db.Db {
         bad.error = "database-invalid generation {cur.generation}"
         return bad
     }
+    let expected = if cur.generation == 0 { "" } else { "t{cur.generation}" }
+    if out.error == "" && (cur.transaction != expected || out.transaction != expected) {
+        bad.error = "database-invalid transaction {cur.generation}"
+        return bad
+    }
     out
 }
 
