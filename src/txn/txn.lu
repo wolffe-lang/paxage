@@ -942,7 +942,7 @@ pub fn pending(c: Ctx) -> Pending {
     let path = "{state()}/transactions"
     let d = walk.dir(c.root, "{path}")
     if d.error != "" {
-        if walk.missing(d) && c.root.path != "/" { return Pending { name: "", error: "" } }
+        if walk.missing(d) { return Pending { name: "", error: "" } }
         return Pending { name: "", error: "pending-unreadable {path} ({d.error})" }
     }
     let listed = walk.names(d)
