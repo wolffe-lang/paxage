@@ -224,6 +224,13 @@ They run as the caller (owners logical) on every host. A second take runs as roo
 (owners applied): in a rootless Linux container, or under `sudo` on CI Linux.
 The Mac skips the root take and the tmpfs refusal loudly.
 
+`python3 -I tools/check-pending-io --vm target/static` tests a failed open
+and a failed directory read separately on a fresh ext3 disk. Run `tools/build
+--static` first on Linux x86-64. Set `PAXAGE_GUEST_DIR` to the pinned Ubuntu
+image, kernel and initrd used by `tools/check-powercut`. The guest needs
+`strace` (or pass `--strace FILE` with a guest-compatible executable). The
+host tests check the evidence parser and guest inputs, not the faults.
+
 The power-cut witness (`tools/check-powercut`, TRANSACTIONS X11) runs on a Linux
 take with KVM and the staged Ubuntu 24.04 guest. An NBD recorder logs every block
 write and flush the guest issues. Crash states are built at and between every
