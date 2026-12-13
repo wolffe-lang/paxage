@@ -67,6 +67,33 @@ class Observer(unittest.TestCase):
                     [seq[0].replace(why, 'live-root-unsupported'), *seq[1:]]):
             self.assertFalse(judge('\n'.join(bad), why))
 
+    def test_no_policy_credit_for_failed_enrollment(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        guest = runpy.run_path(str(HERE / 'guest.py'))
+        con = Mock(cursor=0, seen=b'')
+        call = Mock(return_value=(1, ['paxage: live-root-unsupported']))
+        with patch.dict(guest['enroll'].__globals__, command=call):
+            results = guest['enroll'](con, SimpleNamespace(url='file:///fixture'), 'unused')
+        self.assertEqual([(name, success) for name, success, _ in results],
+                         [('NOW', False), ('NETWORK', False), ('INIT', False)])
+        self.assertEqual(call.call_count, 3)
+
+    def test_no_policy_credit_for_collisions(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        guest = runpy.run_path(str(HERE / 'guest.py'))
+        con = Mock(cursor=0, seen=b'')
+        cases = self.fixture['POLICY']
+        answers = [(1, ['paxage: live-root-clock']), (1, ['paxage: live-root-repository']), (0, ['init ok'])]
+        answers += [(1, ['paxage: unowned-collision bin/pxg'])] * len(cases)
+        answers += [(1, [])] * 6
+        with patch.dict(guest['enroll'].__globals__, command=Mock(side_effect=answers)):
+            results = guest['enroll'](con, SimpleNamespace(url='file:///fixture'), 'unused')
+        self.assertTrue(all(ok for _, ok, _ in results[:3]))
+        self.assertEqual({k for k, ok, _ in results if not ok and k.startswith('POLICY-')},
+                         {'POLICY-' + k.upper() for k in cases})
+
     def test_signed_case_inventory(self):
         cases = self.fixture['POLICY']
         for name in ('client', 'rescuer', 'boot-route', 'login', 'init', 'boot-hook', 'upgrade-hook',

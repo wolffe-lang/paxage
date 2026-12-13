@@ -60,6 +60,23 @@ def main():
             if path.read_bytes() != expected:
                 raise ValueError('seed disagrees with published database ' + str(generation))
         row('PXG-SEED-DB', True)
+        # Exercise the real remove path through the pointer decision. An
+        # injected post-rename error preserves its exact intent and backups.
+        done = roots.copy(base, 'decision')
+        result = ct.pxg('remove', '--root', done, 'paper', binary=ct.FPBIN,
+                        env={'PAXAGE_FAILPOINT': 'commit-renamed:eio'})
+        db = fx['database'](repo, 2, 'privileged' if ct.PRIVILEGED else 'logical')
+        state = done / fx['STATE']
+        tx = state / 'transactions/t2'
+        if not (result.returncode == 1 and 'commit-renamed: io' in result.stderr
+                and (state / 'generations/2/db.pxg').read_bytes() == db
+                and (state / 'current').read_bytes() == fx['pointer'](2, db)
+                and (tx / 'intent').read_bytes() == fx['intent'](db, 'finish')
+                and (tx / 'backup/0').read_bytes() == fx['PAPER']):
+            raise ValueError('the fixture disagrees with the production remove records')
+        row('PXG-SEED-DECISION', True)
+        config = roots.ready('ordinary-config', 'ordinary-config')
+        row('PXG-SYNTHETIC-CONFIG', (config / 'etc/paper.conf').read_bytes() == b'paper=true\n')
         for case, outcome, target in [('idle', 'nothing to do', 'old'), ('discard', 'discarded t2', 'old'),
                                       ('undo', 'undone t2', 'old'), ('finish', 'finished t2', 'new')]:
             root = work / case
