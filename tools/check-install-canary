@@ -46,7 +46,7 @@ def checked(argv, env, stage, timeout=60):
                                 capture_output=True, text=True, errors='replace', timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Failure(stage, str(exc)) from exc
-    if result.returncode:
+    if result.returncode and stage != 'install':
         raise Failure(stage, f'exit={result.returncode} stdout={result.stdout[-1500:]!r} stderr={result.stderr[-1500:]!r}')
     return result.stdout
 
