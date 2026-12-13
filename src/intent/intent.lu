@@ -182,7 +182,7 @@ pub fn parse(bytes: List[byte]) -> Intent {
     }
     for k in 0..count {
         let f = text.split(lines[k + 6], "\t")
-        if f.len != 19 || f[0] != "op" || f[1] != "{k}" { return malformed("op {k}") }
+        if f.len != 19 || f[0] != "op" || f[1] == "" { return malformed("op {k}") }
         let op = Op {
             index: k,
             action: f[2],
