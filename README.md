@@ -231,6 +231,12 @@ image, kernel and initrd used by `tools/check-powercut`. The guest needs
 `strace` (or pass `--strace FILE` with a guest-compatible executable). The
 host tests check the evidence parser and guest inputs, not the faults.
 
+`python3 -I tools/check-multivolume --vm target/static` uses the same Linux
+guest. It mounts a second ext3 disk or tmpfs below a synthetic root and
+checks that `init` or `install` refuses it before staging. An inotify watch
+also catches a transaction directory created and removed within one command.
+A same-device install must trigger that watch and install the expected file.
+
 The power-cut witness (`tools/check-powercut`, TRANSACTIONS X11) runs on a Linux
 take with KVM and the staged Ubuntu 24.04 guest. An NBD recorder logs every block
 write and flush the guest issues. Crash states are built at and between every
