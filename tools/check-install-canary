@@ -55,8 +55,11 @@ def checked_file(path, digest, length, stage):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or (length is not None and info.st_size != length):
         raise Failure(stage, f'{path.name}: not a regular file of the expected length ({length})')
+    checksum = hashlib.sha256()
     with path.open('rb') as raw:
-        actual = hashlib.file_digest(raw, 'sha256').hexdigest()
+        for block in iter(lambda: raw.read(1024 * 1024), b''):
+            checksum.update(block)
+    actual = checksum.hexdigest()
     if actual != digest:
         raise Failure(stage, f'{path.name}: sha256={actual}, expected {digest}')
 
@@ -213,9 +216,7 @@ def assert_clean(root, baseline):
         raise Failure('clean-root', f'paths differ from initialized root: {changed[:20]!r}')
 
 
-def live(pxg, work, env):
-    pin = CHECKOUT / 'ci/canary-root.json'
-    checked_pin(pin, ROOT_PIN, 2305)
+def live(pxg, work, pin, env):
     roots = tls_bundle(work, env)
     root = work / 'root'
     init_root(pxg, root, REPO, pin, env)
@@ -266,11 +267,14 @@ def main():
             home = work / 'home'
             home.mkdir()
             env = dict(HOME=str(home), TMPDIR=str(work), PATH='/usr/bin:/bin', SHELL='/bin/sh', LC_ALL='C')
+            pin = CHECKOUT / 'ci/canary-root.json'
+            checked_pin(pin, ROOT_PIN, 2305)
+            print(f'PASS install-canary-root-pin sha256={ROOT_PIN} length=2305', flush=True)
             pxg = release_client(work, env, options.archive)
             if options.self_test:
                 rows = runpy.run_path(str(CHECKOUT / 'tests/install-canary/check.py'))
                 return rows['run_rows'](sys.modules[__name__], pxg, work, env)
-            return live(pxg, work, env)
+            return live(pxg, work, pin, env)
     except Failure as exc:
         print(f'FAIL install-canary-{exc.stage} {exc}', flush=True)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as exc:
