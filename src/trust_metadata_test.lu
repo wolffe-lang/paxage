@@ -1,4 +1,5 @@
 use trust_metadata as meta
+use trust_writer as writer
 
 fn row(ok: bool, name: str) -> bool {
     if ok { print("PASS {name}") } else { fs_write(2, "FAIL {name}\n") else |_| {} }
@@ -10,6 +11,40 @@ fn expect(text: str, role: str, error: str, name: str) -> bool {
     let m = meta.parse(bytes, role)
     if m.error != error { print("DETAIL expected={error} actual={m.error}") }
     row(m.error == error, name)
+}
+
+/// An unsigned targets envelope of `n` package versions (three entries each), canonical as the writer makes it.
+fn bulk(n: int) -> List[byte] {
+    var entries = List[meta.Entry]()
+    for i in 0..n {
+        var name = "bulk{i}"
+        if i < 10 { name = "bulk00{i}" } else if i < 100 { name = "bulk0{i}" }
+        for kind in ["buildinfo", "manifest", "payload"] {
+            var path = "{name}-1-1.{kind}"
+            if kind == "payload" { path = "{name}-1-1.payload.tar" }
+            (mut entries).push(meta.Entry {
+                path: path,
+                digest: "a".repeat(64),
+                length: 1,
+                version: 0,
+                name: name,
+                package_version: "1-1",
+                arch: "x86_64",
+                kind: kind,
+            })
+        }
+    }
+    let signed = writer.targets_signed(entries, 1, 1893456000)
+    "{{\"signatures\":[],\"signed\":{signed}}}".bytes()
+}
+
+/// `meta.guess` names the role it found and the error; DETAIL on a miss.
+fn guessed(bytes: List[byte], role: str, error: str, name: str) -> bool {
+    let m = meta.guess(bytes)
+    if m.error != error || error == "" && m.role != role {
+        print("DETAIL expected={role}/{error} actual={m.role}/{m.error} length={bytes.len}")
+    }
+    row(m.error == error && (error != "" || m.role == role), name)
 }
 
 fn main() -> int {
@@ -86,5 +121,43 @@ fn main() -> int {
     }
     let target_limit = "{{\"signatures\":[],\"signed\":{{\"_type\":\"targets\",\"expires\":\"2030-01-01T00:00:00Z\",\"spec_version\":\"1.0.37\",\"targets\":{{{targets}}},\"version\":1}}}}"
     if !expect(target_limit, "targets", "target-limit", "T1-target-limit") { ok = false }
+    // The role of a file nobody named: a cap one role sets does not refuse a file of another role.
+    let large = bulk(30)
+    let larger = bulk(120)
+    if !row(large.len > 16384 && large.len < 65536 && larger.len > 65536, "T1-guess-sizes") {
+        ok = false
+        print("DETAIL large={large.len} larger={larger.len}")
+    }
+    if !guessed(good.bytes(), "timestamp", "", "T1-guess-timestamp") { ok = false }
+    if !guessed(large, "targets", "", "T1-guess-targets-over-timestamp-cap") { ok = false }
+    if !guessed(larger, "targets", "", "T1-guess-targets-over-root-cap") { ok = false }
+    let id_pad = "a".repeat(62)
+    let long_sig = "b".repeat(1024)
+    let snapshot_digest = "a".repeat(64)
+    var long_sigs = ""
+    for i in 0..16 {
+        if i > 0 { long_sigs += "," }
+        var label = "{i}"
+        if i < 10 { label = "0{i}" }
+        long_sigs += "{{\"keyid\":\"{id_pad}{label}\",\"sig\":\"{long_sig}\"}}"
+    }
+    let stamp_over = "{{\"signatures\":[{long_sigs}],\"signed\":{{\"_type\":\"timestamp\",\"expires\":\"2030-01-01T00:00:00Z\",\"meta\":{{\"snapshot.json\":{{\"hashes\":{{\"sha256\":\"{snapshot_digest}\"}},\"length\":100,\"version\":1}}}},\"spec_version\":\"1.0.37\",\"version\":1}}}}"
+    if !row(stamp_over.len > 16384 && stamp_over.len < 65536, "T1-guess-timestamp-over-cap-size") {
+        ok = false
+    }
+    if !guessed(
+        stamp_over.bytes(),
+        "",
+        "metadata-byte-limit",
+        "T1-guess-timestamp-over-cap-refused",
+    ) {
+        ok = false
+    }
+    let over_all = " ".repeat(1048577)
+    if !guessed(over_all.bytes(), "", "metadata-byte-limit", "T1-guess-over-every-cap") {
+        ok = false
+    }
+    let mirror = r#"{"signatures":[],"signed":{"_type":"mirror","expires":"2030-01-01T00:00:00Z","spec_version":"1.0.37","version":1}}"#
+    if !guessed(mirror.bytes(), "", "role-type", "T1-guess-unknown-role") { ok = false }
     if ok { 0 } else { 1 }
 }

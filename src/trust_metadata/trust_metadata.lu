@@ -289,6 +289,24 @@ pub fn absent(role: str) -> Meta {
     }
 }
 
+/// Parse an envelope whose role the caller does not know: the first role, in the order root, timestamp,
+/// snapshot, targets, whose parse is not `role-type`. Bytes over one role's cap are not that role, so the next
+/// role is tried; `metadata-byte-limit` is the answer only when no role takes the bytes.
+pub fn guess(bytes: List[byte]) -> Meta {
+    var m = absent("root")
+    var over = false
+    for role in ["root", "timestamp", "snapshot", "targets"] {
+        m = parse(bytes, role)
+        if m.error == "metadata-byte-limit" {
+            over = true
+            continue
+        }
+        if m.error != "role-type" { return m }
+    }
+    if over { m.error = "metadata-byte-limit" }
+    m
+}
+
 /// Parse a role envelope without claiming authentication. Bounds precede parsing.
 pub fn parse(bytes: List[byte], role: str) -> Meta {
     var m = absent(role)
