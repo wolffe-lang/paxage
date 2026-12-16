@@ -299,7 +299,7 @@ pub fn guess(bytes: List[byte]) -> Meta {
         m = parse(bytes, role)
         if m.error == "metadata-byte-limit" {
             over = true
-            continue
+            return m
         }
         if m.error != "role-type" { return m }
     }
