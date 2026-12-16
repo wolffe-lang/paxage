@@ -121,13 +121,7 @@ pub fn inspect(path: str, root_path: str, now: int) -> str {
         (mut wrapped).push(125 as byte)
         bytes = wrapped
     }
-    var m = meta.absent("root")
-    var found = false
-    for role in ["root", "timestamp", "snapshot", "targets"] {
-        m = meta.parse(bytes, role)
-        if m.error != "role-type" { found = true; break }
-    }
-    if !found { return "role-type" }
+    let m = meta.guess(bytes)
     if m.error != "" { return m.error }
     let si = json.field(m.data, 0, "signed")
     print("role {m.role}")

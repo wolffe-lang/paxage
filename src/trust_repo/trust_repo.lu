@@ -387,15 +387,6 @@ fn wrap(signed: List[byte]) -> List[byte] {
     out
 }
 
-fn parse_any(bytes: List[byte]) -> meta.Meta {
-    var m = meta.absent("root")
-    for role in ["root", "timestamp", "snapshot", "targets"] {
-        m = meta.parse(bytes, role)
-        if m.error != "role-type" { return m }
-    }
-    m
-}
-
 fn public_of(o: options.Options, flag: str) -> inspect.PublicKey {
     let path = options.flag_value(o, flag)
     if path == "" { return inspect.PublicKey { public: "", error: "role-keys" } }
@@ -478,7 +469,7 @@ fn draft_root(o: options.Options, now: int) -> str {
 fn attach(o: options.Options) -> str {
     let signed_in = io.read(options.flag_value(o, "--signed"), 1048576)
     if signed_in.error != "" { return signed_in.error }
-    let m = parse_any(wrap(signed_in.bytes))
+    let m = meta.guess(wrap(signed_in.bytes))
     if m.error != "" { return m.error }
     var defining = copy m
     if m.role != "root" {
@@ -721,7 +712,7 @@ fn commit(repo: str, o: options.Options, now: int, f: failpoint.Fail) -> str {
     for path in o.adds {
         let input = io.read(path, 1048576 + 65536)
         if input.error != "" { return input.error }
-        let m = parse_any(input.bytes)
+        let m = meta.guess(input.bytes)
         if m.error != "" { return m.error }
         (mut items).push(Item { bytes: copy input.bytes, m: copy m })
     }
