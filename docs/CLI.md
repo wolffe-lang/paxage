@@ -252,7 +252,10 @@ target, the signature count, and with `--root` (a root is checked against itself
 verdict per signature: `valid`, `invalid` or `unknown-key`, then `threshold K valid V met` or
 `not-met`. It reports and does not judge: a missing signature, an invalid one or an expired file
 still exits 0. A file that is not canonical metadata refuses by name, for example
-`non-canonical-signed`, and an unreadable one `not-found`.
+`non-canonical-signed`, and an unreadable one `not-found`. The role comes from the file: root,
+timestamp, snapshot and targets are tried in turn, each under its own byte ceiling, so a targets
+file larger than the timestamp's 16,384 bytes is read as targets; a file over the ceiling of
+every role it could be refuses `metadata-byte-limit`.
 
 Trust directories belong to an unprivileged caller. At euid 0 every command that
 takes one refuses `privileged-trust-refused`: the key directories of `repo

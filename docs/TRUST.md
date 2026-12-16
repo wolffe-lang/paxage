@@ -23,7 +23,10 @@ Local client byte ceilings are timestamp 16,384, root 65,536, snapshot 65,536,
 and targets 1,048,576. An authenticated length does not raise these ceilings.
 Stop after cap+1 bytes, never read an entire hostile file before checking.
 Refuse `metadata-byte-limit`; a bound length must match exactly, otherwise
-`metadata-length`. Root rotation accepts at most 32 steps per invocation;
+`metadata-length`. A verb that reads a file without being told its role (`repo
+inspect`, `repo attach`, `repo commit`) tries root, timestamp, snapshot and
+targets in turn, each under its own ceiling, so a file over one role's ceiling is
+tried as the next; it refuses `metadata-byte-limit` only when no role takes it. Root rotation accepts at most 32 steps per invocation;
 reaching the limit without establishing termination refuses `root-chain-limit`.
 Already accepted roots remain durable and the next invocation can continue.
 Maximum keys 16, signatures per envelope 16, targets 768 (256 package versions

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Read a metadata file over one role's byte ceiling as the next role. `repo inspect`, `repo attach` and `repo commit` work out a file's role by trying root, timestamp, snapshot and targets in turn; a file larger than the timestamp's 16,384 bytes was refused `metadata-byte-limit` there and never tried as snapshot or targets, so a targets file over 16 KiB could not be inspected, signed or committed. Each role's ceiling now applies only while that role is tried, and `metadata-byte-limit` is the answer only when no role takes the file; a timestamp over its own ceiling is still refused. Clients are unchanged: they read each role by name, under that role's ceiling (#160).
+
 ## 0.3.0 — 2026-12-12
 
 - Experimental preview, cut from trunk: the first release that reads set-ID packages under a declared `setid` feature and PAX's registered accounts and directories, and that keeps installing past a manifest it cannot read, where a 0.2 client refuses the whole update. It adds `verify --unowned`, `trust reset`, signed site data and the package website, keeps the base meta-package installed, never downgrades implicitly, and carries 0.2.2's fix. The formats gain the `setid` feature and the `site-data` target kind, and the client's rules for manifests it cannot read and for implicit downgrades change ([FORMAT F3](docs/FORMAT.md)).
