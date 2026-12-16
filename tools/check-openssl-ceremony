@@ -265,6 +265,107 @@ def rows(repo):
     refused(pxg('repo', 'draft-targets', '--repo', stage.as_uri(), '--version', 2, '--expires', EXPIRES,
                 '--manifest', manifest, '--out', out / 'incomplete.signed'), 'ceremony-draft-targets-incomplete', 1,
             'target-incomplete')
+    large_rows(root1, tg, sn, ts)
+
+
+TIMESTAMP_CAP = 16384  # the timestamp role's byte cap; root and snapshot allow 65536, targets 1048576
+
+
+def bulk_names(n):
+    letters = 'abcdefghijklmnopqrstuvwxyz'
+    return [f'bulk{letters[i // 26]}{letters[i % 26]}' for i in range(n)]
+
+
+def large_rows(root1, tg, sn, ts):
+    """A targets file larger than the timestamp's cap is still a targets file.
+
+    The verbs that work out a file's role from its bytes (repo inspect, and repo attach and repo commit) try the roles
+    in turn. A file over one role's byte cap is not that role, so the next role is tried; the cap is the answer only
+    when no role takes the bytes. The control is a real timestamp over its own cap, which stays refused.
+    """
+    out = WORK / 'large'
+    out.mkdir()
+    doc = out / 'docroot'
+    doc.mkdir()
+
+    def commit(*files):
+        args = ['repo', 'commit', '--repo', doc.as_uri(), '--now', NOW]
+        for f in files:
+            args += ['--add', f]
+        return pxg(*args)
+
+    def signed_by(key, data, name):
+        if not Path(data).exists():
+            Path(data).write_bytes(b'the draft verb wrote nothing')
+        target = out / name
+        attach(data, [(key, key.sign(data))], target, root=root1)
+        return target
+
+    ok(commit(root1), 'large-root-committed', last='repo commit ok')
+    names = bulk_names(32)
+    args = ['repo', 'draft-targets', '--repo', doc.as_uri(), '--version', 1, '--expires', EXPIRES,
+            '--out', out / '1.targets.signed']
+    for name in names:
+        manifest, buildinfo = ct.simple(name).build(WORK / 'packages')
+        args += ['--manifest', manifest, '--buildinfo', buildinfo]
+    p = pxg(*args)
+    signed_t = out / '1.targets.signed'
+    size = signed_t.stat().st_size if signed_t.exists() else 0
+    # The case is what it claims: over the timestamp's cap, under root's and snapshot's.
+    check(p.returncode == 0 and TIMESTAMP_CAP < size < 65536, 'large-targets-over-timestamp-cap',
+          f'size={size} ' + ct.describe(p))
+    if not signed_t.exists():
+        signed_t.write_bytes(b'draft-targets wrote nothing')
+    entries = 3 * len(names)
+    p = pxg('repo', 'inspect', '--file', signed_t, '--now', NOW)
+    lines = p.stdout.splitlines()
+    check(p.returncode == 0 and 'role targets' in lines and 'signatures 0' in lines
+          and sum(l.startswith('entry bulk') for l in lines) == entries and lines[-1:] == ['repo inspect ok'],
+          'large-targets-inspect-unsigned', ct.describe(p))
+    st = tg.sign(signed_t)
+    targets_json = out / '1.targets.json'
+    p = attach(signed_t, [(tg, st)], targets_json, root=root1)
+    check(p.returncode == 0 and p.stdout.splitlines()[-1:] == ['repo attach ok'], 'large-targets-attach',
+          ct.describe(p))
+    if targets_json.exists():
+        env = json.loads(targets_json.read_text())
+        check(len(env['signatures']) == 1 and tg.verifies(signed_t, env['signatures'][0]['sig']),
+              'large-targets-attach-openssl-verifies')
+    p = pxg('repo', 'inspect', '--file', targets_json, '--root', root1, '--now', NOW)
+    lines = p.stdout.splitlines()
+    check(p.returncode == 0 and 'threshold 1 valid 1 met' in lines
+          and sum(l.startswith('entry bulk') for l in lines) == entries, 'large-targets-inspect', ct.describe(p))
+    ok(commit(targets_json), 'large-targets-commit', last='repo commit ok')
+    # The rest of the publication, and a client that reads the large targets file through the snapshot.
+    s1 = out / '1.snapshot.signed'
+    pxg('repo', 'draft-snapshot', '--repo', doc.as_uri(), '--version', 1, '--targets-version', 1, '--expires', EXPIRES,
+        '--out', s1)
+    commit(signed_by(sn, s1, '1.snapshot.json'))
+    m1 = out / '1.timestamp.signed'
+    pxg('repo', 'draft-timestamp', '--repo', doc.as_uri(), '--version', 1, '--snapshot-version', 1, '--expires',
+        EXPIRES, '--out', m1)
+    ok(commit(signed_by(ts, m1, '1.timestamp.json')), 'large-targets-published', last='repo commit ok')
+    p = pxg('repo', 'verify', '--repo', doc.as_uri(), '--root', root1, '--state', out / 'verify-state',
+            '--cache', out / 'verify-cache', '--now', NOW)
+    ok(p, 'large-targets-client-verifies', last='repo verify ok')
+
+    # Control: a timestamp over its own cap stays refused by name, by inspect and by commit alike. Its sixteen
+    # signatures (the most any role allows) carry long signature strings; the same file with ordinary 64-byte
+    # signatures inspects as a timestamp, so the size is its only fault.
+    sig_ids = [hashlib.sha256(f'large-control-{i}'.encode()).hexdigest() for i in range(16)]
+    signed_part = {'_type': 'timestamp', 'expires': EXPIRES, 'spec_version': '1.0.37', 'version': 1,
+                   'meta': {'snapshot.json': {'hashes': {'sha256': 'a' * 64}, 'length': 100, 'version': 1}}}
+    big = out / 'oversized-timestamp.json'
+    big.write_bytes(canonical({'signatures': [{'keyid': k, 'sig': k * 16} for k in sig_ids], 'signed': signed_part}))
+    small = out / 'small-timestamp.json'
+    small.write_bytes(canonical({'signatures': [{'keyid': k, 'sig': k * 2} for k in sig_ids], 'signed': signed_part}))
+    check(TIMESTAMP_CAP < big.stat().st_size < 65536, 'large-control-timestamp-over-cap', str(big.stat().st_size))
+    p = pxg('repo', 'inspect', '--file', small, '--now', NOW)
+    check(p.returncode == 0 and 'role timestamp' in p.stdout.splitlines(), 'large-control-small-timestamp-inspects',
+          ct.describe(p))
+    refused(pxg('repo', 'inspect', '--file', big, '--now', NOW), 'large-control-timestamp-inspect-refused', 1,
+            'metadata-byte-limit')
+    refused(commit(big), 'large-control-timestamp-commit-refused', 1, 'metadata-byte-limit')
 
 
 def main():
