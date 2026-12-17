@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 — DATE
 
+- Experimental preview, as 0.3.0, with one fix for publishers: a repository's signing and publishing verbs now read a targets file over 16 KiB. No change to the formats, the trust rules or what a client accepts.
 - Read a metadata file over one role's byte ceiling as the next role. `repo inspect`, `repo attach` and `repo commit` work out a file's role by trying root, timestamp, snapshot and targets in turn; a file larger than the timestamp's 16,384 bytes was refused `metadata-byte-limit` there and never tried as snapshot or targets, so a targets file over 16 KiB could not be inspected, signed or committed. Each role's ceiling now applies only while that role is tried, and `metadata-byte-limit` is the answer only when no role takes the file; a timestamp over its own ceiling is still refused. Clients are unchanged: they read each role by name, under that role's ceiling (#160).
+- The daily canary also installs a package from the public repository with the released 0.2.2 client, into a new disposable root on Ubuntu and on macOS, checks the installed bytes against the signed targets, removes it and checks that no package file remains. On macOS this is a logical install of a Linux package; nothing runs. Pull requests that touch the check replay recorded fixtures and do not contact the repository (#124).
 
 ## 0.3.0 — 2026-12-12
 
