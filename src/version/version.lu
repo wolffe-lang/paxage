@@ -5,7 +5,7 @@ use std.str as text
 /// paxage's own release: the one place src/ writes it. src/wolf.pkg's `version` is the same, and a names row holds
 /// the two equal.
 pub fn release() -> str {
-    "0.3.1"
+    "0.3.0"
 }
 
 /// The line `paxage version` prints; the site receipt records the same line.
