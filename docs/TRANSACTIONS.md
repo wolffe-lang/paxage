@@ -9,7 +9,15 @@ archiver's or filesystem's source was read.
 ## X1 — Roots and privilege
 
 Every root verb takes `--root DIR`, a synthetic root. `/` refuses
-`live-root-unsupported`: the live root waits for PAX's boot recovery. A root is
+`live-root-unsupported` except in two PAX boot phases that PID 1 records on its
+runtime volume for the held root: the reserved recovery copy may run `rescue`
+during early recovery, and an authenticated maintenance boot may run `init`,
+`install`, `remove`, `status`, `verify` and `rescue` on an ordered journalled
+root. There `--now` refuses `live-root-clock`, a network or persisted remote
+repository refuses `live-root-repository`, a client and recovery copy that are
+linked, differ or are not root-owned single files refuse `live-root-pair`, a
+protected path or package action refuses `live-root-policy PATH`, and unsafe
+state directories refuse `live-root-state PATH`. A root is
 initialized once (`init`) as *privileged* (euid 0: manifest owners are applied by
 handle) or *logical* (any other caller, on a root that caller owns; owners and
 FORMAT F5.1's set-ID bits are recorded but never applied, as staging does). The mode is fixed at init; using a root

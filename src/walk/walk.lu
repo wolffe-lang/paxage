@@ -81,6 +81,13 @@ pub fn join(dir: str, name: str) -> str {
     "{dir}/{name}"
 }
 
+/// An absolute name for the few APIs that cannot take a held directory.
+/// Do not give a live path a double leading slash.
+pub fn absolute(r: Root, rel: str) -> str {
+    if r.path == "/" { return "/{rel}" }
+    "{r.path}/{rel}"
+}
+
 /// Hold the root. The caller's path is canonicalized once; afterwards only the
 /// handle and its identity are trusted.
 pub fn open_root(path: str) -> Root {
