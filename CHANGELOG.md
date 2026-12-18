@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 — DATE
+## 0.3.1 — 2026-12-18
 
 - Experimental preview, as 0.3.0, with one fix for publishers: a repository's signing and publishing verbs now read a targets file over 16 KiB. No change to the formats, the trust rules or what a client accepts.
 - Read a metadata file over one role's byte ceiling as the next role. `repo inspect`, `repo attach` and `repo commit` work out a file's role by trying root, timestamp, snapshot and targets in turn; a file larger than the timestamp's 16,384 bytes was refused `metadata-byte-limit` there and never tried as snapshot or targets, so a targets file over 16 KiB could not be inspected, signed or committed. Each role's ceiling now applies only while that role is tried, and `metadata-byte-limit` is the answer only when no role takes the file; a timestamp over its own ceiling is still refused. Clients are unchanged: they read each role by name, under that role's ceiling (#160).
