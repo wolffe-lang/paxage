@@ -458,6 +458,11 @@ def phase_check(job):
         say(f'GUEST checked {s["scenario"]} fs={s["fs"]} rows={len(rows)} red={sum(1 for g, _ in rows.values() if not g)}')
 
 
+def phase_pending_io(job):
+    pending = load('pending_io', HERE / 'check-pending-io')
+    pending.guest(job, ct, disks()['pcscratch'], mkfs, mount, umount, emit)
+
+
 def main():
     job = json.loads(Path(sys.argv[1]).read_text())
     say(f'GUEST start phase={job["phase"]} kernel={os.uname().release}')
@@ -465,7 +470,8 @@ def main():
             for name in ('paxage', 'paxage-failpoint')}
     say('GUEST binaries ' + json.dumps(bins, sort_keys=True))
     try:
-        {'run': phase_run, 'eio': phase_eio, 'check': phase_check}[job['phase']](job)
+        {'run': phase_run, 'eio': phase_eio, 'check': phase_check,
+         'pending-io': phase_pending_io}[job['phase']](job)
     except SystemExit as e:
         say(str(e) if e.code not in (None, 0, 1) else f'FAIL guest-phase-{job["phase"]} exit={e.code}')
         FAILED.append('guest-phase')

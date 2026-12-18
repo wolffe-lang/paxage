@@ -181,6 +181,18 @@ that does not verify refuses `rescue-ambiguous-generation`. A swapped ancestor
 refuses `rescue-unknown-state`. Every refusal exits 9 and is repeatable once the
 operator restores the named path.
 
+`tools/check-pending-io` runs the shipped executable in a disposable Linux
+VM. For each verb, including `trust reset`, it traces a control to locate the
+first `openat` of `transactions` and, separately, its first `getdents64`.
+On a root with an unprepared transaction it requires exactly one injected
+EIO at the selected call. It checks the decoded descriptor path and the
+directory's held device and inode. It compares the tree before and after,
+including the pending sentinel, database, manifests, trust and cache.
+Without a fault, rescue must discard the unprepared transaction once and
+then report nothing pending. The same idle result is required when the
+transaction directory is absent. `--historical` runs only the rescue pair
+and controls for comparison with an older client.
+
 ## X7 — Actions
 
 A package names compiled registry entries (`src/registry`), never ids or paths:
