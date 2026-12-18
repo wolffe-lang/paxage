@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Prove X2 before staging, on two ext3 volumes and tmpfs in the Linux guest.
+
+Run with --vm target/static after tools/build --static. Use the same KVM and
+PAXAGE_GUEST_DIR as check-powercut. The guest sees only disposable disks.
+"""
+import argparse
+from collections import Counter
+import ctypes
+import os
+from pathlib import Path
+import runpy
+import shutil
+import struct
+import sys
+
+TOOLS = Path(__file__).resolve().parent
+STATE = 'var/lib/paxage'
+CACHE = 'var/cache/paxage'
+CASES = [
+    ('PAYLOAD', 'usr/share/cross', 'ext3'),
+    ('UNQUALIFIED', 'usr/share/cross', 'tmpfs'),
+    ('STATE', STATE, 'ext3'),
+    ('TRANSACTIONS', STATE + '/transactions', 'tmpfs'),
+    ('GENERATIONS', STATE + '/generations', 'tmpfs'),
+    ('CACHE-PART', CACHE + '/.part', 'tmpfs'),
+    ('CACHE-OBJECTS', CACHE + '/objects/sha256', 'tmpfs'),
+    ('TRUST', STATE + '/trust', 'tmpfs'),
+]
+PREFIX = 'PXG-MULTIVOLUME-'
+
+
+def rows(scope):
+    cases = CASES if scope == 'all' else CASES[:3]
+    return [PREFIX + name for name, _, _ in cases] + [PREFIX + 'CONTROL']
+
+
+def created(data):
+    """Read inotify events. A later cleanup cannot make a creation disappear."""
+    result = []
+    while data:
+        if len(data) < 16:
+            raise ValueError('short inotify header')
+        wd, mask, _, size = struct.unpack_from('iIII', data)
+        if wd < 0 or not mask & 0x180 or size == 0 or len(data) < 16 + size:
+            raise ValueError('lost or malformed inotify event')
+        result.append(data[16:16 + size].split(b'\0')[0])
+        data = data[16 + size:]
+    return result
+
+
+def observe(path, command):
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), 'inotify_init1')
+    try:
+        # IN_CREATE | IN_MOVED_TO. Watch the state itself before init.
+        if libc.inotify_add_watch(fd, os.fsencode(path), 0x180) < 0:
+            raise OSError(ctypes.get_errno(), 'inotify_add_watch')
+        p = command()
+        events = []
+        while True:
+            try:
+                data = os.read(fd, 65536)
+            except BlockingIOError:
+                return p, events
+            if not data:
+                raise ValueError('inotify unexpectedly closed')
+            events.extend(created(data))
+    finally:
+        os.close(fd)
+
+
+def refused(path, code, err, same, events):
+    return code == 1 and err == f'paxage: cross-filesystem {path}\n' and same and not events
+
+
+def check_receipt(wanted, lines, guest):
+    n = sum(line.startswith('FAIL ') for line in lines)
+    marks = [line for line in guest if line.startswith(('GUEST done', 'GUEST exit'))]
+    if (Counter(line.split()[1] for line in lines) != Counter(wanted)
+            or marks != [f'GUEST done phase=multivolume red={n}', f'GUEST exit {int(bool(n))}']):
+        raise ValueError('invalid guest result: ' + repr((lines, marks)))
+
+
+def guest(job, ct, disks, mkfs, mount, umount, emit):
+    at = Path('/mnt/volumes')
+    primary, second = disks['pcmatrix'], disks['pcscratch']
+    if primary == second:
+        raise ValueError('need two disks')
+    mkfs('ext3', primary)
+    if mount('ext3', primary, at).returncode:
+        raise ValueError('mount primary ext3')
+    try:
+        ct.WORK = at
+        fixture = ct.fixture_dir(at / 'fixture')
+        ct.fixture_dir(fixture / 'packages')
+        repo = ct.Repo(fixture)
+        repo.setup()
+        repo.publish([ct.cross_package()])
+        roots = ct.Roots(repo)
+
+        def install():
+            return ct.pxg('install', '--root', root, 'cross', '--now', ct.NOW)
+
+        def init():
+            return ct.pxg('init', '--root', root, '--repo', repo.url, '--pinned-root', repo.pinned,
+                          '--arch', ct.ARCH, '--slot', ct.SLOT, '--now', ct.NOW)
+
+        wanted = rows(job['scope'])
+        for name, rel, fs in CASES:
+            if PREFIX + name not in wanted:
+                continue
+            root = roots.fresh(name) if name == 'STATE' else roots.ready(name)
+            path = root / rel
+            path.mkdir(parents=True, exist_ok=True)
+            seed = at / ('seed-' + name)
+            shutil.copytree(path, seed, symlinks=True)
+            if fs == 'ext3':
+                mkfs(fs, second)
+                mounted = mount(fs, second, path)
+            else:
+                mounted = mount(fs, 'tmpfs', path, opts='size=16m')
+            if mounted.returncode:
+                raise ValueError(f'{name} mount: {mounted.stderr}')
+            try:
+                shutil.copytree(seed, path, symlinks=True, dirs_exist_ok=True)
+                if path.stat().st_dev == root.stat().st_dev:
+                    raise ValueError(f'{name} did not mount another filesystem')
+                # Resolving the payload may legitimately update trust and cache.
+                # Storage failures must happen before either can be written.
+                snapshot = ct.tree_digest if name in ('PAYLOAD', 'UNQUALIFIED') else ct.reset_tree
+                before = snapshot(root)
+                watch = path if name == 'STATE' else root / STATE / 'transactions'
+                p, events = observe(watch, init if name == 'STATE' else install)
+                same = before == snapshot(root)
+                print(f'GUEST volume {name} fs={fs} root={root.stat().st_dev} mounted={path.stat().st_dev} '
+                      f'exit={p.returncode} writes={int(not same)} created={events!r}', flush=True)
+                emit(refused(rel, p.returncode, p.stderr, same, events), PREFIX + name,
+                     f'{ct.describe(p)} writes={int(not same)} created={events!r}')
+            finally:
+                if umount(path).returncode:
+                    raise ValueError(f'{name} umount')
+        root = roots.ready('control')
+        (root / 'usr/share/cross').mkdir(parents=True)
+        p, events = observe(root / STATE / 'transactions', install)
+        emit(p.returncode == 0 and events == [b't1'] and (root / 'usr/share/cross/x').is_file(),
+             PREFIX + 'CONTROL', f'{ct.describe(p)} created={events!r}')
+    finally:
+        if umount(at).returncode:
+            raise ValueError('umount primary ext3')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--vm', type=Path, required=True, metavar='BIN_DIR')
+    ap.add_argument('--scope', choices=['all', 'issue'], default='all', help='issue: only the original three cases and control')
+    args = ap.parse_args()
+    pc = runpy.run_path(str(TOOLS / 'check-powercut'))
+    pc['inputs_digests']()
+    job = dict(phase='multivolume', scope=args.scope)
+    bins = {n: pc['sha256_file'](args.vm / n) for n in ('paxage', 'paxage-failpoint')}
+    work = pc['WORK'] / 'vm/multivolume'
+    if work.exists():
+        shutil.rmtree(work)
+    lines, markers, _ = pc['boot']('multivolume', job, args.vm, scratch=True, matrix=True, timeout=600)
+    check_receipt(rows(args.scope), lines, markers)
+    if pc['guest_json'](markers, 'GUEST binaries ') != [bins]:
+        raise ValueError('guest binary digest mismatch')
+    print('multivolume binaries ' + str(bins))
+    for line in markers:
+        if line.startswith('GUEST volume '):
+            print(line)
+    return int(bool(pc['FAILED']))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

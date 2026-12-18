@@ -350,10 +350,8 @@ fn init(o: Opts, k: transport.Knobs) -> int {
         walk.close_root(c.root)
         return fail("root-owner: an unprivileged root must be the caller's")
     }
-    for rel in [txn.state(), "var/cache/paxage"] {
-        let far = txn.boundary(c, rel)
-        if far != "" { walk.close_root(c.root); return fail(far) }
-    }
+    let far = txn.storage(c)
+    if far != "" { walk.close_root(c.root); return fail(far) }
     let existing = walk.look_path(c.root, txn.state(), false)
     if existing.kind != "absent" {
         walk.close_root(c.root)
@@ -808,6 +806,8 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
     }
     let v = qualify.root(c.root.path)
     if v.error != "" { return finish_open(o, 1, v.error) }
+    let far = txn.storage(c)
+    if far != "" { return finish_open(o, 1, far) }
     load(mut o)
     if o.error != "" { return finish_open(o, o.code, o.error) }
     var news = List[txn.Pkg]()
