@@ -65,7 +65,7 @@ def prepare(root, args, repo, case, ca, trust):
     if case == 'linked-pin':
         os.link(pin, root / 'checks/alias')
     if case == 'writable-pin':
-        pin.chmod(0o666)
+        pin.chmod(0o644)
     if case == 'other-pin':
         F['put'](root / 'checks/other', data, 0o644)
     if case not in REFUSALS:
