@@ -139,5 +139,129 @@ fn main() -> int {
     ] {
         if !row(!live.official_origin(other), "LIVE-not-official-{other}") { ok = false }
     }
+    if !held_rows() { ok = false }
     if ok { 0 } else { 1 }
+}
+
+fn held(name: str, version: str, digest: str, reason: str) -> List[live.Held] {
+    var out = List[live.Held]()
+    (mut out).push(live.Held { name, version, digest, reason })
+    out
+}
+
+fn names(name: str) -> List[str] {
+    var out = List[str]()
+    if name != "" { (mut out).push(name) }
+    out
+}
+
+/// The live install guard: unrequested packages keep version, manifest and reason.
+/// Each refused row breaks exactly one clause, so a plant can disable each alone.
+fn guard(
+    before: List[live.Held],
+    after: List[live.Held],
+    requested: List[str],
+    movable: List[str],
+    want: str,
+    name: str,
+) -> bool {
+    row(live.held_changes(before, after, requested, movable) == want, name)
+}
+
+fn held_rows() -> bool {
+    var ok = true
+    let paper = "paper"
+    if !guard(
+        held(paper, "1-1", "aa", "explicit"),
+        held(paper, "1-1", "aa", "explicit"),
+        names(""),
+        names(""),
+        "",
+        "LIVE-held-unchanged",
+    ) {
+        ok = false
+    }
+    if !guard(
+        held(paper, "1-1", "aa", "explicit"),
+        held(paper, "1-2", "aa", "explicit"),
+        names(""),
+        names(""),
+        "held paper",
+        "LIVE-held-version",
+    ) {
+        ok = false
+    }
+    if !guard(
+        held(paper, "1-1", "aa", "explicit"),
+        held(paper, "1-1", "bb", "explicit"),
+        names(""),
+        names(""),
+        "held paper",
+        "LIVE-held-digest",
+    ) {
+        ok = false
+    }
+    if !guard(
+        held(paper, "1-1", "aa", "explicit"),
+        held(paper, "1-1", "aa", "dependency"),
+        names(""),
+        names(""),
+        "held paper",
+        "LIVE-held-reason",
+    ) {
+        ok = false
+    }
+    if !guard(
+        held(paper, "1-1", "aa", "explicit"),
+        held("ink", "1-1", "cc", "explicit"),
+        names(""),
+        names(""),
+        "held paper",
+        "LIVE-held-dropped",
+    ) {
+        ok = false
+    }
+    if !guard(
+        held(paper, "1-1", "aa", "explicit"),
+        held(paper, "1-2", "bb", "explicit"),
+        names(paper),
+        names(""),
+        "held paper",
+        "LIVE-held-named-bare",
+    ) {
+        ok = false
+    }
+    if !guard(
+        held(paper, "1-1", "aa", "explicit"),
+        held(paper, "1-2", "bb", "explicit"),
+        names(paper),
+        names(paper),
+        "",
+        "LIVE-held-named-exact",
+    ) {
+        ok = false
+    }
+    if !guard(
+        held("felt", "1-1", "dd", "dependency"),
+        held("felt", "1-1", "dd", "explicit"),
+        names("felt"),
+        names(""),
+        "",
+        "LIVE-held-named-reason",
+    ) {
+        ok = false
+    }
+    var grown = held(paper, "1-1", "aa", "explicit")
+    (mut grown).push(live.Held { name: "nib", version: "1-1", digest: "ee", reason: "dependency" })
+    if !guard(
+        held(paper, "1-1", "aa", "explicit"),
+        grown,
+        names("quill"),
+        names(""),
+        "",
+        "LIVE-held-new-dep",
+    ) {
+        ok = false
+    }
+    ok
 }

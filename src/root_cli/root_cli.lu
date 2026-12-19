@@ -862,7 +862,13 @@ fn closure(all: List[txn.Pkg], installed: List[txn.Pkg], wants: List[model.Need]
     kept
 }
 
-fn resolve(o: Open, u: Universe, wants: List[model.Need], explicit: List[str]) -> Chosen {
+fn resolve(
+    o: Open,
+    u: Universe,
+    wants: List[model.Need],
+    explicit: List[str],
+    holds: List[str],
+) -> Chosen {
     var out = Chosen { pkgs: List[txn.Pkg](), code: 0, error: "" }
     var all = copy u.pkgs
     for p in o.pkgs {
@@ -884,7 +890,7 @@ fn resolve(o: Open, u: Universe, wants: List[model.Need], explicit: List[str]) -
     var s = model.Snapshot {
         packages: List[model.Package](),
         installed: List[str](),
-        holds: List[str](),
+        holds: copy holds,
         arch: o.g.arch,
         slot: o.g.slot,
         budget: 1000000,
@@ -918,6 +924,40 @@ fn resolve(o: Open, u: Universe, wants: List[model.Need], explicit: List[str]) -
 }
 
 fn pkg_less(a: txn.Pkg, b: txn.Pkg) -> bool { version.lexical(a.name, b.name) < 0 }
+
+/// The first held package, by name, that the request would change if nothing
+/// were held, or "" when an unheld solve fails too or changes none of them.
+fn held_blocker(
+    o: Open,
+    u: Universe,
+    wants: List[model.Need],
+    explicit: List[str],
+    holds: List[str],
+) -> str {
+    let free = resolve(o, u, wants, explicit, List[str]())
+    if free.error != "" { return "" }
+    var first = ""
+    for p in o.pkgs {
+        var held = false
+        for h in holds { if h == model.id(p.model) { held = true } }
+        if !held { continue }
+        var same = false
+        for q in free.pkgs {
+            if q.name == p.name && q.version == p.version && q.digest == p.digest { same = true }
+        }
+        if !same && (first == "" || version.lexical(p.name, first) < 0) { first = p.name }
+    }
+    first
+}
+
+fn held_of(pkgs: List[txn.Pkg]) -> List[gate.Held] {
+    var out = List[gate.Held]()
+    for p in pkgs {
+        (mut out).push(gate.
+            Held { name: p.name, version: p.version, digest: p.digest, reason: p.reason })
+    }
+    out
+}
 
 /// upgrade's report of each package it leaves below a version this client cannot read, naming the
 /// newest such version and what it needs.
@@ -1039,9 +1079,37 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
             (mut wants).push(n)
             (mut explicit).push(n.name)
         }
-        let chosen = resolve(o, u, wants, explicit)
-        if chosen.error != "" { return finish_open(o, chosen.code, chosen.error) }
+        // On the live root an install holds every installed package it was not
+        // asked to change; only a request its installed version does not meet
+        // may move a package.
+        let live = c.root.path == "/" && verb == "install"
+        var holds = List[str]()
+        var requested = List[str]()
+        var movable = List[str]()
+        if live {
+            for s in opts.names { (mut requested).push(spec(s, o.g.arch, o.g.slot).name) }
+            for p in o.pkgs {
+                var keep = true
+                for s in opts.names {
+                    let n = spec(s, o.g.arch, o.g.slot)
+                    if n.name == p.name && !solver.satisfies(p.model, n) { keep = false }
+                }
+                if keep { (mut holds).push(model.id(p.model)) } else { (mut movable).push(p.name) }
+            }
+        }
+        let chosen = resolve(o, u, wants, explicit, holds)
+        if chosen.error != "" {
+            if live && chosen.code == 3 {
+                let blocker = held_blocker(o, u, wants, explicit, holds)
+                if blocker != "" { return finish_open(o, 1, "live-root-held {blocker}") }
+            }
+            return finish_open(o, chosen.code, chosen.error)
+        }
         news = chosen.pkgs
+        if live {
+            let moved = gate.held_changes(held_of(o.pkgs), held_of(news), requested, movable)
+            if moved != "" { return finish_open(o, 5, "internal-plan-error: {moved}") }
+        }
         if verb == "upgrade" { held_back(news, u.ignored) }
     } else if verb == "remove" {
         if opts.names.len == 0 { return finish_open(o, 2, "remove needs at least one package") }
