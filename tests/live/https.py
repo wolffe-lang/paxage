@@ -130,7 +130,7 @@ def session(con, password, case, server, payload, old_timestamp):
         need(server.connections == 0, 'unexpected network during refusal')
         return
     if case == 'enroll':
-        expect(con, INIT, 0, 'init ok')
+        expect(con, INIT + ' --tls-roots /checks/other', 0, 'init ok')
         status(con)
         need(server.connections == 0, 'enrollment contacted repository')
         expect(con, INSTALL, 1, 'paxage: update: timestamp: signature-threshold')
