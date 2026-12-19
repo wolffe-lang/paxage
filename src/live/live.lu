@@ -337,6 +337,7 @@ pub fn held_changes(
         for i in 0..after.len { if after[i].name == b.name { at = i } }
         if at < 0 { return "held {b.name}" }
         if !listed(movable, b.name) &&
+            !listed(requested, b.name) &&
             (after[at].version != b.version || after[at].digest != b.digest) {
             return "held {b.name}"
         }
