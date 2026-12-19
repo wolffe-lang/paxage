@@ -335,7 +335,7 @@ pub fn held_changes(
     for b in before {
         var at = -1
         for i in 0..after.len { if after[i].name == b.name { at = i } }
-        if at < 0 { return "held {b.name}" }
+        if at < 0 { continue }
         if !listed(movable, b.name) &&
             (after[at].version != b.version || after[at].digest != b.digest) {
             return "held {b.name}"
