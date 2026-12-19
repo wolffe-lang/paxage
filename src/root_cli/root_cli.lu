@@ -322,7 +322,9 @@ fn load(mut o: Open) {
         o.error = "ownership-mode-mismatch: this root is {o.g.ownership}"
         return
     }
-    if o.c.root.path == "/" && !gate.local_origin(o.g.repository) {
+    if o.c.root.path == "/" &&
+        !gate.local_origin(o.g.repository) &&
+        !gate.official_origin(o.g.repository) {
         o.code = 1
         o.error = "live-root-repository"
         return
