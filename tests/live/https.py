@@ -249,7 +249,7 @@ def main():
     for case in args.case or CASES:
         name = f'PXG-HTTPS-{case.upper()}-{args.leg}'
         try:
-            take(args, ct, repo, rows.Console, ca, wrong if case == 'wrong-peer' else right, trust, case, old)
+            take(args, ct, repo, rows.Console, ca, right, trust, case, old)
             print('PASS ' + name, flush=True)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print('FAIL ' + name + ' ' + str(exc), flush=True)
