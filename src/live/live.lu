@@ -340,7 +340,7 @@ pub fn held_changes(
             (after[at].version != b.version || after[at].digest != b.digest) {
             return "held {b.name}"
         }
-        if !listed(requested, b.name) && after[at].reason != b.reason { return "held {b.name}" }
+        if !listed(requested, b.name) && after[at].reason == "" { return "held {b.name}" }
     }
     ""
 }
