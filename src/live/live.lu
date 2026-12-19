@@ -173,6 +173,10 @@ pub fn local_origin(path: str) -> bool {
     path.len > 1 && path.starts_with("/") && schema.path(path[1..])
 }
 
+/// Recognition only: even a machine with no network or CA bundle must
+/// recover from its committed database before it can start services.
+pub fn official_origin(name: str) -> bool { name == "https://pkg.lupp.us/pax/" }
+
 fn parent(path: str) -> bool {
     path == "bin" || path == "etc" || path == "usr" || path == "usr/lib"
 }

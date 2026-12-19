@@ -13,8 +13,11 @@ Every root verb takes `--root DIR`, a synthetic root. `/` refuses
 runtime volume for the held root: the reserved recovery copy may run `rescue`
 during early recovery, and an authenticated maintenance boot may run `init`,
 `install`, `remove`, `status`, `verify` and `rescue` on an ordered journalled
-root. There `--now` refuses `live-root-clock`, a network or persisted remote
-repository refuses `live-root-repository`, a client and recovery copy that are
+root. There `--now` refuses `live-root-clock`. A live database may name a canonical local directory or
+exactly `https://pkg.lupp.us/pax/`; any other remote repository refuses
+`live-root-repository`. Recovery recognizes the recorded name without opening
+the repository, reading trust or requiring a working ordinary client. Network
+enrollment and fetching still refuse `live-root-repository`. In maintenance, a client and recovery copy that are
 linked, differ or are not root-owned single files refuse `live-root-pair`, a
 protected path or package action refuses `live-root-policy PATH`, and unsafe
 state directories refuse `live-root-state PATH`. A root is
