@@ -123,7 +123,7 @@ def session(con, password, case, server, payload, old_timestamp):
         command = {'other-pin': INIT.replace(PIN, '/checks/other'),
                    'override-clock': INIT + ' --now ' + F['NOW'],
                    'override-ca': INIT + ' --tls-roots /checks/other',
-                   'other-origin': INIT.replace(BASE, BASE + 'other/')}.get(case, INIT)
+                   'other-origin': INIT}.get(case, INIT)
         expect(con, command, 1, 'paxage: ' + REFUSALS[case] + (':' if case == 'wrong-clock' else ''))
         expect(con, 'status --json', 1,
                'paxage: pending-unreadable var/lib/paxage/transactions (absent: var/lib/paxage)')
