@@ -25,6 +25,8 @@ CASES = {'idle': ('nothing to do', 'old'), 'discard': ('discarded t2', 'old'),
          'bad-intent': ('rescue-malformed-intent', None),
          'missing-backup': ('rescue-missing-backup', None),
          'missing-tx': ('pending-unreadable', None)}
+OFFLINE = {'offline-' + k: k for k in ('idle', 'discard', 'undo', 'finish', 'bad-intent')}
+OFFLINE['offline-other'] = 'idle'
 ENROLL = ('enroll', 'pair-link', 'pair-mismatch')
 MAINT = 'Package maintenance> '
 RESCUE = 'Package rescue> '
@@ -83,12 +85,18 @@ def image(opts, ct, repo, case, top, password):
         shutil.copytree(repo.repo, public)
         shutil.copyfile(repo.pinned, root / 'checks/root.json')
         need(not list(public.rglob('*.key')), 'non-public fixture')
-    elif case in CASES:
-        FX['seed'](ct, repo, root, case, privileged=True)
-        side = CASES[case][1]
+    elif case in CASES or case in OFFLINE:
+        scenario = OFFLINE.get(case, case)
+        origin = None
+        if case in OFFLINE:
+            # No NIC, CA bundle, repository, pin, trust state or normal client.
+            (root / 'bin/pxg').unlink()
+            origin = FX['OFFICIAL'] + ('other/' if case == 'offline-other' else '')
+        FX['seed'](ct, repo, root, scenario, privileged=True, origin=origin)
+        side = CASES[scenario][1]
         if side:
             n = 1 if side == 'old' else 2
-            db = FX['database'](repo, n, 'privileged')
+            db = FX['database'](repo, n, 'privileged', origin)
             (root / 'checks/current').write_bytes(FX['pointer'](n, db))
             (root / 'checks/database').write_bytes(db)
             (root / 'checks/side').write_text(side)
@@ -195,7 +203,9 @@ def boot(opts, ct, repo, case, console):
     if case == 'fresh':
         return [('FRESH', text.count('STATE fresh') == 1 and text.count(LOGIN) == 1 and RESCUE not in text
                  and text.index('STATE fresh') < text.index(LOGIN), 'fresh observer or login missing')]
-    word, side = CASES[case]
+    word, side = CASES[OFFLINE.get(case, case)]
+    if case == 'offline-other':
+        word, side = 'rescue-ambiguous-generation (live-root-repository)', None
     ok = FX['order'](text, 'rescue: ' + word, side) if side else FX['blocked'](text, word)
     cause = 'different boot outcome'
     if DENIAL in text.splitlines() and 'Recovery blocked: rescue exited 1' in text.splitlines() and RESCUE in text:
@@ -209,7 +219,7 @@ def main():
         ap.add_argument('--' + opt, type=Path, required=True)
     ap.add_argument('--leg', choices=['bios', 'uefi'], required=True)
     ap.add_argument('--fresh-only', action='store_true')
-    ap.add_argument('--case', action='append', choices=['fresh', *ENROLL, *CASES],
+    ap.add_argument('--case', action='append', choices=['fresh', *ENROLL, *CASES, *OFFLINE],
                     help='run only this case (repeatable), for isolated plant takes')
     args = ap.parse_args()
     need(os.geteuid() == 0 and Path('/dev/kvm').exists(), 'requires an isolated KVM container')
@@ -224,7 +234,7 @@ def main():
     ct.BIN = HERE.parents[1] / 'target/static/paxage'
     repo = FX['publish'](ct, args.out)
     red = 0
-    for case in (['fresh'] if args.fresh_only else args.case or ['fresh', *ENROLL, *CASES]):
+    for case in (['fresh'] if args.fresh_only else args.case or ['fresh', *ENROLL, *CASES, *OFFLINE]):
         try:
             for key, ok, why in boot(args, ct, repo, case, rows.Console):
                 print(('PASS' if ok else 'FAIL') + f' PXG-LIVE-{key}-{args.leg}' + ('' if ok else ' ' + why), flush=True)
