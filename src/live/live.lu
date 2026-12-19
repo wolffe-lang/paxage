@@ -177,6 +177,25 @@ pub fn local_origin(path: str) -> bool {
 /// recover from its committed database before it can start services.
 pub fn official_origin(name: str) -> bool { name == "https://pkg.lupp.us/pax/" }
 
+/// The image, not a caller-supplied URL, supplies both trust inputs. Check
+/// each ancestor on the held root; the pin bytes are checked again on read.
+pub fn image_file(r: walk.Root, rel: str, limit: int) -> bool {
+    var ancestor = walk.parent_of(rel)
+    while ancestor != "" {
+        if !safe_dir(r, ancestor) { return false }
+        ancestor = walk.parent_of(ancestor)
+    }
+    let file = walk.look_path(r, rel, false)
+    file.kind == "file" &&
+        file.uid == 0 &&
+        file.gid == 0 &&
+        file.nlink == 1 &&
+        file.mode == 420 &&
+        file.dev == r.dev &&
+        file.length > 0 &&
+        file.length <= limit
+}
+
 fn parent(path: str) -> bool {
     path == "bin" || path == "etc" || path == "usr" || path == "usr/lib"
 }

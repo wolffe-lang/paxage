@@ -172,7 +172,9 @@ fn open_root(opts: Opts, fp: failpoint.Fail, verb: str) -> txn.Ctx {
         if opts.now != "" {
             r.error = "live-root-clock"
         } else if opts.tls_roots != "" ||
-            verb == "init" && trust_options.file_path(opts.repo) == "" ||
+            verb == "init" &&
+                trust_options.file_path(opts.repo) == "" &&
+                !gate.official_origin(opts.repo) ||
             verb != "init" && opts.repo != "" {
             r.error = "live-root-repository"
         } else if opts.purge || opts.yes {
@@ -497,7 +499,19 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
     let opened = transport.open(o.repo, roots_of(o), now, transport.shipped())
     if opened.error != "" { return fail(opened.error) }
     let repo = opened.name
-    if c.root.path == "/" && (opened.network || !gate.local_origin(repo)) {
+    let online = c.root.path == "/" && opened.network
+    if online {
+        if !gate.official_origin(repo) ||
+            repo != o.repo ||
+            o.arch != "x86_64" ||
+            o.slot != "default" {
+            return fail("live-root-repository")
+        }
+        if o.pinned != "/usr/share/paxage/pax.root.json" ||
+            !gate.image_file(c.root, "usr/share/paxage/pax.root.json", 2305) {
+            return fail("live-root-anchor")
+        }
+    } else if c.root.path == "/" && !gate.local_origin(repo) {
         return fail("live-root-repository")
     }
     let v = qualify.root(c.root.path)
@@ -516,10 +530,20 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
         return fail("state-exists: {txn.state()}")
     }
     let input = io.read(o.pinned, 65536)
+    if online {
+        // Independent fingerprint of the complete image root, not its self-signature.
+        if input.error != "" ||
+            input.bytes.len != 2305 ||
+            meta.digest(input.bytes) !=
+                "c770e228533144c436ae8e5ee8d62de0a74f56c5bf9e7aade0259701b7b2b0f3" {
+            return fail("live-root-anchor")
+        }
+    }
     if input.error != "" { return fail("pinned-root: {input.error}") }
     let pinned = meta.parse(input.bytes, "root")
     let verified = state.bootstrap_error(pinned, now)
     if verified != "" { return fail(verified) }
+    if online && pinned.expires <= now { return fail("expired-root") }
     var ownership = "logical"
     if c.privileged { ownership = "privileged" }
     for d in ["var", "var/lib", "var/cache"] {
