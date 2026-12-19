@@ -154,7 +154,7 @@ def session(con, password, case, server, payload, old_timestamp):
     if case == 'replay':
         expect(con, INSTALL + ' --dry-run', 0, 'install dry-run: 1 operations, generation 1 not written')
         status(con)
-        (server.docroot / 'pax/metadata/timestamp.json').write_bytes(old_timestamp)
+        old_timestamp = (server.docroot / 'pax/metadata/timestamp.json').read_bytes()
     if case in ('drop', 'altered'):
         server.rules[payload] = {'kind': 'short' if case == 'drop' else 'altered'}
     error = {'drop': 'target-length', 'altered': 'target-hash',
