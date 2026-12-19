@@ -120,7 +120,7 @@ def session(con, password, case, server, payload, old_timestamp):
     con.type(password)
     need(con.wait(G['MAINT'], 60), 'no maintenance prompt')
     if case in REFUSALS:
-        command = {'other-pin': INIT.replace(PIN, '/checks/other'),
+        command = {'other-pin': INIT,
                    'override-clock': INIT + ' --now ' + F['NOW'],
                    'override-ca': INIT + ' --tls-roots /checks/other',
                    'other-origin': INIT.replace(BASE, BASE + 'other/')}.get(case, INIT)
