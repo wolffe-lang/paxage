@@ -13,8 +13,11 @@ registered accounts and directories; a manifest this client cannot read is left 
 the repository still installs. Selected read-only commands are tested on PAX under QEMU. Synthetic
 PAX roots now have an explicit device-bound live ordered-ext3 qualification path;
 its parser is tested, but guest transactions and the PAX power-cut witness remain
-unverified. Plain ext2 stays refused. The live root `/` is refused outside PAX's boot
-recovery and its authenticated maintenance boot. The HTTPS transport is experimental. A public repository is available at
+unverified. Plain ext2 stays refused. The live root `/` requires the PAX boot and recovery
+contract in [Transactions X1](docs/TRANSACTIONS.md). Only an authenticated
+maintenance session may enroll it and install packages from the exact official
+HTTPS origin or a local repository. A new client alone does not enable this on
+an older image. The HTTPS transport is experimental. A public repository is available at
 `https://pkg.lupp.us/pax/`; the released 0.2.1 Linux client has fetched, staged and
 installed a package from it into a disposable journalled root. Start with the
 [trust anchor](docs/TRUST-ANCHOR.md) and [first-package walkthrough](docs/FIRST-PACKAGE.md).
