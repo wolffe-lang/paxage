@@ -63,7 +63,7 @@ def prepare(root, args, repo, case, ca, trust):
         # A structurally valid self-signed root is not the image anchor.
         F['put'](pin, repo.pinned.read_bytes(), 0o644)
     if case == 'linked-pin':
-        os.link(pin, root / 'checks/alias')
+        shutil.copyfile(pin, root / 'checks/alias')
     if case == 'writable-pin':
         pin.chmod(0o666)
     if case == 'other-pin':
