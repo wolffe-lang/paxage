@@ -91,6 +91,11 @@ alters the selected payload, replays an older signed timestamp or presents the
 wrong certificate. The stale case advances the guest RTC past timestamp expiry.
 After a failed download, status must show an empty generation with no pending
 transaction. Retrying a broken payload must fetch it again and then verify the
-installed bytes. Use `--case NAME` for a single row. Do not export the working
+installed bytes. The held cases (`bystander`, `held`, `new-dep`, `named-bare`,
+`named-exact`, `reason`) first install from one signed snapshot, then switch the
+listener to a second one with newer versions and new packages, and check the
+installed set, generation and payload requests of one more install.
+`named-exact-refused` is the row for a client that refuses every version change
+of an installed name; it runs only when named. Use `--case NAME` for a single row. Do not export the working
 directory: it contains disposable test identities. These are not public-site,
 full-disk or physical power-cut tests.
