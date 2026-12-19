@@ -308,3 +308,39 @@ pub fn network_changes(ops: List[intent.Op]) -> str {
     }
     ""
 }
+
+/// One installed package as the live install guard compares it.
+pub struct Held {
+    name: str,
+    version: str,
+    digest: str,
+    reason: str,
+}
+
+fn listed(names: List[str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+/// A live install changes only what it was asked to. Every installed package
+/// stays in the plan; one not in `movable` keeps its version and manifest; one
+/// not in `requested` also keeps its reason. Returns `held NAME` for the first
+/// package that breaks this, or "" when the plan keeps them all.
+pub fn held_changes(
+    before: List[Held],
+    after: List[Held],
+    requested: List[str],
+    movable: List[str],
+) -> str {
+    for b in before {
+        var at = -1
+        for i in 0..after.len { if after[i].name == b.name { at = i } }
+        if at < 0 { return "held {b.name}" }
+        if !listed(movable, b.name) &&
+            (after[at].version != b.version || after[at].digest != b.digest) {
+            return "held {b.name}"
+        }
+        if !listed(requested, b.name) && after[at].reason != b.reason { return "held {b.name}" }
+    }
+    ""
+}
