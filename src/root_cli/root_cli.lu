@@ -1097,7 +1097,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
                 if keep { (mut holds).push(model.id(p.model)) } else { (mut movable).push(p.name) }
             }
         }
-        let chosen = resolve(o, u, wants, explicit, holds)
+        let chosen = resolve(o, u, wants, explicit, List[str]())
         if chosen.error != "" {
             if live && chosen.code == 3 {
                 let blocker = held_blocker(o, u, wants, explicit, holds)
