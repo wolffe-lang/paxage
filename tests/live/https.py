@@ -146,7 +146,7 @@ def session(con, password, case, server, payload, old_timestamp):
         need(server.connections == 0, 'unexpected dial before admission')
         return
     if case == 'policy':
-        expect(con, 'install net-policy', 1, 'paxage: live-root-policy etc/ssl/forbidden')
+        expect(con, INSTALL, 1, 'paxage: live-root-policy etc/ssl/forbidden')
         status(con)
         need(server.count('.net-policy-1-1.manifest') == 1 and not server.count('.payload.tar'),
              'policy must reject after manifest and before payload')
