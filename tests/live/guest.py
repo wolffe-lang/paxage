@@ -92,6 +92,8 @@ def image(opts, ct, repo, case, top, password):
             # No NIC, CA bundle, repository, pin, trust state or normal client.
             (root / 'bin/pxg').unlink()
             origin = FX['OFFICIAL'] + ('other/' if case == 'offline-other' else '')
+            if case == 'offline-discard':
+                origin = FX['OFFICIAL'] + 'other/'
         FX['seed'](ct, repo, root, scenario, privileged=True, origin=origin)
         side = CASES[scenario][1]
         if side:
