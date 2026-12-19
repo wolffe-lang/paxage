@@ -343,6 +343,10 @@ euid 0, logical otherwise) is fixed here. Success: `init ok`.
   `install --root DIR 'foo<2-1'` for an installed `foo 2-1`. A dependency or a
   request for a differently named provided capability does not grant permission;
   an incompatible plan refuses `unsatisfiable` (exit 3) before printing a plan.
+  On the live root `/`, install instead holds every installed package it was
+  not asked to change (TRANSACTIONS X1): a requested installed name moves only
+  when the request excludes its installed version, and a request that needs a
+  held package to change refuses `live-root-held NAME` (exit 1).
 - `upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run]`: the same, for the whole
   snapshot, with no names.
 - `remove --root DIR NAME... [--purge] [--dry-run]`: removes the named packages'

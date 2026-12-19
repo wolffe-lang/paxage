@@ -46,6 +46,19 @@ journal again after transfer. HTTPS plans cannot change the image trust inputs,
 network settings or kernel tree. Recovery, status, verify and remove need no
 connection. Live `upgrade`, `autoremove` and `trust reset` remain unavailable.
 
+On the live root, `install` holds every installed package it was not asked to
+change: each keeps its version, manifest and reason. A requested name that is
+already installed keeps its version unless the request excludes that version
+(`install NAME=VERSION` or `install 'NAME<VERSION'`); then it moves to the
+newest authenticated version the request allows. New packages enter only as
+requested names or as their dependencies. When the request needs a held package
+to change, install refuses `live-root-held NAME` (exit 1) before any payload is
+fetched and writes no generation; NAME is the first such package by name. An
+independent check compares the plan with the installed set before staging and
+refuses `internal-plan-error: held NAME` (exit 5) if a plan would change a held
+package anyway. Synthetic roots keep C13: install solves every explicit package
+together with the request.
+
 ## X2 — Qualification
 
 Mutation runs only on a qualified filesystem. On Linux that is ext3 or ext4
