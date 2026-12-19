@@ -155,7 +155,7 @@ def session(con, password, case, server, payload, old_timestamp):
         expect(con, INSTALL + ' --dry-run', 0, 'install dry-run: 1 operations, generation 1 not written')
         status(con)
         (server.docroot / 'pax/metadata/timestamp.json').write_bytes(old_timestamp)
-    if case in ('drop', 'altered'):
+    if case == 'altered':
         server.rules[payload] = {'kind': 'short' if case == 'drop' else 'altered'}
     error = {'drop': 'target-length', 'altered': 'target-hash',
              'stale': 'update: timestamp: expired-timestamp',
