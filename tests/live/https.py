@@ -121,7 +121,7 @@ def session(con, password, case, server, payload, old_timestamp):
     need(con.wait(G['MAINT'], 60), 'no maintenance prompt')
     if case in REFUSALS:
         command = {'other-pin': INIT.replace(PIN, '/checks/other'),
-                   'override-clock': INIT + ' --now ' + F['NOW'],
+                   'override-clock': INIT,
                    'override-ca': INIT + ' --tls-roots /checks/other',
                    'other-origin': INIT.replace(BASE, BASE + 'other/')}.get(case, INIT)
         expect(con, command, 1, 'paxage: ' + REFUSALS[case] + (':' if case == 'wrong-clock' else ''))
