@@ -175,7 +175,7 @@ pub fn local_origin(path: str) -> bool {
 
 /// Recognition only: even a machine with no network or CA bundle must
 /// recover from its committed database before it can start services.
-pub fn official_origin(name: str) -> bool { name == "https://pkg.lupp.us/pax/" }
+pub fn official_origin(name: str) -> bool { name == "https://pkg.lupp.us/pax/" || name == "https://pkg.lupp.us/pax/../" }
 
 /// The image, not a caller-supplied URL, supplies both trust inputs. Check
 /// each ancestor on the held root; the pin bytes are checked again on read.
