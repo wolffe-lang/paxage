@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STATE = Path('var/lib/paxage')
 CACHE = Path('var/cache/paxage')
 NOW = '2026-12-13T00:00:00Z'
+OFFICIAL = 'https://pkg.lupp.us/pax/'
 PAPER = b'sheet one\n'
 POLICY = {'client': 'reserved-client', 'rescuer': 'reserved-rescue', 'boot-route': 'boot-route',
           'login': 'login-file', 'init': 'init-file', 'boot-hook': 'boot-hook',
@@ -86,8 +87,8 @@ def manifest(repo):
     return repo.built[('paper', '1-1')][0].read_bytes()
 
 
-def database(repo, generation, ownership):
-    name = str(repo.repo.resolve())
+def database(repo, generation, ownership, origin=None):
+    name = origin if origin is not None else str(repo.repo.resolve())
     if any(c in name for c in '\n\r\t{}"\\'):
         raise ValueError('fixture repository needs a plain path')
     tx = '' if generation == 0 else f't{generation}'
@@ -128,7 +129,7 @@ def put(path, data, mode=0o600):
     path.chmod(mode)
 
 
-def seed(ct, repo, root, case, privileged):
+def seed(ct, repo, root, case, privileged, origin=None):
     """Construct a snapshot, never an actual power cut. Validate it on the host first."""
     if case not in ('old', 'new', 'idle', 'discard', 'undo', 'finish', 'bad-intent', 'missing-backup',
                     'missing-tx', 'action', 'duplicate', 'index', 'current-tx', 'manifest-missing'):
@@ -138,9 +139,11 @@ def seed(ct, repo, root, case, privileged):
     for path in (state, state / 'generations', state / 'transactions', root / CACHE,
                  root / CACHE / '.part', root / CACHE / 'objects', root / CACHE / 'objects/sha256'):
         path.mkdir(parents=True, mode=0o700)
-    shutil.copytree(repo.work / 'bootstrap', state / 'trust')
+    if origin is None:
+        shutil.copytree(repo.work / 'bootstrap', state / 'trust')
+    # Offline recovery must not even need a readable trust directory.
     put(state / 'lock', b'')
-    db = [database(repo, n, 'privileged' if privileged else 'logical') for n in range(3)]
+    db = [database(repo, n, 'privileged' if privileged else 'logical', origin) for n in range(3)]
     pending = case in ('undo', 'finish', 'bad-intent', 'missing-backup', 'action', 'duplicate', 'index')
     committed = case in ('finish', 'new')
     for n in range(3 if pending or committed else 2):
