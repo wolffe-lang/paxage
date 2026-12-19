@@ -274,3 +274,37 @@ pub fn changes(ops: List[intent.Op]) -> str {
     }
     ""
 }
+
+/// Preserve the installed image's trust inputs and the kernel-managed
+/// resolver. This only restricts new plans, never recovery of an old intent.
+fn network_input(path: str) -> bool {
+    if path == "usr/share" || path == "usr/lib/pax" { return true }
+    for prefix in [
+        "etc/ssl",
+        "etc/pax-net",
+        "etc/hosts",
+        "etc/resolv.conf",
+        "usr/share/paxage",
+        "usr/lib/pax/kernel",
+    ] {
+        if path == prefix || path.starts_with("{prefix}/") { return true }
+    }
+    false
+}
+
+fn points_to_input(path: str, kind: str, target: str) -> bool {
+    if kind == "symlink" { return network_input(target_path(path, target)) }
+    (kind == "link" || kind == "hardlink") && network_input(target)
+}
+
+/// Run after changes, including generated paths and indirect replacements.
+pub fn network_changes(ops: List[intent.Op]) -> str {
+    for o in ops {
+        if network_input(o.path) ||
+            points_to_input(o.path, o.old.kind, o.old.target) ||
+            points_to_input(o.path, o.new.kind, o.new.target) {
+            return "live-root-policy {o.path}"
+        }
+    }
+    ""
+}
