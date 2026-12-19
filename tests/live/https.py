@@ -34,7 +34,7 @@ REFUSALS = {'bad-pin': 'live-root-anchor', 'linked-pin': 'live-root-anchor',
             'expired-pin': 'expired-root', 'wrong-clock': 'clock-before-build',
             'override-clock': 'live-root-clock', 'override-ca': 'live-root-repository',
             'other-origin': 'live-root-repository'}
-CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered']
+CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered', 'policy', 'pinned-override', 'unsafe-ca']
 RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
 need = G['need']
 
@@ -71,6 +71,8 @@ def prepare(root, args, ct, repo, case, ca, trust):
     if case not in REFUSALS:
         (root / 'etc/ssl/certs').mkdir(parents=True)
         F['put'](root / 'etc/ssl/certs/ca-roots.der', ca.der.read_bytes(), 0o644)
+        if case == 'unsafe-ca':
+            (root / 'etc/ssl/certs/ca-roots.der').chmod(0o666)
         (root / 'etc/hosts').write_text('10.0.2.100 pkg.lupp.us\n')
         (root / 'etc/pax-net').write_text('static 10.0.2.15/24 gateway 10.0.2.2\n')
         if case != 'enroll':
@@ -132,6 +134,20 @@ def session(con, password, case, server, payload, old_timestamp):
         expect(con, INSTALL, 1, 'paxage: update: timestamp: signature-threshold')
         need(server.count('/metadata/timestamp.json') == 1, 'no signed test timestamp')
         status(con)
+        return
+    if case in ('unsafe-ca', 'pinned-override'):
+        if case == 'unsafe-ca':
+            expect(con, INSTALL, 1, 'paxage: live-root-state etc/ssl/certs/ca-roots.der')
+        else:
+            expect(con, INSTALL + ' --pinned-root ' + PIN, 1, 'paxage: live-root-repository')
+        status(con)
+        need(server.connections == 0, 'unexpected dial before admission')
+        return
+    if case == 'policy':
+        expect(con, 'install net-policy', 1, 'paxage: live-root-policy etc/ssl/forbidden')
+        status(con)
+        need(server.count('.net-policy-1-1.manifest') == 1 and not server.count('.payload.tar'),
+             'policy must reject after manifest and before payload')
         return
     if case == 'replay':
         expect(con, INSTALL + ' --dry-run', 0, 'install dry-run: 1 operations, generation 1 not written')
@@ -215,7 +231,9 @@ def main():
     ct.BIN = HERE.parents[1] / 'target/static/paxage'
     repo = F['publish'](ct, args.out)
     old = (repo.repo / 'metadata/timestamp.json').read_bytes()
-    repo.publish([ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])})])
+    repo.publish([ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])}),
+                  ct.Package('net-policy', '1-1', {'etc': ('dir', 0o755), 'etc/ssl': ('dir', 0o755),
+                                                   'etc/ssl/forbidden': ('file', 0o644, b'forbidden')})])
     trust = repo.work / 'test-trust'
     result = ct.pxg('bootstrap', '--repo', BASE, '--root', repo.pinned, '--state', trust,
                     '--now', F['NOW'], fixture=True)
