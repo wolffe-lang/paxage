@@ -35,7 +35,7 @@ REFUSALS = {'bad-pin': 'live-root-anchor', 'linked-pin': 'live-root-anchor',
             'override-clock': 'live-root-clock', 'override-ca': 'live-root-repository',
             'other-origin': 'live-root-repository'}
 CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered', 'policy', 'pinned-override', 'unsafe-ca']
-RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
+RTC = {'expired-pin': '2026-12-13', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
 need = G['need']
 
 
