@@ -141,7 +141,7 @@ def session(con, password, case, server, payload, old_timestamp):
         if case == 'unsafe-ca':
             expect(con, INSTALL, 1, 'paxage: live-root-state etc/ssl/certs/ca-roots.der')
         else:
-            expect(con, INSTALL + ' --pinned-root ' + PIN, 1, 'paxage: live-root-repository')
+            expect(con, INSTALL, 1, 'paxage: live-root-repository')
         status(con)
         need(server.connections == 0, 'unexpected dial before admission')
         return
