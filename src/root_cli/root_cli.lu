@@ -1092,7 +1092,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
                 var keep = true
                 for s in opts.names {
                     let n = spec(s, o.g.arch, o.g.slot)
-                    if n.name == p.name && !solver.satisfies(p.model, n) { keep = false }
+                    if n.name == p.name { keep = false }
                 }
                 if keep { (mut holds).push(model.id(p.model)) } else { (mut movable).push(p.name) }
             }
