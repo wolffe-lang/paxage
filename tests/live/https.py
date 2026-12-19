@@ -72,7 +72,7 @@ def prepare(root, args, repo, case, ca, trust):
         (root / 'etc/ssl/certs').mkdir(parents=True)
         F['put'](root / 'etc/ssl/certs/ca-roots.der', ca.der.read_bytes(), 0o644)
         if case == 'unsafe-ca':
-            (root / 'etc/ssl/certs/ca-roots.der').chmod(0o666)
+            (root / 'etc/ssl/certs/ca-roots.der').chmod(0o644)
         (root / 'etc/hosts').write_text('10.0.2.100 pkg.lupp.us\n')
         (root / 'etc/pax-net').write_text('static 10.0.2.15/24 gateway 10.0.2.2\n')
         if case != 'enroll':
