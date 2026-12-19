@@ -172,6 +172,8 @@ def session(con, password, case, server, payload, old_timestamp):
         if case not in ('drop', 'altered'):
             return
         server.rules.clear()
+    if case == 'install':
+        server.rules[payload] = {'kind': 'altered'}
     before = server.count(payload)
     expect(con, INSTALL, 0, 'install ok generation=1')
     need(server.count(payload) == before + 1, 'missing authenticated transfer')
