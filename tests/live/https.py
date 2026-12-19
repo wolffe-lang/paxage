@@ -183,7 +183,7 @@ def held_universe(ct):
                           requires=list(requires))
     paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])})
     first = [paper, pkg('pad', '1-1', ct.dep('felt')), pkg('felt', '1-1')]
-    second = first + [pkg('paper', '1-2'), pkg('ink', '1-1'), pkg('ink', '1-2', ct.dep('paper', '>=', '1-2')),
+    second = first + [pkg('paper', '1-2'), pkg('ink', '1-1'), pkg('ink', '1-2', ct.dep('paper', '>=', '1-1')),
                       pkg('quill', '1-1', ct.dep('nib')), pkg('nib', '1-1')]
     return first, second
 
