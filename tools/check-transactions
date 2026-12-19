@@ -1324,7 +1324,7 @@ def install_resolves_explicit(r):
     try:
         r.repo.publish([simple('modern')])
         root = r.ready('install-resolves-explicit', 'modern')
-        r.repo.publish([simple('modern'), simple('modern', '2-1'), simple('lone')])
+        r.repo.publish([simple('modern'), simple('lone')])
         ok(pxg('install', '--root', root, 'lone', '--now', NOW), 'install-resolves-explicit-run',
            last='install ok generation=2')
         check(installed(root) == {'modern': ('2-1', 'explicit'), 'lone': ('1-1', 'explicit')},
