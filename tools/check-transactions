@@ -1317,6 +1317,22 @@ def explicit_downgrade(r):
         r.repo.publish(universe())
 
 
+@row('install-resolves-explicit')
+def install_resolves_explicit(r):
+    # C13 on a synthetic root: install solves every explicit package with the request,
+    # so an installed explicit package moves to its newest version beside it.
+    try:
+        r.repo.publish([simple('modern')])
+        root = r.ready('install-resolves-explicit', 'modern')
+        r.repo.publish([simple('modern'), simple('modern', '2-1'), simple('lone')])
+        ok(pxg('install', '--root', root, 'lone', '--now', NOW), 'install-resolves-explicit-run',
+           last='install ok generation=2')
+        check(installed(root) == {'modern': ('2-1', 'explicit'), 'lone': ('1-1', 'explicit')},
+              'install-resolves-explicit', str(installed(root)))
+    finally:
+        r.repo.publish(universe())
+
+
 @row('downgrade-missing-current')
 def downgrade_missing_current(r):
     try:
