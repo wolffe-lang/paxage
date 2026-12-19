@@ -34,8 +34,32 @@ REFUSALS = {'bad-pin': 'live-root-anchor', 'linked-pin': 'live-root-anchor',
             'expired-pin': 'expired-root', 'wrong-clock': 'clock-before-build',
             'override-clock': 'live-root-clock', 'override-ca': 'live-root-repository',
             'other-origin': 'live-root-repository'}
-CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered', 'policy', 'pinned-override', 'unsafe-ca']
+CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered', 'policy', 'pinned-override', 'unsafe-ca',
+         'bystander', 'held', 'new-dep', 'named-bare', 'named-exact', 'reason']
 RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
+# A live install changes only what it was asked to. A real install from the first
+# snapshot makes generation 1; the case's command then runs against a second
+# snapshot with newer versions and new packages. Each entry: command, exit,
+# receipt, generation, packages afterwards (name: version, reason), payloads fetched.
+PAPER_FIRST = ('install paper=1-1', {'paper': ('1-1', 'explicit')}, ['paper-1-1'])
+FIRST = {'reason': ('install pad', {'felt': ('1-1', 'dependency'), 'pad': ('1-1', 'explicit')}, ['felt-1-1', 'pad-1-1'])}
+HOLD = {
+    'bystander': ('install ink=1-1', 0, 'install ok generation=2', 2,
+                  {'ink': ('1-1', 'explicit'), 'paper': ('1-1', 'explicit')}, ['ink-1-1']),
+    'held': ('install ink=1-2', 1, 'paxage: live-root-held paper', 1, {'paper': ('1-1', 'explicit')}, []),
+    'new-dep': ('install quill', 0, 'install ok generation=2', 2,
+                {'nib': ('1-1', 'dependency'), 'paper': ('1-1', 'explicit'), 'quill': ('1-1', 'explicit')},
+                ['nib-1-1', 'quill-1-1']),
+    'named-bare': ('install paper', 0, 'install ok nothing to do', 1, {'paper': ('1-1', 'explicit')}, []),
+    'named-exact': ('install paper=1-2', 0, 'install ok generation=2', 2, {'paper': ('1-2', 'explicit')},
+                    ['paper-1-2']),
+    'reason': ('install felt', 0, 'install ok generation=2', 2,
+               {'felt': ('1-1', 'explicit'), 'pad': ('1-1', 'explicit')}, []),
+}
+# Not run by default: the row for a client that refuses every version change of an
+# installed name under install.
+ALTERNATE = {'named-exact-refused': ('install paper=1-2', 1, 'paxage: live-root-held paper', 1,
+                                     {'paper': ('1-1', 'explicit')}, [])}
 need = G['need']
 
 
@@ -115,7 +139,62 @@ def status(con, installed=False):
     expect(con, 'verify', 0, 'verify ok')
 
 
-def session(con, password, case, server, payload, old_timestamp):
+def report(con):
+    """The generation and the installed set as name: (version, reason)."""
+    code, lines = G['command'](con, 'status --json')
+    reports = [json.loads(s) for s in lines if s.startswith('{')]
+    need(code == 0 and len(reports) == 1 and reports[0].get('pending') == ''
+         and reports[0].get('ownership') == 'privileged', 'unexpected status')
+    packages = reports[0].get('packages', [])
+    need(all(p.get('arch') == 'x86_64' and p.get('slot') == 'default' for p in packages), 'unexpected identity')
+    return reports[0].get('generation'), {p['name']: (p['version'], p['reason']) for p in packages}
+
+
+def payloads(server, start):
+    """NAME-VERSION of every payload requested since log entry start."""
+    with server.lock:
+        log = list(server.log[start:])
+    tail = '.payload.tar'
+    return sorted(p.rsplit('/', 1)[-1].split('.', 1)[1][:-len(tail)] for p in log if p.endswith(tail))
+
+
+def held(con, case, server, newer):
+    command, packages, fetched = FIRST.get(case, PAPER_FIRST)
+    start = len(server.log)
+    expect(con, command, 0, 'install ok generation=1')
+    moved = payloads(server, start)
+    state = report(con)
+    need(state == (1, packages) and moved == fetched, f'unexpected first install {state} {moved}')
+    server.docroot = newer
+    command, code, receipt, generation, packages, fetched = {**HOLD, **ALTERNATE}[case]
+    start = len(server.log)
+    expect(con, command, code, receipt)
+    moved = payloads(server, start)
+    state = report(con)
+    need(state == (generation, packages), f'unexpected packages {state}')
+    need(moved == fetched, f'unexpected payloads {moved}')
+    expect(con, 'verify', 0, 'verify ok')
+
+
+def held_universe(ct):
+    """The first and second snapshots of the held cases, signed on the host only."""
+    def pkg(name, version, *requires):
+        return ct.Package(name, version, {name + '.txt': ('file', 0o644, f'{name} {version}\n'.encode())},
+                          requires=list(requires))
+    paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])})
+    first = [paper, pkg('pad', '1-1', ct.dep('felt')), pkg('felt', '1-1')]
+    second = first + [pkg('paper', '1-2'), pkg('ink', '1-1'), pkg('ink', '1-2', ct.dep('paper', '>=', '1-2')),
+                      pkg('quill', '1-1', ct.dep('nib')), pkg('nib', '1-1')]
+    return first, second
+
+
+def snapshot(repo, dest):
+    shutil.copytree(repo.repo, dest)
+    need(not list(dest.rglob('*.key')), 'private input in a snapshot')
+    return dest
+
+
+def session(con, password, case, server, payload, old_timestamp, newer=None):
     need(con.wait('Maintenance root password: ', 60), 'no authentication')
     con.type(password)
     need(con.wait(G['MAINT'], 60), 'no maintenance prompt')
@@ -136,6 +215,9 @@ def session(con, password, case, server, payload, old_timestamp):
         expect(con, INSTALL, 1, 'paxage: update: timestamp: signature-threshold')
         need(server.count('/metadata/timestamp.json') == 1, 'no signed test timestamp')
         status(con)
+        return
+    if case in HOLD or case in ALTERNATE:
+        held(con, case, server, newer)
         return
     if case in ('unsafe-ca', 'pinned-override'):
         if case == 'unsafe-ca':
@@ -182,14 +264,19 @@ def session(con, password, case, server, payload, old_timestamp):
     need(len(server.log) == count, 'offline verb contacted repository')
 
 
-def take(args, ct, repo, console, ca, cert, trust, case, old_timestamp):
+def take(args, ct, repo, console, ca, cert, trust, case, old_timestamp, docroots):
     top = args.out / case
     top.mkdir()
     password = secrets.token_hex(16)
     iso, disk = G['image'](args, ct, repo, case, top, password,
                           lambda root: prepare(root, args, repo, case, ca, trust))
     public = top / 'www'
-    shutil.copytree(repo.repo, public / 'pax')
+    holding = case in HOLD or case in ALTERNATE
+    shutil.copytree(docroots['s1' if holding else 'base'], public / 'pax')
+    newer = top / 'www2' if holding else None
+    if holding:
+        shutil.copytree(docroots['s2'], newer / 'pax')
+        need(not list(newer.rglob('*.key')), 'private input in web root')
     files = list((public / 'pax/targets').glob('*.paper-1-1.payload.tar'))
     need(len(files) == 1, 'expected one paper payload')
     need(not list(public.rglob('*.key')), 'private input in web root')
@@ -198,7 +285,7 @@ def take(args, ct, repo, console, ca, cert, trust, case, old_timestamp):
         with machine(top, case, port):
             con = console(top, iso, disk)
             try:
-                session(con, password, case, server, '/pax/targets/' + files[0].name, old_timestamp)
+                session(con, password, case, server, '/pax/targets/' + files[0].name, old_timestamp, newer)
             finally:
                 con.quit()
                 log = top / 'serial.log'
@@ -220,7 +307,7 @@ def main():
     for name in ('bin', 'pax', 'elf', 'out'):
         ap.add_argument('--' + name, type=lambda p: Path(p).resolve(), required=True)
     ap.add_argument('--leg', choices=['bios', 'uefi'], required=True)
-    ap.add_argument('--case', choices=CASES, action='append')
+    ap.add_argument('--case', choices=CASES + list(ALTERNATE), action='append')
     args = ap.parse_args()
     need(os.geteuid() == 0 and Path('/dev/kvm').exists(), 'isolated KVM container required')
     need(set(os.listdir('/sys/class/net')) == {'lo'}, 'refuse a networked host')
@@ -238,6 +325,13 @@ def main():
     repo.publish([ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])}),
                   ct.Package('net-policy', '1-1', {'etc': ('dir', 0o755), 'etc/ssl': ('dir', 0o755),
                                                    'etc/ssl/forbidden': ('file', 0o644, b'forbidden')})])
+    docroots = {'base': snapshot(repo, args.out / 'docroot-base')}
+    if any(c in HOLD or c in ALTERNATE for c in args.case or CASES):
+        first, second = held_universe(ct)
+        repo.publish(first)
+        docroots['s1'] = snapshot(repo, args.out / 'docroot-s1')
+        repo.publish(second)
+        docroots['s2'] = snapshot(repo, args.out / 'docroot-s2')
     trust = repo.work / 'test-trust'
     result = ct.pxg('bootstrap', '--repo', BASE, '--root', repo.pinned, '--state', trust,
                     '--now', F['NOW'], fixture=True)
@@ -249,7 +343,7 @@ def main():
     for case in args.case or CASES:
         name = f'PXG-HTTPS-{case.upper()}-{args.leg}'
         try:
-            take(args, ct, repo, rows.Console, ca, wrong if case == 'wrong-peer' else right, trust, case, old)
+            take(args, ct, repo, rows.Console, ca, wrong if case == 'wrong-peer' else right, trust, case, old, docroots)
             print('PASS ' + name, flush=True)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print('FAIL ' + name + ' ' + str(exc), flush=True)
