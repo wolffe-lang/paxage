@@ -125,5 +125,19 @@ fn main() -> int {
     ) {
         ok = false
     }
+    if !row(live.official_origin("https://pkg.lupp.us/pax/"), "LIVE-official") { ok = false }
+    for other in [
+        "https://pkg.lupp.us/pax",
+        "https://pkg.lupp.us:443/pax/",
+        "https://pkg.lupp.us/pax/other/",
+        "https://pkg.lupp.us/pax/?x",
+        "https://pkg.lupp.us/pax/#x",
+        "https://pkg.lupp.us/pax/../",
+        "http://pkg.lupp.us/pax/",
+        "http://127.0.0.1/",
+        "https://pkg.lupp.us.example/pax/",
+    ] {
+        if !row(!live.official_origin(other), "LIVE-not-official-{other}") { ok = false }
+    }
     if ok { 0 } else { 1 }
 }
