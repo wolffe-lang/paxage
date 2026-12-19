@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Installed-root HTTPS tests. Linux/KVM in a loopback-only network namespace.
+
+Only the public image pin enters the enrollment tests. Successful transfers
+start from separately constructed state bound to a private test repository;
+no runtime or build-time switch can substitute a test pin for the real one.
+"""
+import argparse
+from contextlib import contextmanager
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import secrets
+import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+G = runpy.run_path(str(HERE / 'guest.py'))
+F = G['FX']
+TLS = runpy.run_path(str(HERE.parents[1] / 'tools/fetch-fixture'))
+BASE = F['OFFICIAL']
+PIN = '/usr/share/paxage/pax.root.json'
+DIGEST = 'c770e228533144c436ae8e5ee8d62de0a74f56c5bf9e7aade0259701b7b2b0f3'
+INIT = 'init --repo ' + BASE + ' --pinned-root ' + PIN + ' --arch x86_64 --slot default'
+INSTALL = 'install paper=1-1'
+REFUSALS = {'bad-pin': 'live-root-anchor', 'linked-pin': 'live-root-anchor',
+            'writable-pin': 'live-root-anchor', 'other-pin': 'live-root-anchor',
+            'expired-pin': 'expired-root', 'wrong-clock': 'clock-before-build',
+            'override-clock': 'live-root-clock', 'override-ca': 'live-root-repository',
+            'other-origin': 'live-root-repository'}
+CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered']
+RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
+need = G['need']
+
+
+def empty_state(ct, repo, root, trust):
+    """Publish a fixture DB and test-only public trust, never sign in the guest."""
+    state, cache = root / F['STATE'], root / F['CACHE']
+    for path in (state, state / 'generations', state / 'generations/0', state / 'generations/0/manifests',
+                 state / 'transactions', cache, cache / '.part', cache / 'objects', cache / 'objects/sha256'):
+        path.mkdir(mode=0o700, parents=True)
+    db = F['database'](repo, 0, 'privileged', BASE)
+    F['put'](state / 'lock', b'')
+    F['put'](state / 'current', F['pointer'](0, db))
+    F['put'](state / 'generations/0/db.pxg', db, 0o644)
+    shutil.copytree(trust, state / 'trust')
+    need(not list(root.rglob('*.key')), 'non-public fixture input')
+
+
+def prepare(root, args, ct, repo, case, ca, trust):
+    pin = root / PIN[1:]
+    pin.parent.mkdir(parents=True)
+    data = (args.pax / 'user/paxage-root/1.root.json').read_bytes()
+    need(len(data) == 2305 and F['sha'](data) == DIGEST, 'image pin mismatch')
+    F['put'](pin, data, 0o644)
+    if case == 'bad-pin':
+        # A structurally valid self-signed root is not the image anchor.
+        F['put'](pin, repo.pinned.read_bytes(), 0o644)
+    if case == 'linked-pin':
+        os.link(pin, root / 'checks/alias')
+    if case == 'writable-pin':
+        pin.chmod(0o666)
+    if case == 'other-pin':
+        F['put'](root / 'checks/other', data, 0o644)
+    if case not in REFUSALS:
+        (root / 'etc/ssl/certs').mkdir(parents=True)
+        F['put'](root / 'etc/ssl/certs/ca-roots.der', ca.der.read_bytes(), 0o644)
+        (root / 'etc/hosts').write_text('10.0.2.100 pkg.lupp.us\n')
+        (root / 'etc/pax-net').write_text('static 10.0.2.15/24 gateway 10.0.2.2\n')
+        if case != 'enroll':
+            empty_state(ct, repo, root, trust)
+
+
+@contextmanager
+def machine(top, case, port):
+    # qemu-run takes an executable through PAX_QEMU. Add the clock and a
+    # restricted, single-destination forward only to the actual boot.
+    relay = HERE / 'relay.py'
+    need(re.fullmatch(r'[-a-zA-Z0-9_./]+', str(relay)), 'use a plain absolute test path')
+    extra = ['-rtc', 'base=' + RTC.get(case, '2026-12-13') + 'T01:00:00,clock=vm']
+    if case not in REFUSALS:
+        extra += ['-netdev', 'user,id=testnet,restrict=on,guestfwd=tcp:10.0.2.100:443-cmd:'
+                  f'python3 -I {relay} {port}', '-device', 'virtio-net-pci,netdev=testnet']
+    shim = top / 'qemu'
+    shim.write_text('#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\n'
+                    f'if "-machine" in a: a.extend({extra!r})\n'
+                    'os.execvp("qemu-system-x86_64", ["qemu-system-x86_64", *a])\n')
+    shim.chmod(0o700)
+    with patch.dict(os.environ, PAX_QEMU=str(shim)):
+        yield
+
+
+def expect(con, line, code, receipt):
+    actual, lines = G['command'](con, line, timeout=240)
+    hits = [s for s in lines if s == receipt or (receipt.endswith(':') and s.startswith(receipt + ' '))]
+    need(actual == code and len(hits) == 1, f'expected {code} {receipt}, got {actual} {lines[-6:]}')
+
+
+def status(con, installed=False):
+    code, lines = G['command'](con, 'status --json')
+    reports = [json.loads(s) for s in lines if s.startswith('{')]
+    packages = [{'name': 'paper', 'version': '1-1', 'arch': 'x86_64', 'slot': 'default',
+                 'reason': 'explicit'}] if installed else []
+    need(code == 0 and len(reports) == 1 and reports[0].get('generation') == int(installed)
+         and reports[0].get('pending') == '' and reports[0].get('ownership') == 'privileged'
+         and reports[0].get('packages') == packages, 'unexpected installed state')
+    expect(con, 'verify', 0, 'verify ok')
+
+
+def session(con, password, case, server, payload, old_timestamp):
+    need(con.wait('Maintenance root password: ', 60), 'no authentication')
+    con.type(password)
+    need(con.wait(G['MAINT'], 60), 'no maintenance prompt')
+    if case in REFUSALS:
+        command = {'other-pin': INIT.replace(PIN, '/checks/other'),
+                   'override-clock': INIT + ' --now ' + F['NOW'],
+                   'override-ca': INIT + ' --tls-roots /checks/other',
+                   'other-origin': INIT.replace(BASE, BASE + 'other/')}.get(case, INIT)
+        expect(con, command, 1, 'paxage: ' + REFUSALS[case] + (':' if case == 'wrong-clock' else ''))
+        need(server.connections == 0, 'unexpected network during refusal')
+        return
+    if case == 'enroll':
+        expect(con, INIT, 0, 'init ok')
+        status(con)
+        need(server.connections == 0, 'enrollment contacted repository')
+        expect(con, INSTALL, 1, 'paxage: update: timestamp: signature-threshold')
+        need(server.count('/metadata/timestamp.json') == 1, 'no signed test timestamp')
+        status(con)
+        return
+    if case == 'replay':
+        expect(con, INSTALL + ' --dry-run', 0, 'install dry-run: 1 operations, generation 1 not written')
+        status(con)
+        (server.docroot / 'pax/metadata/timestamp.json').write_bytes(old_timestamp)
+    if case in ('drop', 'altered'):
+        server.rules[payload] = {'kind': 'short' if case == 'drop' else 'altered'}
+    error = {'drop': 'target-length', 'altered': 'target-hash',
+             'stale': 'update: timestamp: expired-timestamp',
+             'replay': 'update: timestamp: rollback-timestamp',
+             'wrong-peer': 'update: root: fetch: tls name_mismatch'}.get(case)
+    if error:
+        expect(con, INSTALL, 1, 'paxage: ' + error)
+        status(con)
+        if case == 'wrong-peer':
+            need(server.connections >= 1 and not server.log, 'no refused TLS connection')
+        else:
+            need(server.count('/metadata/timestamp.json') == (2 if case == 'replay' else 1), 'timestamp count')
+        need(server.count(payload) == {'drop': 3, 'altered': 1}.get(case, 0), 'unexpected payload attempts')
+        if case not in ('drop', 'altered'):
+            return
+        server.rules.clear()
+    before = server.count(payload)
+    expect(con, INSTALL, 0, 'install ok generation=1')
+    need(server.count(payload) == before + 1, 'missing authenticated transfer')
+    count = len(server.log)
+    status(con, True)
+    expect(con, 'rescue', 0, 'rescue: nothing to do')
+    expect(con, 'remove paper', 0, 'remove ok generation=2')
+    need(len(server.log) == count, 'offline verb contacted repository')
+
+
+def take(args, ct, repo, console, ca, cert, trust, case, old_timestamp):
+    top = args.out / case
+    top.mkdir()
+    password = secrets.token_hex(16)
+    iso, disk = G['image'](args, ct, repo, case, top, password,
+                          lambda root: prepare(root, args, ct, repo, case, ca, trust))
+    public = top / 'www'
+    shutil.copytree(repo.repo, public / 'pax')
+    files = list((public / 'pax/targets').glob('*.paper-1-1.payload.tar'))
+    need(len(files) == 1, 'expected one paper payload')
+    server, port = TLS['serve'](public, *cert)
+    try:
+        with machine(top, case, port):
+            con = console(top, iso, disk)
+            try:
+                session(con, password, case, server, '/pax/targets/' + files[0].name, old_timestamp)
+            finally:
+                con.quit()
+                log = top / 'serial.log'
+                data = log.read_bytes()
+                if password.encode() in data:
+                    log.write_bytes(data.replace(password.encode(), b'[removed]'))
+                    raise ValueError('unexpected input echo')
+        text = G['normalized'](data)
+        need('PANIC' not in text and 'STATE ' not in text and G['LOGIN'] not in text and
+             len(re.findall(r'^root: .* on /: ext3, read-write, data=ordered$', text, re.M)) == 1,
+             'unexpected boot or service')
+    finally:
+        TLS['stop'](server)
+        (top / 'requests.log').write_text('\n'.join(server.log) + '\n')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    for name in ('bin', 'pax', 'elf', 'out'):
+        ap.add_argument('--' + name, type=lambda p: Path(p).resolve(), required=True)
+    ap.add_argument('--leg', choices=['bios', 'uefi'], required=True)
+    ap.add_argument('--case', choices=CASES, action='append')
+    args = ap.parse_args()
+    need(os.geteuid() == 0 and Path('/dev/kvm').exists(), 'isolated KVM container required')
+    need(set(os.listdir('/sys/class/net')) == {'lo'}, 'refuse a networked host')
+    os.umask(0o022)
+    args.out.mkdir(parents=True)
+    spec = importlib.util.spec_from_file_location('pax_init', args.pax / 'tests/mpx5-init.d/rows.py')
+    rows = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rows)
+    rows.ARGS = SimpleNamespace(leg=args.leg, accel='kvm')
+    ct = F['transactions']()
+    ct.BIN = HERE.parents[1] / 'target/static/paxage'
+    repo = F['publish'](ct, args.out)
+    old = (repo.repo / 'metadata/timestamp.json').read_bytes()
+    repo.publish([ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])})])
+    trust = repo.work / 'test-trust'
+    result = ct.pxg('bootstrap', '--repo', BASE, '--root', repo.pinned, '--state', trust,
+                    '--now', F['NOW'], fixture=True)
+    need(result.returncode == 0 and 'bootstrap ok' in result.stdout, ct.describe(result))
+    ca = TLS['Authority'](TLS['openssl_binary']()[0], args.out / 'ca', 'private-test')
+    right = ca.leaf('test', ['DNS:pkg.lupp.us'])
+    wrong = ca.leaf('wrong', ['DNS:other.invalid'])
+    failed = 0
+    for case in args.case or CASES:
+        name = f'PXG-HTTPS-{case.upper()}-{args.leg}'
+        try:
+            take(args, ct, repo, rows.Console, ca, wrong if case == 'wrong-peer' else right, trust, case, old)
+            print('PASS ' + name, flush=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print('FAIL ' + name + ' ' + str(exc), flush=True)
+            failed += 1
+    return int(bool(failed))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
