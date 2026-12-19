@@ -39,7 +39,7 @@ RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-
 need = G['need']
 
 
-def empty_state(ct, repo, root, trust):
+def empty_state(repo, root, trust):
     """Publish a fixture DB and test-only public trust, never sign in the guest."""
     state, cache = root / F['STATE'], root / F['CACHE']
     for path in (state, state / 'generations', state / 'generations/0', state / 'generations/0/manifests',
@@ -53,7 +53,7 @@ def empty_state(ct, repo, root, trust):
     need(not list(root.rglob('*.key')), 'non-public fixture input')
 
 
-def prepare(root, args, ct, repo, case, ca, trust):
+def prepare(root, args, repo, case, ca, trust):
     pin = root / PIN[1:]
     pin.parent.mkdir(parents=True)
     data = (args.pax / 'user/paxage-root/1.root.json').read_bytes()
@@ -76,7 +76,7 @@ def prepare(root, args, ct, repo, case, ca, trust):
         (root / 'etc/hosts').write_text('10.0.2.100 pkg.lupp.us\n')
         (root / 'etc/pax-net').write_text('static 10.0.2.15/24 gateway 10.0.2.2\n')
         if case != 'enroll':
-            empty_state(ct, repo, root, trust)
+            empty_state(repo, root, trust)
 
 
 @contextmanager
@@ -125,6 +125,8 @@ def session(con, password, case, server, payload, old_timestamp):
                    'override-ca': INIT + ' --tls-roots /checks/other',
                    'other-origin': INIT.replace(BASE, BASE + 'other/')}.get(case, INIT)
         expect(con, command, 1, 'paxage: ' + REFUSALS[case] + (':' if case == 'wrong-clock' else ''))
+        expect(con, 'status --json', 1,
+               'paxage: pending-unreadable var/lib/paxage/transactions (absent: var/lib/paxage)')
         need(server.connections == 0, 'unexpected network during refusal')
         return
     if case == 'enroll':
@@ -185,11 +187,12 @@ def take(args, ct, repo, console, ca, cert, trust, case, old_timestamp):
     top.mkdir()
     password = secrets.token_hex(16)
     iso, disk = G['image'](args, ct, repo, case, top, password,
-                          lambda root: prepare(root, args, ct, repo, case, ca, trust))
+                          lambda root: prepare(root, args, repo, case, ca, trust))
     public = top / 'www'
     shutil.copytree(repo.repo, public / 'pax')
     files = list((public / 'pax/targets').glob('*.paper-1-1.payload.tar'))
     need(len(files) == 1, 'expected one paper payload')
+    need(not list(public.rglob('*.key')), 'private input in web root')
     server, port = TLS['serve'](public, *cert)
     try:
         with machine(top, case, port):
@@ -221,6 +224,7 @@ def main():
     args = ap.parse_args()
     need(os.geteuid() == 0 and Path('/dev/kvm').exists(), 'isolated KVM container required')
     need(set(os.listdir('/sys/class/net')) == {'lo'}, 'refuse a networked host')
+    need(not args.case or len(set(args.case)) == len(args.case), 'duplicate case')
     os.umask(0o022)
     args.out.mkdir(parents=True)
     spec = importlib.util.spec_from_file_location('pax_init', args.pax / 'tests/mpx5-init.d/rows.py')
