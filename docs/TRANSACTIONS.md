@@ -1,4 +1,4 @@
-# Transactions v1 (Linux, file:// repository)
+# Transactions v1 (local repositories and HTTPS)
 
 This implements the package transaction, ownership and removal design.
 Sources: rename(2), fsync(2), flock(2), openat(2), statfs(2), proc(5) and sysfs
@@ -16,8 +16,8 @@ during early recovery, and an authenticated maintenance boot may run `init`,
 root. There `--now` refuses `live-root-clock`. A live database may name a canonical local directory or
 exactly `https://pkg.lupp.us/pax/`; any other remote repository refuses
 `live-root-repository`. Recovery recognizes the recorded name without opening
-the repository, reading trust or requiring a working ordinary client. Network
-enrollment and fetching still refuse `live-root-repository`. In maintenance, a client and recovery copy that are
+the repository, reading trust or requiring a working ordinary client. In
+maintenance, a client and recovery copy that are
 linked, differ or are not root-owned single files refuse `live-root-pair`, a
 protected path or package action refuses `live-root-policy PATH`, and unsafe
 state directories refuse `live-root-state PATH`. A root is
@@ -25,6 +25,26 @@ initialized once (`init`) as *privileged* (euid 0: manifest owners are applied b
 handle) or *logical* (any other caller, on a root that caller owns; owners and
 FORMAT F5.1's set-ID bits are recorded but never applied, as staging does). The mode is fixed at init; using a root
 in the other mode refuses `ownership-mode-mismatch`.
+
+For live HTTPS enrollment use `--repo https://pkg.lupp.us/pax/` with
+`--pinned-root /usr/share/paxage/pax.root.json --arch x86_64 --slot default`.
+This does not contact the server. The client checks the image file's path,
+ownership, mode, full [published fingerprint](TRUST-ANCHOR.md), threshold and
+expiry. A wrong file refuses `live-root-anchor`; an expired anchor refuses
+`expired-root`. Neither a self-signed replacement nor a URL spelling that would
+normalize to the same origin is accepted. The existing local enrollment path is
+unchanged. No command here changes a root's repository or resets live trust.
+
+Install uses the system clock and `/etc/ssl/certs/ca-roots.der` on a safe
+root-owned path. Both image files must be independent regular files, 0644,
+root:root, on the root device. A TLS roots override or a repository or pin
+override after enrollment refuses `live-root-repository`. TRUST T12–T16 and
+T21 apply. Updated trust and verified cache entries may survive a failed
+transfer; neither authorizes a stale fallback. All payloads are fetched before
+transaction creation. The client checks the boot phase, matched pair and
+journal again after transfer. HTTPS plans cannot change the image trust inputs,
+network settings or kernel tree. Recovery, status, verify and remove need no
+connection. Live `upgrade`, `autoremove` and `trust reset` remain unavailable.
 
 ## X2 — Qualification
 

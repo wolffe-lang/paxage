@@ -1,7 +1,6 @@
 # Live-root prerequisites
 
-These are standalone acceptance tests, not an alternate installer. The client
-still refuses `/`. Run these explicitly while implementing the matching client;
+These are standalone acceptance tests, not an alternate installer. Run these explicitly with the matching client;
 a red row exits nonzero. No test edits the client or grants it a live-root mode.
 
 ## Host
@@ -56,12 +55,42 @@ keys, account fixtures and disk images.
 A normal boot must recover before the observer and login. An ambiguous disk
 must return a named diagnostic and a responsive rescue console without a
 service or login. Authenticated maintenance must refuse a clock override, a
-network source and a linked or mismatched recovery pair for their own reasons.
-`live-root-clock`, `live-root-repository`, `live-root-pair` and `live-root-policy`
-are proposed test expectations, not current commands or documented errors.
+nonofficial origin and a linked or mismatched recovery pair for their own reasons.
 A generic live refusal is not evidence of a policy check. Real enrollment unlocks
 signed policy and package lifecycle cases. If it fails, those cases are blocked,
 not counted as passes or as separate failures caused by missing state.
 
 These disks are constructed transaction states. They do not simulate device
 flushes, a physical cut or a cut during recovery. Those need a separate witness.
+
+
+## HTTPS on the installed root
+
+`guest.py` also exercises `offline-idle`, `offline-discard`, `offline-undo`,
+`offline-finish`, `offline-bad-intent` and `offline-other` without a NIC, CA
+bundle, ordinary client or trust directory. The last two must remain blocked.
+
+Use the same inputs as above, with the PAX tree's public `user/paxage-root/1.root.json`,
+OpenSSL 3, Python 3, and QEMU with user networking and `guestfwd`. Run in an
+isolated Linux container with only loopback up. Use a plain absolute checkout
+path without spaces. The test sets its own QEMU clock. Run once per firmware
+with separate new output directories:
+
+```sh
+python3 -I tests/live/https.py --pax "$PAX" --bin "$BIN" --elf "$ELF" --out "$OUT" --leg bios
+```
+
+The guest's hosts file maps the official name only to a restricted guest
+forward. Its one destination is a per-run TLS listener on host loopback. Only
+the disposable guest trusts the private test CA. There is no public network
+access. `enroll` uses the production image anchor and must reject the test
+repository's unrelated signatures; enrollment itself makes zero connections.
+The separate transfer cases use a prebuilt generation zero and public test
+trust bound to the same name, never a special client. The server truncates or
+alters the selected payload, replays an older signed timestamp or presents the
+wrong certificate. The stale case advances the guest RTC past timestamp expiry.
+After a failed download, status must show an empty generation with no pending
+transaction. Retrying a broken payload must fetch it again and then verify the
+installed bytes. Use `--case NAME` for a single row. Do not export the working
+directory: it contains disposable test identities. These are not public-site,
+full-disk or physical power-cut tests.
