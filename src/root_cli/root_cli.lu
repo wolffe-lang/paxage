@@ -1099,7 +1099,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         }
         let chosen = resolve(o, u, wants, explicit, holds)
         if chosen.error != "" {
-            if live && chosen.code == 3 {
+            if live && chosen.code == 33 {
                 let blocker = held_blocker(o, u, wants, explicit, holds)
                 if blocker != "" { return finish_open(o, 1, "live-root-held {blocker}") }
             }
