@@ -47,7 +47,7 @@ def normalized(data):
     return re.sub(r'\x1b\[[0-9;?=<>]*[A-Za-z]', '', data.decode(errors='replace')).replace('\r', '')
 
 
-def image(opts, ct, repo, case, top, password):
+def image(opts, ct, repo, case, top, password, prepare=None):
     root = top / 'tree'
     for d in ('run', 'dev', 'proc', 'sys', 'root', 'tmp', 'var/lib', 'var/log', 'var/run',
               'etc/pax-boot.d', 'usr/lib/pax-recovery', 'bin', 'checks'):
@@ -75,10 +75,13 @@ def image(opts, ct, repo, case, top, password):
     shutil.copyfile(opts.bin / 'observer', observer)
     observer.chmod(0o755)
     cmdline = 'quiet root=/dev/vda rootfstype=ext3 rw'
-    if case in ENROLL:
+    if case in ENROLL or prepare is not None:
         cmdline += ' pax.maintenance=pxg'
         shadow = run(opts.bin / 'mkshadow', '--cost', '14', '8', '1', data=f'root {password}\n'.encode())
         FX['put'](root / 'etc/shadow', shadow)
+    if prepare is not None:
+        prepare(root)
+    elif case in ENROLL:
         # Preserve the signed repository's canonical path. Never transfer the
         # parent, which holds the ephemeral signing material and source tree.
         public = root / repo.repo.relative_to('/')
@@ -103,7 +106,7 @@ def image(opts, ct, repo, case, top, password):
     disk = top / 'root.img'
     run('mke2fs', '-t', 'ext3', '-b', '4096', '-q', '-F', '-d', root, disk, '192M')
     run('e2fsck', '-fn', disk)
-    if case in ENROLL:
+    if case in ENROLL or prepare is not None:
         # The image builder, not the source tree, decides whether two files
         # share an inode on the booted disk.
         def inode(path):
@@ -118,10 +121,10 @@ def image(opts, ct, repo, case, top, password):
     return iso, disk
 
 
-def command(con, line):
+def command(con, line, timeout=90):
     start = con.cursor
     con.type(line)
-    need(con.wait(MAINT, 90), 'maintenance command did not return')
+    need(con.wait(MAINT, timeout), 'maintenance command did not return')
     output = normalized(con.seen[start:con.cursor])
     matches = re.findall(r'^pxg exit (-?\d+)$', output, re.M)
     need(len(matches) == 1, 'missing or multiple exit receipts')
