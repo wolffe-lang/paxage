@@ -44,7 +44,16 @@ transfer; neither authorizes a stale fallback. All payloads are fetched before
 transaction creation. The client checks the boot phase, matched pair and
 journal again after transfer. HTTPS plans cannot change the image trust inputs,
 network settings or kernel tree. Recovery, status, verify and remove need no
-connection. Live `upgrade`, `autoremove` and `trust reset` remain unavailable.
+connection. Live `upgrade NAME...` moves each named package, an installed
+package's own name, to its newest readable version strictly newer than the
+installed one and holds every other package exactly; a plan that needs a held
+package to change refuses `live-root-held NAME` and says `upgrade all` would
+move it too. `upgrade all` moves every package in one generation and refuses
+`live-root-held NAME` when its plan would remove or replace an installed
+package. A bare `upgrade`, or `all` beside a name, refuses
+`live-root-upgrade-usage` (exit 2), and a word that is not an installed
+package's own name refuses `not-installed NAME`, both before any request. `all`
+is reserved there. Live `autoremove` and `trust reset` remain unavailable.
 
 On the live root, `install` holds every installed package it was not asked to
 change: each keeps its version, manifest and reason. A requested name that is

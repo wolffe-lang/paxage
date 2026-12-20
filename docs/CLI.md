@@ -25,11 +25,13 @@ Diagnostics start `paxage:` regardless of invocation name. Usage names both.
 ## C2 — Refusals and exits
 
 `sync` refuses by name, exit 6: `upgrade` is the one refresh-and-upgrade operation.
-`upgrade` acts only on a synthetic root. `--root /` refuses
+On a synthetic root `upgrade` is the whole snapshot and refuses names, `all`
+included (exit 2). `--root /` refuses
 `live-root-unsupported` outside the PAX boot phases in TRANSACTIONS X1.
 There, the authenticated maintenance prompt supplies `--root /`; `init` can
 select the exact official HTTPS repository with the image pin, and `install`
-uses the stored origin. Neither `--now` nor `--tls-roots` is a live option. `<file>.paxage-new` is a three-way config
+and `upgrade` use the stored origin. There `upgrade` takes package names, or
+exactly `all`, as TRANSACTIONS X1 describes. Neither `--now` nor `--tls-roots` is a live option. `<file>.paxage-new` is a three-way config
 proposal (TRANSACTIONS X9).
 
 Exit 0 success; 1 malformed data, I/O or safety refusal; 2 usage; 3 proven
