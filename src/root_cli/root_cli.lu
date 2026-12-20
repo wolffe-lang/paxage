@@ -1144,7 +1144,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         }
         let chosen = resolve(o, u, wants, explicit, holds)
         if chosen.error != "" {
-            if live && chosen.code == 3 {
+            if live && verb == "install" && chosen.code == 3 {
                 let blocker = held_blocker(o, u, wants, explicit, holds)
                 if blocker != "" {
                     if verb == "upgrade" { print("upgrade all would move {blocker} too") }
