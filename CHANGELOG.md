@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Recover a live root whose database names the official repository `https://pkg.lupp.us/pax/` in early boot, with no network, CA bundle, trust state or working ordinary client ([Transactions](docs/TRANSACTIONS.md) X1). Any other remote repository still blocks startup with `live-root-repository` (#166).
+
 ## 0.4.0 — 2026-12-19
 
 - Experimental preview: the first release that installs on PAX's own root, in an authenticated maintenance boot, from a local repository. It adds the live-root boot phases, checks that admit a root's storage before any trust, cache or staging write, and stricter checks before rescue undoes a transaction. No change to the formats or the trust rules.
