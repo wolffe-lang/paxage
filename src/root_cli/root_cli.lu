@@ -956,7 +956,6 @@ fn newest(u: Universe, p: txn.Pkg) -> str {
     var best = ""
     for q in u.pkgs {
         if q.name != p.name || q.arch != p.arch || q.slot != p.slot { continue }
-        if version.compare(q.version, p.version) <= 0 { continue }
         if best == "" || version.compare(q.version, best) > 0 { best = q.version }
     }
     best
