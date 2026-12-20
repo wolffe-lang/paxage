@@ -37,7 +37,8 @@ REFUSALS = {'bad-pin': 'live-root-anchor', 'linked-pin': 'live-root-anchor',
 CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered', 'policy', 'pinned-override', 'unsafe-ca',
          'bystander', 'held', 'new-dep', 'named-bare', 'named-exact', 'reason',
          'u-one', 'u-new-dep', 'u-held', 'u-noop', 'u-held-back', 'u-not-installed', 'u-provided', 'u-reason',
-         'u-no-downgrade', 'u-all', 'u-all-atomic', 'u-all-dry', 'u-all-idle', 'u-bare', 'u-reboot']
+         'u-no-downgrade', 'u-all', 'u-all-atomic', 'u-all-dry', 'u-all-idle', 'u-bare', 'u-reboot',
+         'u-several', 'u-mixed', 'u-all-replace']
 RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
 # A live install changes only what it was asked to. A real install from the first
 # snapshot makes generation 1; the case's command then runs against a second
@@ -68,6 +69,7 @@ ALTERNATE = {'named-exact-refused': ('install paper=1-2', 1, 'paxage: live-root-
 # payloads fetched (None: not pinned), lines that must also appear, and flags:
 # quiet (no request at all), alter (the paper-1-2 payload is served altered).
 WHOLE = 'upgrade all'
+USAGE = 'paxage: live-root-upgrade-usage: upgrade NAME... or upgrade all'
 OLD = {'ink': ('1-1', 'explicit'), 'paper': ('1-1', 'explicit')}
 NEW = {'ink': ('1-2', 'explicit'), 'paper': ('1-2', 'explicit')}
 UFIRST = {'u-new-dep': ('install brush=1-1', {'brush': ('1-1', 'explicit')}, ['brush-1-1']),
@@ -77,7 +79,9 @@ UFIRST = {'u-new-dep': ('install brush=1-1', {'brush': ('1-1', 'explicit')}, ['b
           'u-held-back': ('install stamp=1-1', {'stamp': ('1-1', 'explicit')}, ['stamp-1-1']),
           'u-provided': ('install slate', {'slate': ('1-1', 'explicit')}, ['slate-1-1']),
           'u-reason': ('install pad', {'felt': ('1-1', 'dependency'), 'pad': ('1-1', 'explicit')}, ['felt-1-1', 'pad-1-1']),
-          'u-no-downgrade': ('install chart=1-1', {'chart': ('1-1', 'explicit')}, ['chart-1-1'])}
+          'u-no-downgrade': ('install chart=1-1', {'chart': ('1-1', 'explicit')}, ['chart-1-1']),
+          'u-all-replace': ('install loom=1-1 spool', {'loom': ('1-1', 'explicit'), 'spool': ('1-1', 'explicit')},
+                            ['loom-1-1', 'spool-1-1'])}
 U_FIRST = ('install paper=1-1 ink=1-1', OLD, ['ink-1-1', 'paper-1-1'])
 
 
@@ -92,7 +96,8 @@ UPGRADE = {
                    {'ink': ('1-1', 'explicit'), 'paper': ('1-2', 'explicit')}, ['paper-1-2'])],
     'u-new-dep': [step('upgrade brush', 0, 'upgrade ok generation=2', 2,
                        {'brush': ('1-2', 'explicit'), 'glue': ('1-1', 'dependency')}, ['brush-1-2', 'glue-1-1'])],
-    'u-held': [step('upgrade easel', 1, 'paxage: live-root-held felt', 1, UFIRST['u-held'][1], [], also=(WHOLE,))],
+    'u-held': [step('upgrade easel', 1, 'paxage: live-root-held felt', 1, UFIRST['u-held'][1], [],
+                    also=('upgrade all would move felt too',))],
     'u-noop': [step('upgrade lamp', 0, 'upgrade ok nothing to do', 1, UFIRST['u-noop'][1], [])],
     'u-held-back': [step('upgrade stamp', 0, 'upgrade ok nothing to do', 1, UFIRST['u-held-back'][1], [],
                          also=('held-back stamp: installed 1-1, newer 1-2 needs feature future',))],
@@ -106,11 +111,13 @@ UPGRADE = {
     'u-all-dry': [step(WHOLE + ' --dry-run', 0, r'^upgrade dry-run: \d+ operations, generation 2 not written$', 1, OLD, []),
                   ALL_OK],
     'u-all-idle': [ALL_OK, step(WHOLE, 0, 'upgrade ok nothing to do', 2, NEW, [])],
-    'u-bare': [step('upgrade', 2, r'^paxage: .*upgrade NAME.*$', 1, OLD, [], also=(WHOLE,), quiet=True)],
+    'u-bare': [step('upgrade', 2, USAGE, 1, OLD, [], quiet=True)],
+    'u-several': [step('upgrade paper ink', 0, 'upgrade ok generation=2', 2, NEW, ['ink-1-2', 'paper-1-2'])],
+    'u-mixed': [step(WHOLE + ' paper', 2, USAGE, 1, OLD, [], quiet=True)],
+    'u-all-replace': [step(WHOLE, 1, 'paxage: live-root-held spool', 1, UFIRST['u-all-replace'][1], [])],
     'u-reboot': [ALL_OK],
 }
-# Rows for open questions, not yet written: several names in one upgrade, a whole
-# upgrade whose plan replaces an installed package, and a package named all.
+# `all` is reserved on the live root: a package named all is reached by install all=VERSION.
 need = G['need']
 
 
@@ -290,11 +297,12 @@ def upgrade_universe(ct):
     paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])})
     first = [paper, pkg('ink', '1-1'), pkg('pad', '1-1', ct.dep('felt')), pkg('felt', '1-1'), pkg('easel', '1-1'),
              pkg('brush', '1-1'), pkg('slate', '1-1', provides=[('chalk', '1-1')]), pkg('lamp', '1-1'),
-             pkg('chart', '1-1'), pkg('stamp', '1-1')]
+             pkg('chart', '1-1'), pkg('stamp', '1-1'), pkg('loom', '1-1'), pkg('spool', '1-1')]
     second = [p for p in first if (p.name, p.version) != ('chart', '1-1')] + [
         pkg('paper', '1-2'), pkg('ink', '1-2', ct.dep('paper', '>=', '1-2')), pkg('felt', '1-2'),
         pkg('easel', '1-2', ct.dep('felt', '>=', '1-2')), pkg('brush', '1-2', ct.dep('glue')), pkg('glue', '1-1'),
-        pkg('chart', '1-0'), pkg('stamp', '1-2', features=('future',))]
+        pkg('chart', '1-0'), pkg('stamp', '1-2', features=('future',)),
+        pkg('loom', '1-2', ct.dep('reel')), pkg('reel', '1-1', replaces=[ct.dep('spool')])]
     return first, second
 
 

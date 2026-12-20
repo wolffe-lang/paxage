@@ -102,7 +102,8 @@ or `upgrade all` with the same checks: a named upgrade moves only that package
 and may add dependencies, refuses a name that is not installed before any
 request, and never downgrades; `upgrade all` moves everything in one generation,
 leaves every package old when a payload fails its hash, and `--dry-run` writes
-nothing. A bare `upgrade` is a usage error. `u-reboot` boots the upgraded disk
+nothing, and refuses a plan that would replace an installed package. Several names
+move together; a bare `upgrade`, or `all` beside a name, is a usage error. `u-reboot` boots the upgraded disk
 again with no network device. These cases need a PAX image whose maintenance
 prompt accepts `upgrade`. Use `--case NAME` for a single row. Do not export the working
 directory: it contains disposable test identities. These are not public-site,
