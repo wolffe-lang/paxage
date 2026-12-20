@@ -99,3 +99,28 @@ installed set, generation and payload requests of one more install.
 of an installed name; it runs only when named. Use `--case NAME` for a single row. Do not export the working
 directory: it contains disposable test identities. These are not public-site,
 full-disk or physical power-cut tests.
+
+## Public-site rows
+
+`tests/live/public.py` runs against the public package site with the image's
+own trust anchor and CA bundle, the host's clock and QEMU's user network. The
+container needs DNS and TCP 443 to `pkg.lupp.us`, nothing else. The guest and
+the host only make GET requests; nothing is signed or served. Give it the CA
+bundle that `tools/mkroots` in PAX produces:
+
+```sh
+python3 -I tests/live/public.py --pax "$PAX" --bin "$BIN" --elf "$ELF" --roots ca-roots.der --out "$OUT" --leg bios
+```
+
+The host first checks that the site can give a verdict: an unexpired timestamp
+with six hours left, the needed molt and huddle versions in the signed targets,
+a chain that verifies against the pinned bundle, and a clock within five
+minutes of the server's. Otherwise it exits 75 before any guest boots, as it
+does when a guest command meets a network failure; 75 is not a verdict.
+`--site-only` runs just that check. One disk takes ENROLL, INSTALL, BYSTANDER
+and NAMED-EXACT in an online boot and OFFLINE in a second boot with no network
+device. A failed ENROLL or INSTALL blocks the rows after it. `record.json`
+holds each command's exit, time, new TCP connections, bytes and estimated
+requests (read from QEMU's capture; HTTPS hides the requests themselves), the
+signed metadata versions and installed file digests read from the disk, and
+the host's own request count.
