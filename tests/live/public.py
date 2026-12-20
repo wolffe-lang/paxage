@@ -60,7 +60,7 @@ OFFLINE_INSTALL = 'install huddle=0.1.1-1'
 OFFLINE_REFUSAL = 'paxage: update: root: fetch: connect'
 NET = re.compile(r'fetch: (connect|reset|stalled|refused)|http-status 5\d\d')
 # The second boot has no network device.
-OFFLINE_NIC = False
+OFFLINE_NIC = True
 HOST_REQUESTS = []
 
 
