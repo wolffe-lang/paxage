@@ -50,7 +50,7 @@ ROWS = ['enroll', 'install', 'bystander', 'named-exact', 'offline']
 EXPLICIT = 'explicit'
 # Each online row: command, exit, receipt, generation, packages afterwards.
 ONLINE = {
-    'install': ('install molt=0.1.0-1', 0, 'install ok generation=1', 1, {'molt': ('0.1.0-1', EXPLICIT)}),
+    'install': ('install molt=0.1.0-9', 0, 'install ok generation=1', 1, {'molt': ('0.1.0-1', EXPLICIT)}),
     'bystander': ('install huddle=0.1.0-1', 0, 'install ok generation=2', 2,
                   {'molt': ('0.1.0-1', EXPLICIT), 'huddle': ('0.1.0-1', EXPLICIT)}),
     'named-exact': ('install molt=0.1.1-1', 0, 'install ok generation=3', 3,
