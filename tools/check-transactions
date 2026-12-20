@@ -1597,6 +1597,24 @@ def unread_held_back(r):
         r.repo.publish(universe())
 
 
+@row('upgrade-synthetic-names')
+def upgrade_synthetic_names(r):
+    # On a directory root upgrade stays whole-snapshot: a name, even all, is a usage error that changes nothing,
+    # though a newer version is published.
+    r.repo.publish(universe())
+    try:
+        root = r.ready('upgrade-names', 'alpha')
+        r.repo.publish(universe(upgraded=True))
+        before = tree_digest(root)
+        for name in ('alpha', 'all'):
+            exactly(pxg('upgrade', '--root', root, name, '--now', NOW), f'upgrade-synthetic-names-{name}', 2,
+                    stderr='paxage: upgrade takes no names (whole snapshot)\n')
+        check(tree_digest(root) == before and installed(root) == {'alpha': ('1-1', 'explicit')},
+              'upgrade-synthetic-names-unchanged')
+    finally:
+        r.repo.publish(universe())
+
+
 @row('U-unread-install-refused')
 def unread_install_refused(r):
     # Installing by name a package none of whose manifests the client can read refuses by name and writes nothing.
