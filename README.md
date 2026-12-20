@@ -1,6 +1,6 @@
 # paxage
 
-**Experimental.** PAX's package manager, also invoked as `pxg`. The current 0.3.1 implementation
+**Experimental.** PAX's package manager, also invoked as `pxg`. The current 0.4.0 implementation
 validates formats, orders versions, plans dependencies, packs canonical payloads,
 and publishes signed file repositories. Signing happens outside paxage: the `repo draft-*` verbs write the
 bytes to sign, a signer such as OpenSSL 3 makes the signature, and `repo attach` checks it and adds it; paxage never
@@ -13,35 +13,35 @@ registered accounts and directories; a manifest this client cannot read is left 
 the repository still installs. Selected read-only commands are tested on PAX under QEMU. Synthetic
 PAX roots now have an explicit device-bound live ordered-ext3 qualification path;
 its parser is tested, but guest transactions and the PAX power-cut witness remain
-unverified. Plain ext2 stays refused. The live root `/` remains refused until PAX's boot
-recovery. The HTTPS transport is experimental. A public repository is available at
+unverified. Plain ext2 stays refused. The live root `/` is refused outside PAX's boot
+recovery and its authenticated maintenance boot. The HTTPS transport is experimental. A public repository is available at
 `https://pkg.lupp.us/pax/`; the released 0.2.1 Linux client has fetched, staged and
 installed a package from it into a disposable journalled root. Start with the
 [trust anchor](docs/TRUST-ANCHOR.md) and [first-package walkthrough](docs/FIRST-PACKAGE.md).
-This is not a PAX guest network-installation or live-root claim. `sync` is refused:
+This is not a PAX guest network-installation claim. `sync` is refused:
 `upgrade` is the refresh-and-upgrade operation. The std pin includes bounded SHA-2 and
 strict Ed25519 verification. Fuzz, growth rows and large-input measurements run
 only on Linux under a 2 GiB cap, never on the Mac.
 The name has not been registered in any package registry.
 
-## Install 0.3.1
+## Install 0.4.0
 
 Release preparation targets macOS arm64 (`aarch64-apple-darwin`) and Linux
 x86-64 (`x86_64-unknown-linux-gnu`). A release workflow creates a **draft**;
-these instructions apply only once `v0.3.1` has been published on the
+these instructions apply only once `v0.4.0` has been published on the
 [release page](https://github.com/wolffe-lang/paxage/releases).
 Other platforms have no prebuilt archive in this release.
 
-Download `paxage-0.3.1-TARGET.tar.gz` and its `.sha256` sidecar into an empty
+Download `paxage-0.4.0-TARGET.tar.gz` and its `.sha256` sidecar into an empty
 directory, replacing `TARGET` with your platform above. Before unpacking, run:
 
 ```sh
 # Linux:
-sha256sum -c paxage-0.3.1-TARGET.tar.gz.sha256
+sha256sum -c paxage-0.4.0-TARGET.tar.gz.sha256
 # macOS:
-shasum -a 256 -c paxage-0.3.1-TARGET.tar.gz.sha256
-tar -xzf paxage-0.3.1-TARGET.tar.gz
-cd paxage-0.3.1-TARGET
+shasum -a 256 -c paxage-0.4.0-TARGET.tar.gz.sha256
+tar -xzf paxage-0.4.0-TARGET.tar.gz
+cd paxage-0.4.0-TARGET
 ./paxage --version
 ```
 
@@ -56,10 +56,12 @@ This release is experimental. Its HTTPS client can read the public repository,
 and it includes the external-signing ceremony verbs. `verify --unowned` reports the
 paths nothing in a root accounts for, and `trust reset` moves a damaged trust state
 aside under the root lock. Its `repo inspect`, `repo attach` and `repo commit` read a
-targets file larger than 16 KiB, which 0.3.0 and earlier refused.
+targets file larger than 16 KiB, which 0.3.0 and earlier refused. On PAX it installs on the live root
+only in an authenticated maintenance boot, from a local repository; there `install NAME` can also upgrade
+other installed packages (see the changelog).
 [First package](docs/FIRST-PACKAGE.md) names the independent trust anchor, explicit
-TLS CA bundle and disposable-root setup. It makes no live-root writes and this
-walkthrough does not establish PAX guest network installation. Do not use it
+TLS CA bundle and disposable-root setup. The walkthrough makes no live-root writes and does
+not establish PAX guest network installation. Do not use it
 as a production system package manager. Both `paxage` and `pxg` are included.
 
 
