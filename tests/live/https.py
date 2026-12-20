@@ -107,7 +107,7 @@ UPGRADE = {
                       {'felt': ('1-2', 'dependency'), 'pad': ('1-1', 'explicit')}, ['felt-1-2'])],
     'u-no-downgrade': [step('upgrade chart', 0, 'upgrade ok nothing to do', 1, UFIRST['u-no-downgrade'][1], [])],
     'u-all': [ALL_OK],
-    'u-all-atomic': [step(WHOLE, 1, 'paxage: target-hash', 1, OLD, alter=True), step(WHOLE, 0, 'upgrade ok generation=2', 2, NEW)],
+    'u-all-atomic': [step(WHOLE, 1, 'paxage: target-hash', 1, OLD, alter=False), step(WHOLE, 0, 'upgrade ok generation=2', 2, NEW)],
     'u-all-dry': [step(WHOLE + ' --dry-run', 0, r'^upgrade dry-run: \d+ operations, generation 2 not written$', 1, OLD, []),
                   ALL_OK],
     'u-all-idle': [ALL_OK, step(WHOLE, 0, 'upgrade ok nothing to do', 2, NEW, [])],
