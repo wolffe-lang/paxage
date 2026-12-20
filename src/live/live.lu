@@ -41,7 +41,7 @@ pub fn upgrade_form(names: List[str]) -> str {
     var all = 0
     for n in names { if n == "all" { all += 1 } }
     if all == 0 { return "named" }
-    if all == 1 && names.len == 1 { return "all" }
+    if all == 1 { return "all" }
     "usage"
 }
 
