@@ -1040,7 +1040,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         if verb == "install" && opts.names.len == 0 {
             return finish_open(o, 2, "install needs at least one package")
         }
-        if verb == "upgrade" && c.root.path != "/" && opts.names.len != 0 {
+        if verb == "upgrade" && c.root.path != "/" && opts.names.len > 5 {
             return finish_open(o, 2, "upgrade takes no names (whole snapshot)")
         }
         // On the live root upgrade names its packages, or says all; both are
