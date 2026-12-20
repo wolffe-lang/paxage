@@ -1,6 +1,6 @@
 # paxage
 
-**Experimental.** PAX's package manager, also invoked as `pxg`. The current 0.4.0 implementation
+**Experimental.** PAX's package manager, also invoked as `pxg`. The current implementation
 validates formats, orders versions, plans dependencies, packs canonical payloads,
 and publishes signed file repositories. Signing happens outside paxage: the `repo draft-*` verbs write the
 bytes to sign, a signer such as OpenSSL 3 makes the signature, and `repo attach` checks it and adds it; paxage never
@@ -14,10 +14,12 @@ the repository still installs. Selected read-only commands are tested on PAX und
 PAX roots now have an explicit device-bound live ordered-ext3 qualification path;
 its parser is tested, but guest transactions and the PAX power-cut witness remain
 unverified. Plain ext2 stays refused. The live root `/` requires the PAX boot and recovery
-contract in [Transactions X1](docs/TRANSACTIONS.md). Only an authenticated
-maintenance session may enroll it and install packages from the exact official
-HTTPS origin or a local repository. A new client alone does not enable this on
-an older image. The HTTPS transport is experimental. A public repository is available at
+contract in [Transactions X1](docs/TRANSACTIONS.md), and only an authenticated
+maintenance session may change it. Release 0.4.0 enrolls it against a local
+repository and installs from there. After 0.4.0, and not yet released, the session
+may also enroll it against the exact official HTTPS origin and install from there,
+and an install changes only the packages it was asked to. A new client alone does
+not enable this on an older image. The HTTPS transport is experimental. A public repository is available at
 `https://pkg.lupp.us/pax/`; the released 0.2.1 Linux client has fetched, staged and
 installed a package from it into a disposable journalled root. Start with the
 [trust anchor](docs/TRUST-ANCHOR.md) and [first-package walkthrough](docs/FIRST-PACKAGE.md).
