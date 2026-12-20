@@ -51,7 +51,7 @@ pub fn dropped(before: List[Held], after: List[Held]) -> str {
     for b in before {
         var kept = false
         for a in after { if a.name == b.name { kept = true } }
-        if !kept { return b.name }
+        if !kept { return "" }
     }
     ""
 }
