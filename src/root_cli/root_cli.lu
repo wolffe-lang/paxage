@@ -1120,7 +1120,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
                 var named = false
                 for n in opts.names { if n == p.name { named = true } }
                 let target = if named then newest(u, p) else ""
-                if target == "" { (mut holds).push(model.id(p.model)); continue }
+                if target == "" { continue }
                 (mut wants).push(model.
                     Need { name: p.name, op: "=", version: target, arch: o.g.arch, slot: o.g.slot })
                 (mut requested).push(p.name)
