@@ -13,7 +13,7 @@ fn main() -> int {
     let recovery = "recovering-v1 254 2\n"
     let helper = "/usr/lib/pax-recovery/pxg"
     let client = "/bin/pxg"
-    for verb in ["init", "install", "remove", "status", "verify", "rescue"] {
+    for verb in ["init", "install", "remove", "status", "verify", "rescue", "upgrade"] {
         if !row(live.phase(session, 254, 2, client, verb, true), "LIVE-maintenance-{verb}") {
             ok = false
         }
@@ -24,7 +24,7 @@ fn main() -> int {
             ok = false
         }
     }
-    for verb in ["upgrade", "autoremove", "trust", "unknown"] {
+    for verb in ["autoremove", "trust", "unknown"] {
         if !row(!live.phase(session, 254, 2, client, verb, true), "LIVE-reject-{verb}") {
             ok = false
         }
