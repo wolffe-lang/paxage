@@ -286,7 +286,7 @@ def prepare(root, args, case):
     pin.parent.mkdir(parents=True)
     data = (args.pax / 'user/paxage-root/1.root.json').read_bytes()
     need(len(data) == 2305 and F['sha'](data) == ANCHOR, 'image pin mismatch')
-    F['put'](pin, data, 0o644)
+    F['put'](pin, data[:-1] + b' ', 0o644)
     der = args.roots.read_bytes()
     need(F['sha'](der) == ROOTS, 'CA bundle mismatch')
     (root / 'etc/ssl/certs').mkdir(parents=True)
