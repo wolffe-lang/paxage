@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Recover a live root whose database names the official repository `https://pkg.lupp.us/pax/` in early boot, with no network, CA bundle, trust state or working ordinary client ([Transactions](docs/TRANSACTIONS.md) X1). Any other remote repository still blocks startup with `live-root-repository` (#166).
+- Enroll PAX's live root against the official repository in an authenticated maintenance boot, and install signed packages from it over HTTPS ([Transactions](docs/TRANSACTIONS.md) X1). `init --repo https://pkg.lupp.us/pax/` takes only the image's trust anchor `/usr/share/paxage/pax.root.json` and makes no request; `install` uses the image's CA bundle and fetches and verifies every object before it creates a transaction. No mirror, TLS roots or clock override is accepted, and a refused enrollment leaves no state (#167).
+- A live-root install now changes only what it was asked to: every other installed package keeps its version, manifest and reason, `install NAME=VERSION` moves only that package, and a request that needs another installed package to change refuses `live-root-held NAME` before any download. This replaces the known behaviour noted for 0.4.0. Synthetic roots are unchanged (#167).
 
 ## 0.4.0 — 2026-12-19
 
