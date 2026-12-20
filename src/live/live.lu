@@ -27,6 +27,7 @@ pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bo
     if !maintenance || exe != "/{CLIENT}" || line != "maintenance-v1 {dev} {ino}\n" { return false }
     verb == "init" ||
         verb == "install" ||
+        verb == "upgrade" ||
         verb == "remove" ||
         verb == "status" ||
         verb == "verify" ||
@@ -35,11 +36,25 @@ pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bo
 
 /// The form of a live-root upgrade's words: "usage" (none, or `all` beside
 /// anything), "all" (exactly `all`, which is reserved) or "named".
-pub fn upgrade_form(names: List[str]) -> str { "unimplemented" }
+pub fn upgrade_form(names: List[str]) -> str {
+    if names.len == 0 { return "usage" }
+    var all = 0
+    for n in names { if n == "all" { all += 1 } }
+    if all == 0 { return "named" }
+    if all == 1 && names.len == 1 { return "all" }
+    "usage"
+}
 
 /// The first installed package, in the database's order, that a plan leaves
 /// out (removed or replaced by another package), or "" when none is.
-pub fn dropped(before: List[Held], after: List[Held]) -> str { "unimplemented" }
+pub fn dropped(before: List[Held], after: List[Held]) -> str {
+    for b in before {
+        var kept = false
+        for a in after { if a.name == b.name { kept = true } }
+        if !kept { return b.name }
+    }
+    ""
+}
 
 /// The phase file must be private to root on the boot runtime volume, not disk.
 pub fn private_phase(links: int, uid: int, mode: int, dev: int, runtime: int, root: int) -> bool {
@@ -170,7 +185,7 @@ pub fn admit(r: walk.Root, requested: str, verb: str) -> str {
     if requested != "/" { return "live-root-unsupported" }
     let guard = recheck(r, verb)
     if guard != "" { return guard }
-    if verb == "init" || verb == "install" || verb == "remove" {
+    if verb == "init" || verb == "install" || verb == "upgrade" || verb == "remove" {
         if !pair(r) { return "live-root-pair" }
     }
     ""
