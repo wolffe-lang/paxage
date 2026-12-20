@@ -37,7 +37,7 @@ pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bo
 /// The form of a live-root upgrade's words: "usage" (none, or `all` beside
 /// anything), "all" (exactly `all`, which is reserved) or "named".
 pub fn upgrade_form(names: List[str]) -> str {
-    if names.len == 0 { return "usage" }
+    if names.len == 0 { return "all" }
     var all = 0
     for n in names { if n == "all" { all += 1 } }
     if all == 0 { return "named" }
