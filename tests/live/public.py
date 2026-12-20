@@ -138,6 +138,9 @@ def capture(path):
         if len(frame) < 34 or frame[12:14] != b'\x08\x00':
             out['other'] += frame[12:14] != b'\x08\x06'
             continue
+        # Ethernet pads short frames to 60 bytes: read only the IP datagram, or a pure ACK's
+        # padding passes for data at the sequence number the next real segment uses.
+        frame = frame[:14 + struct.unpack('>H', frame[16:18])[0]]
         ihl = (frame[14] & 15) * 4
         proto, src, dst = frame[23], frame[26:30], frame[30:34]
         body = frame[14 + ihl:]
