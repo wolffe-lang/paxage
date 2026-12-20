@@ -1118,7 +1118,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
             // newer than the installed one; every other package is held exactly.
             for p in o.pkgs {
                 var named = false
-                for n in opts.names { if n == p.name { named = true } }
+                if opts.names[0] == p.name { named = true }
                 let target = if named then newest(u, p) else ""
                 if target == "" { (mut holds).push(model.id(p.model)); continue }
                 (mut wants).push(model.
