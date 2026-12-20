@@ -1621,7 +1621,6 @@ def upgrade_synthetic_replace(r):
     # spool by reel, because loom's newer version needs reel and reel replaces spool.
     first = [simple('loom'), simple('spool')]
     reel = simple('reel')
-    reel.replaces = [dep('spool')]
     r.repo.publish(universe() + first)
     try:
         root = r.ready('upgrade-replace', 'loom spool')
