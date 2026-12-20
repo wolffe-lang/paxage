@@ -1615,6 +1615,24 @@ def upgrade_synthetic_names(r):
         r.repo.publish(universe())
 
 
+@row('upgrade-synthetic-replace')
+def upgrade_synthetic_replace(r):
+    # The plan behind the live-root replacement refusal: on a directory root a whole upgrade does replace
+    # spool by reel, because loom's newer version needs reel and reel replaces spool.
+    first = [simple('loom'), simple('spool')]
+    reel = simple('reel')
+    reel.replaces = [dep('spool')]
+    r.repo.publish(universe() + first)
+    try:
+        root = r.ready('upgrade-replace', 'loom spool')
+        r.repo.publish(universe() + first + [simple('loom', '2-1', requires=[dep('reel')]), reel])
+        ok(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-synthetic-replace-run', last='upgrade ok generation=2')
+        check(installed(root) == {'loom': ('2-1', 'explicit'), 'reel': ('1-1', 'dependency')},
+              'upgrade-synthetic-replace', json.dumps(status(root)))
+    finally:
+        r.repo.publish(universe())
+
+
 @row('U-unread-install-refused')
 def unread_install_refused(r):
     # Installing by name a package none of whose manifests the client can read refuses by name and writes nothing.
