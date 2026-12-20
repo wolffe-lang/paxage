@@ -215,7 +215,8 @@ def counts(path):
 
 def self_test(work):
     """Exercise the pcap reader on a capture built here: one DNS question, one TLS
-    connection with a ClientHello naming the site and three application records."""
+    connection with a ClientHello naming the site and three application records, every
+    frame padded to the Ethernet minimum."""
     def frame(proto, sport, dport, payload, seq=1, flags=0x18):
         if proto == 6:
             l4 = struct.pack('>HHIIBBHHH', sport, dport, seq, 0, 5 << 4, flags, 65535, 0, 0) + payload
@@ -223,13 +224,16 @@ def self_test(work):
             l4 = struct.pack('>HHHH', sport, dport, 8 + len(payload), 0) + payload
         ip = struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(l4), 0, 0, 64, proto, 0, bytes([10, 0, 2, 15]),
                          bytes([10, 0, 2, 3]) if proto == 17 else bytes([192, 0, 2, 7]))
-        return b'\0' * 12 + b'\x08\x00' + ip + l4
+        f = b'\0' * 12 + b'\x08\x00' + ip + l4
+        return f + b'\0' * max(0, 60 - len(f))  # as the guest sends them: padded to 60 bytes
     name = SITE.encode()
     ext = struct.pack('>HHHBH', 0, len(name) + 5, len(name) + 3, 0, len(name)) + name
     hello = b'\x01\0\0\0' + b'\x03\x03' + b'\0' * 32 + b'\0' + b'\0\x02\x13\x01' + b'\x01\0' + struct.pack('>H', len(ext)) + ext
     tls = b'\x16\x03\x01' + struct.pack('>H', len(hello)) + hello + b''.join(b'\x17\x03\x03\0\x02ab' for _ in range(3))
     dns = b'\0' * 12 + b''.join(bytes([len(p)]) + p.encode() for p in SITE.split('.')) + b'\0\0\x01\0\x01'
-    frames = [frame(17, 40000, 53, dns), frame(6, 40001, 443, b'', 0, 0x02), frame(6, 40001, 443, tls)]
+    # A pure ACK at the sequence number the ClientHello then uses, as after every handshake.
+    frames = [frame(17, 40000, 53, dns), frame(6, 40001, 443, b'', 0, 0x02), frame(6, 40001, 443, b'', 1, 0x10),
+              frame(6, 40001, 443, tls)]
     pcap = work / 'self-test.pcap'
     pcap.write_bytes(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1) +
                      b''.join(struct.pack('<IIII', 0, 0, len(f), len(f)) + f for f in frames))
