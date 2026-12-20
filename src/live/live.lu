@@ -33,6 +33,14 @@ pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bo
         verb == "rescue"
 }
 
+/// The form of a live-root upgrade's words: "usage" (none, or `all` beside
+/// anything), "all" (exactly `all`, which is reserved) or "named".
+pub fn upgrade_form(names: List[str]) -> str { "unimplemented" }
+
+/// The first installed package, in the database's order, that a plan leaves
+/// out (removed or replaced by another package), or "" when none is.
+pub fn dropped(before: List[Held], after: List[Held]) -> str { "unimplemented" }
+
 /// The phase file must be private to root on the boot runtime volume, not disk.
 pub fn private_phase(links: int, uid: int, mode: int, dev: int, runtime: int, root: int) -> bool {
     links == 1 && uid == 0 && mode == 384 && dev == runtime && runtime != root

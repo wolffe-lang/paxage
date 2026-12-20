@@ -140,6 +140,7 @@ fn main() -> int {
         if !row(!live.official_origin(other), "LIVE-not-official-{other}") { ok = false }
     }
     if !held_rows() { ok = false }
+    if !upgrade_rows() { ok = false }
     if ok { 0 } else { 1 }
 }
 
@@ -260,6 +261,52 @@ fn held_rows() -> bool {
         names(""),
         "",
         "LIVE-held-new-dep",
+    ) {
+        ok = false
+    }
+    ok
+}
+
+fn words(a: str, b: str) -> List[str] {
+    var out = List[str]()
+    if a != "" { (mut out).push(a) }
+    if b != "" { (mut out).push(b) }
+    out
+}
+
+/// A live-root upgrade's words and the packages a whole upgrade may not drop.
+fn upgrade_rows() -> bool {
+    var ok = true
+    if !row(live.upgrade_form(words("", "")) == "usage", "LIVE-upgrade-form-bare") { ok = false }
+    if !row(live.upgrade_form(words("all", "")) == "all", "LIVE-upgrade-form-all") { ok = false }
+    if !row(live.upgrade_form(words("paper", "")) == "named", "LIVE-upgrade-form-named") {
+        ok = false
+    }
+    if !row(live.upgrade_form(words("paper", "ink")) == "named", "LIVE-upgrade-form-several") {
+        ok = false
+    }
+    if !row(
+        live.upgrade_form(words("all", "paper")) == "usage" &&
+            live.upgrade_form(words("paper", "all")) == "usage",
+        "LIVE-upgrade-form-mixed",
+    ) {
+        ok = false
+    }
+    if !row(live.upgrade_form(words("all", "all")) == "usage", "LIVE-upgrade-form-all-twice") {
+        ok = false
+    }
+    var two = held("paper", "1-1", "aa", "explicit")
+    (mut two).push(live.Held { name: "spool", version: "1-1", digest: "bb", reason: "explicit" })
+    var moved = held("paper", "1-2", "cc", "explicit")
+    (mut moved).push(live.Held { name: "spool", version: "1-1", digest: "bb", reason: "explicit" })
+    if !row(live.dropped(two, moved) == "", "LIVE-dropped-none") { ok = false }
+    var replaced = held("paper", "1-1", "aa", "explicit")
+    (mut replaced).push(live.
+        Held { name: "reel", version: "1-1", digest: "dd", reason: "dependency" })
+    if !row(live.dropped(two, replaced) == "spool", "LIVE-dropped-replaced") { ok = false }
+    if !row(
+        live.dropped(two, held("reel", "1-1", "dd", "dependency")) == "paper",
+        "LIVE-dropped-first",
     ) {
         ok = false
     }
