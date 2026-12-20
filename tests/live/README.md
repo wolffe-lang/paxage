@@ -96,7 +96,15 @@ installed bytes. The held cases (`bystander`, `held`, `new-dep`, `named-bare`,
 listener to a second one with newer versions and new packages, and check the
 installed set, generation and payload requests of one more install.
 `named-exact-refused` is the row for a client that refuses every version change
-of an installed name; it runs only when named. Use `--case NAME` for a single row. Do not export the working
+of an installed name; it runs only when named. The upgrade cases (`u-` names)
+install from a first upgrade snapshot, switch to a second, and run `upgrade NAME`
+or `upgrade all` with the same checks: a named upgrade moves only that package
+and may add dependencies, refuses a name that is not installed before any
+request, and never downgrades; `upgrade all` moves everything in one generation,
+leaves every package old when a payload fails its hash, and `--dry-run` writes
+nothing. A bare `upgrade` is a usage error. `u-reboot` boots the upgraded disk
+again with no network device. These cases need a PAX image whose maintenance
+prompt accepts `upgrade`. Use `--case NAME` for a single row. Do not export the working
 directory: it contains disposable test identities. These are not public-site,
 full-disk or physical power-cut tests.
 

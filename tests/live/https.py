@@ -35,7 +35,9 @@ REFUSALS = {'bad-pin': 'live-root-anchor', 'linked-pin': 'live-root-anchor',
             'override-clock': 'live-root-clock', 'override-ca': 'live-root-repository',
             'other-origin': 'live-root-repository'}
 CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered', 'policy', 'pinned-override', 'unsafe-ca',
-         'bystander', 'held', 'new-dep', 'named-bare', 'named-exact', 'reason']
+         'bystander', 'held', 'new-dep', 'named-bare', 'named-exact', 'reason',
+         'u-one', 'u-new-dep', 'u-held', 'u-noop', 'u-held-back', 'u-not-installed', 'u-provided', 'u-reason',
+         'u-no-downgrade', 'u-all', 'u-all-atomic', 'u-all-dry', 'u-all-idle', 'u-bare', 'u-reboot']
 RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
 # A live install changes only what it was asked to. A real install from the first
 # snapshot makes generation 1; the case's command then runs against a second
@@ -60,6 +62,55 @@ HOLD = {
 # installed name under install.
 ALTERNATE = {'named-exact-refused': ('install paper=1-2', 1, 'paxage: live-root-held paper', 1,
                                      {'paper': ('1-1', 'explicit')}, [])}
+# Upgrade on the live root. A real install from the first upgrade snapshot makes
+# generation 1; the case's steps then run against the second. Each step: command,
+# exit, receipt (a pattern when it starts with ^), generation, packages afterwards,
+# payloads fetched (None: not pinned), lines that must also appear, and flags:
+# quiet (no request at all), alter (the paper-1-2 payload is served altered).
+WHOLE = 'upgrade all'
+OLD = {'ink': ('1-1', 'explicit'), 'paper': ('1-1', 'explicit')}
+NEW = {'ink': ('1-2', 'explicit'), 'paper': ('1-2', 'explicit')}
+UFIRST = {'u-new-dep': ('install brush=1-1', {'brush': ('1-1', 'explicit')}, ['brush-1-1']),
+          'u-held': ('install easel=1-1 pad', {'easel': ('1-1', 'explicit'), 'felt': ('1-1', 'dependency'),
+                                               'pad': ('1-1', 'explicit')}, ['easel-1-1', 'felt-1-1', 'pad-1-1']),
+          'u-noop': ('install lamp', {'lamp': ('1-1', 'explicit')}, ['lamp-1-1']),
+          'u-held-back': ('install stamp=1-1', {'stamp': ('1-1', 'explicit')}, ['stamp-1-1']),
+          'u-provided': ('install slate', {'slate': ('1-1', 'explicit')}, ['slate-1-1']),
+          'u-reason': ('install pad', {'felt': ('1-1', 'dependency'), 'pad': ('1-1', 'explicit')}, ['felt-1-1', 'pad-1-1']),
+          'u-no-downgrade': ('install chart=1-1', {'chart': ('1-1', 'explicit')}, ['chart-1-1'])}
+U_FIRST = ('install paper=1-1 ink=1-1', OLD, ['ink-1-1', 'paper-1-1'])
+
+
+def step(command, code, receipt, generation, packages, fetched=None, also=(), quiet=False, alter=False):
+    return SimpleNamespace(command=command, code=code, receipt=receipt, generation=generation, packages=packages,
+                           fetched=fetched, also=also, quiet=quiet, alter=alter)
+
+
+ALL_OK = step(WHOLE, 0, 'upgrade ok generation=2', 2, NEW, ['ink-1-2', 'paper-1-2'])
+UPGRADE = {
+    'u-one': [step('upgrade paper', 0, 'upgrade ok generation=2', 2,
+                   {'ink': ('1-1', 'explicit'), 'paper': ('1-2', 'explicit')}, ['paper-1-2'])],
+    'u-new-dep': [step('upgrade brush', 0, 'upgrade ok generation=2', 2,
+                       {'brush': ('1-2', 'explicit'), 'glue': ('1-1', 'dependency')}, ['brush-1-2', 'glue-1-1'])],
+    'u-held': [step('upgrade easel', 1, 'paxage: live-root-held felt', 1, UFIRST['u-held'][1], [], also=(WHOLE,))],
+    'u-noop': [step('upgrade lamp', 0, 'upgrade ok nothing to do', 1, UFIRST['u-noop'][1], [])],
+    'u-held-back': [step('upgrade stamp', 0, 'upgrade ok nothing to do', 1, UFIRST['u-held-back'][1], [],
+                         also=('held-back stamp: installed 1-1, newer 1-2 needs feature future',))],
+    'u-not-installed': [step('upgrade lamp', 1, 'paxage: not-installed lamp', 1, OLD, [], quiet=True)],
+    'u-provided': [step('upgrade chalk', 1, 'paxage: not-installed chalk', 1, UFIRST['u-provided'][1], [], quiet=True)],
+    'u-reason': [step('upgrade felt', 0, 'upgrade ok generation=2', 2,
+                      {'felt': ('1-2', 'dependency'), 'pad': ('1-1', 'explicit')}, ['felt-1-2'])],
+    'u-no-downgrade': [step('upgrade chart', 0, 'upgrade ok nothing to do', 1, UFIRST['u-no-downgrade'][1], [])],
+    'u-all': [ALL_OK],
+    'u-all-atomic': [step(WHOLE, 1, 'paxage: target-hash', 1, OLD, alter=True), step(WHOLE, 0, 'upgrade ok generation=2', 2, NEW)],
+    'u-all-dry': [step(WHOLE + ' --dry-run', 0, r'^upgrade dry-run: \d+ operations, generation 2 not written$', 1, OLD, []),
+                  ALL_OK],
+    'u-all-idle': [ALL_OK, step(WHOLE, 0, 'upgrade ok nothing to do', 2, NEW, [])],
+    'u-bare': [step('upgrade', 2, r'^paxage: .*upgrade NAME.*$', 1, OLD, [], also=(WHOLE,), quiet=True)],
+    'u-reboot': [ALL_OK],
+}
+# Rows for open questions, not yet written: several names in one upgrade, a whole
+# upgrade whose plan replaces an installed package, and a package named all.
 need = G['need']
 
 
@@ -104,13 +155,13 @@ def prepare(root, args, repo, case, ca, trust):
 
 
 @contextmanager
-def machine(top, case, port):
+def machine(top, case, port, network=True):
     # qemu-run takes an executable through PAX_QEMU. Add the clock and a
     # restricted, single-destination forward only to the actual boot.
     relay = HERE / 'relay.py'
     need(re.fullmatch(r'[-a-zA-Z0-9_./]+', str(relay)), 'use a plain absolute test path')
     extra = ['-rtc', 'base=' + RTC.get(case, '2026-12-13') + 'T01:00:00,clock=vm']
-    if case not in REFUSALS:
+    if case not in REFUSALS and network:
         extra += ['-netdev', 'user,id=testnet,restrict=on,guestfwd=tcp:10.0.2.100:443-cmd:'
                   f'python3 -I {relay} {port}', '-device', 'virtio-net-pci,netdev=testnet']
     shim = top / 'qemu'
@@ -176,6 +227,77 @@ def held(con, case, server, newer):
     expect(con, 'verify', 0, 'verify ok')
 
 
+def upgraded(con, case, server, newer):
+    command, packages, fetched = UFIRST.get(case, U_FIRST)
+    start = len(server.log)
+    expect(con, command, 0, 'install ok generation=1')
+    moved = payloads(server, start)
+    state = report(con)
+    need(state == (1, packages) and moved == fetched, f'unexpected first install {state} {moved}')
+    server.docroot = newer
+    altered = '/pax/targets/' + next((newer / 'pax/targets').glob('*.paper-1-2.payload.tar')).name
+    for s in UPGRADE[case]:
+        start, dials = len(server.log), server.connections
+        if s.alter:
+            server.rules[altered] = {'kind': 'altered'}
+        try:
+            code, lines = G['command'](con, s.command, timeout=240)
+        finally:
+            server.rules.clear()
+        pattern = s.receipt if s.receipt.startswith('^') else '^' + re.escape(s.receipt) + '$'
+        hits = [line for line in lines if re.match(pattern, line)]
+        need(code == s.code and len(hits) == 1, f'{s.command}: expected {s.code} {s.receipt}, got {code} {lines[-6:]}')
+        for text in s.also:
+            need(any(text in line for line in lines if line != s.command), f'{s.command}: no line with {text!r}')
+        state = report(con)
+        need(state == (s.generation, s.packages), f'{s.command}: unexpected packages {state}')
+        moved = payloads(server, start)
+        need(s.fetched is None or moved == s.fetched, f'{s.command}: unexpected payloads {moved}')
+        need(not s.quiet or (len(server.log) == start and server.connections == dials),
+             f'{s.command}: requests before refusal')
+        expect(con, 'verify', 0, 'verify ok')
+
+
+def reboot(top, iso, disk, password, console, case, port, server, packages):
+    """The same disk with no network device: recovery is idle, the set is kept, verify passes."""
+    again = top / 'reboot'
+    again.mkdir()
+    start = len(server.log)
+    with machine(again, case, port, network=False):
+        con = console(again, iso, disk)
+        try:
+            need(con.wait('Maintenance root password: ', 90), 'no authentication after reboot')
+            need('rescue: nothing to do' in G['normalized'](con.seen), 'recovery was not idle')
+            con.type(password)
+            need(con.wait(G['MAINT'], 60), 'no maintenance prompt after reboot')
+            need(report(con) == packages, 'installed set changed across reboot')
+            expect(con, 'verify', 0, 'verify ok')
+        finally:
+            con.quit()
+            log = again / 'serial.log'
+            data = log.read_bytes()
+            if password.encode() in data:
+                log.write_bytes(data.replace(password.encode(), b'[removed]'))
+                raise ValueError('unexpected input echo')
+    need(len(server.log) == start, 'requests during the offline reboot')
+
+
+def upgrade_universe(ct):
+    """The first and second snapshots of the upgrade cases. Shared name-versions are the held cases' own."""
+    def pkg(name, version, *requires, **kw):
+        return ct.Package(name, version, {name + '.txt': ('file', 0o644, f'{name} {version}\n'.encode())},
+                          requires=list(requires), **kw)
+    paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])})
+    first = [paper, pkg('ink', '1-1'), pkg('pad', '1-1', ct.dep('felt')), pkg('felt', '1-1'), pkg('easel', '1-1'),
+             pkg('brush', '1-1'), pkg('slate', '1-1', provides=[('chalk', '1-1')]), pkg('lamp', '1-1'),
+             pkg('chart', '1-1'), pkg('stamp', '1-1')]
+    second = [p for p in first if (p.name, p.version) != ('chart', '1-1')] + [
+        pkg('paper', '1-2'), pkg('ink', '1-2', ct.dep('paper', '>=', '1-2')), pkg('felt', '1-2'),
+        pkg('easel', '1-2', ct.dep('felt', '>=', '1-2')), pkg('brush', '1-2', ct.dep('glue')), pkg('glue', '1-1'),
+        pkg('chart', '1-0'), pkg('stamp', '1-2', features=('future',))]
+    return first, second
+
+
 def held_universe(ct):
     """The first and second snapshots of the held cases, signed on the host only."""
     def pkg(name, version, *requires):
@@ -218,6 +340,9 @@ def session(con, password, case, server, payload, old_timestamp, newer=None):
         return
     if case in HOLD or case in ALTERNATE:
         held(con, case, server, newer)
+        return
+    if case in UPGRADE:
+        upgraded(con, case, server, newer)
         return
     if case in ('unsafe-ca', 'pinned-override'):
         if case == 'unsafe-ca':
@@ -271,11 +396,12 @@ def take(args, ct, repo, console, ca, cert, trust, case, old_timestamp, docroots
     iso, disk = G['image'](args, ct, repo, case, top, password,
                           lambda root: prepare(root, args, repo, case, ca, trust))
     public = top / 'www'
-    holding = case in HOLD or case in ALTERNATE
-    shutil.copytree(docroots['s1' if holding else 'base'], public / 'pax')
+    holding = case in HOLD or case in ALTERNATE or case in UPGRADE
+    series = 'u' if case in UPGRADE else 's'
+    shutil.copytree(docroots[series + '1' if holding else 'base'], public / 'pax')
     newer = top / 'www2' if holding else None
     if holding:
-        shutil.copytree(docroots['s2'], newer / 'pax')
+        shutil.copytree(docroots[series + '2'], newer / 'pax')
         need(not list(newer.rglob('*.key')), 'private input in web root')
     files = list((public / 'pax/targets').glob('*.paper-1-1.payload.tar'))
     need(len(files) == 1, 'expected one paper payload')
@@ -293,6 +419,8 @@ def take(args, ct, repo, console, ca, cert, trust, case, old_timestamp, docroots
                 if password.encode() in data:
                     log.write_bytes(data.replace(password.encode(), b'[removed]'))
                     raise ValueError('unexpected input echo')
+        if case == 'u-reboot':
+            reboot(top, iso, disk, password, console, case, port, server, (2, NEW))
         text = G['normalized'](data)
         need('PANIC' not in text and 'STATE ' not in text and G['LOGIN'] not in text and
              len(re.findall(r'^root: .* on /: ext3, read-write, data=ordered$', text, re.M)) == 1,
@@ -332,6 +460,12 @@ def main():
         docroots['s1'] = snapshot(repo, args.out / 'docroot-s1')
         repo.publish(second)
         docroots['s2'] = snapshot(repo, args.out / 'docroot-s2')
+    if any(c in UPGRADE for c in args.case or CASES):
+        first, second = upgrade_universe(ct)
+        repo.publish(first)
+        docroots['u1'] = snapshot(repo, args.out / 'docroot-u1')
+        repo.publish(second)
+        docroots['u2'] = snapshot(repo, args.out / 'docroot-u2')
     trust = repo.work / 'test-trust'
     result = ct.pxg('bootstrap', '--repo', BASE, '--root', repo.pinned, '--state', trust,
                     '--now', F['NOW'], fixture=True)
