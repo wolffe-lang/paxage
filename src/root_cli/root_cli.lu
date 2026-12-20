@@ -1053,7 +1053,11 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
             }
             if form == "named" {
                 for n in opts.names {
-                    if db.find(o.g, n) < 0 { return finish_open(o, 1, "not-installed {n}") }
+                    var have = db.find(o.g, n) >= 0
+                    for p in o.pkgs {
+                        if provides(p.model, spec(n, o.g.arch, o.g.slot)) { have = true }
+                    }
+                    if !have { return finish_open(o, 1, "not-installed {n}") }
                 }
             }
         }
