@@ -7,6 +7,7 @@ use qualify
 use payload
 use schema
 use intent
+use version
 use std.str as text
 
 const CLIENT: str = "bin/pxg"
@@ -370,8 +371,24 @@ pub fn kernel_admits(o: intent.Op, old: KernelSide, new: KernelSide) -> bool {
     kernel_side(o.path, o.old, old) && kernel_side(o.path, o.new, new)
 }
 
+/// Whether an explicit older pax-kernel is admitted over HTTPS. Set it to false
+/// to refuse a kernel downgrade, by the older version's kernel directory, before
+/// any other check of the plan.
+const KERNEL_DOWNGRADE_ADMITTED: bool = true
+
+/// "" when the kernel change's direction is admitted, else its refusal.
+pub fn kernel_downgrade(old: KernelSide, new: KernelSide) -> str {
+    if KERNEL_DOWNGRADE_ADMITTED || !kernel_name(old.version) || !kernel_name(new.version) {
+        return ""
+    }
+    if version.compare(new.version, old.version) >= 0 { return "" }
+    "live-root-policy {KERNELS}/{new.version}"
+}
+
 /// Run after changes, including generated paths and indirect replacements.
 pub fn network_changes(ops: List[intent.Op], old: KernelSide, new: KernelSide) -> str {
+    let direction = kernel_downgrade(old, new)
+    if direction != "" { return direction }
     for o in ops {
         if kernel_admits(o, old, new) { continue }
         if network_input(o.path) ||
