@@ -496,7 +496,6 @@ pub fn reconcile(
     if s.trial != "-" ||
         s.pending != "-" ||
         attempts ||
-        s.failed != file_sha ||
         s.default_sha == file_sha ||
         !kernel_name(s.default_version) {
         return r
