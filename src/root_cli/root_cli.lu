@@ -1218,7 +1218,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
                 let blocker = held_blocker(o, u, wants, explicit, holds)
                 if blocker.replaced != "" {
                     if verb == "upgrade" {
-                        let whole = blocker.replacer == "" && whole_goes_on(o, u)
+                        let whole = blocker.replacer == "" || whole_goes_on(o, u)
                         let line = gate.advice(blocker.replaced, blocker.replacer, whole)
                         if line != "" { print(line) }
                     }
