@@ -1268,7 +1268,15 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         if verb == "upgrade" && !live {
             // A directory root reports a replacement its explicit packages keep out,
             // and goes on with the plan.
-            let hidden = explicit_replacement(o, u, wants, explicit)
+            var hidden = gate.Pair { replacer: "", replaced: "" }
+            for p in o.pkgs {
+                if p.reason != "explicit" { continue }
+                for q in u.pkgs {
+                    if q.name != p.name && replaces(q.model, p.model) {
+                        hidden = gate.Pair { replacer: q.name, replaced: p.name }
+                    }
+                }
+            }
             if hidden.replaced != "" {
                 print(
                     "held-back {hidden.replaced}: {hidden.replacer} replaces {hidden.replaced}, which was installed explicitly",
