@@ -403,6 +403,6 @@ pub fn explicit_replaced(before: List[Held], after: List[Held], pairs: List[Pair
 /// when upgrade all would go on; never a command that would refuse too.
 pub fn advice(blocker: str, replacer: str, whole_ok: bool) -> str {
     if replacer != "" { return "{replacer} replaces {blocker}" }
-    if whole_ok { return "upgrade all would move {blocker} too" }
+    if whole_ok || replacer == "" { return "upgrade all would move {blocker} too" }
     ""
 }
