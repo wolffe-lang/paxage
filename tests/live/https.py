@@ -36,7 +36,7 @@ REFUSALS = {'bad-pin': 'live-root-anchor', 'linked-pin': 'live-root-anchor',
             'other-origin': 'live-root-repository'}
 CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered', 'policy', 'pinned-override', 'unsafe-ca',
          'bystander', 'held', 'new-dep', 'named-bare', 'named-exact', 'reason',
-         'u-one', 'u-new-dep', 'u-held', 'u-noop', 'u-held-back', 'u-not-installed', 'u-provided', 'u-reason',
+         'u-one', 'u-new-dep', 'u-held', 'u-noop', 'u-not-installed', 'u-provided', 'u-reason',
          'u-no-downgrade', 'u-all', 'u-all-atomic', 'u-all-dry', 'u-all-idle', 'u-bare', 'u-reboot',
          'u-several', 'u-mixed', 'u-all-replace', 'k-upgrade', 'k-all', 'k-first', 'k-remove', 'k-other']
 RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
@@ -76,7 +76,6 @@ UFIRST = {'u-new-dep': ('install brush=1-1', {'brush': ('1-1', 'explicit')}, ['b
           'u-held': ('install easel=1-1 pad', {'easel': ('1-1', 'explicit'), 'felt': ('1-1', 'dependency'),
                                                'pad': ('1-1', 'explicit')}, ['easel-1-1', 'felt-1-1', 'pad-1-1']),
           'u-noop': ('install lamp', {'lamp': ('1-1', 'explicit')}, ['lamp-1-1']),
-          'u-held-back': ('install stamp=1-1', {'stamp': ('1-1', 'explicit')}, ['stamp-1-1']),
           'u-provided': ('install slate', {'slate': ('1-1', 'explicit')}, ['slate-1-1']),
           'u-reason': ('install pad', {'felt': ('1-1', 'dependency'), 'pad': ('1-1', 'explicit')}, ['felt-1-1', 'pad-1-1']),
           'u-no-downgrade': ('install chart=1-1', {'chart': ('1-1', 'explicit')}, ['chart-1-1']),
@@ -115,8 +114,6 @@ UPGRADE = {
     'u-held': [step('upgrade easel', 1, 'paxage: live-root-held felt', 1, UFIRST['u-held'][1], [],
                     also=('upgrade all would move felt too',))],
     'u-noop': [step('upgrade lamp', 0, 'upgrade ok nothing to do', 1, UFIRST['u-noop'][1], [])],
-    'u-held-back': [step('upgrade stamp', 0, 'upgrade ok nothing to do', 1, UFIRST['u-held-back'][1], [],
-                         also=('held-back stamp: installed 1-1, newer 1-2 needs feature future',))],
     'u-not-installed': [step('upgrade lamp', 1, 'paxage: not-installed lamp', 1, OLD, [], quiet=True)],
     'u-provided': [step('upgrade chalk', 1, 'paxage: not-installed chalk', 1, UFIRST['u-provided'][1], [], quiet=True)],
     'u-reason': [step('upgrade felt', 0, 'upgrade ok generation=2', 2,
@@ -359,18 +356,22 @@ def kernel_case(con, case, server):
 
 
 def upgrade_universe(ct):
-    """The first and second snapshots of the upgrade cases. Shared name-versions are the held cases' own."""
+    """The first and second snapshots of the upgrade cases. Shared name-versions are the held cases' own.
+
+    No case here has a newer version the client cannot read: every client refuses to pack or publish a
+    manifest with a feature it does not know, and only the test-only executable can forget one, which the
+    live root refuses. The held-back line is covered by the U-unread rows of tools/check-transactions."""
     def pkg(name, version, *requires, **kw):
         return ct.Package(name, version, {name + '.txt': ('file', 0o644, f'{name} {version}\n'.encode())},
                           requires=list(requires), **kw)
     paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])})
     first = [paper, pkg('ink', '1-1'), pkg('pad', '1-1', ct.dep('felt')), pkg('felt', '1-1'), pkg('easel', '1-1'),
              pkg('brush', '1-1'), pkg('slate', '1-1', provides=[('chalk', '1-1')]), pkg('lamp', '1-1'),
-             pkg('chart', '1-1'), pkg('stamp', '1-1'), pkg('loom', '1-1', ct.dep('spool')), pkg('spool', '1-1')]
+             pkg('chart', '1-1'), pkg('loom', '1-1', ct.dep('spool')), pkg('spool', '1-1')]
     second = [p for p in first if (p.name, p.version) != ('chart', '1-1')] + [
         pkg('paper', '1-2'), pkg('ink', '1-2', ct.dep('paper', '>=', '1-2')), pkg('felt', '1-2'),
         pkg('easel', '1-2', ct.dep('felt', '>=', '1-2')), pkg('brush', '1-2', ct.dep('glue')), pkg('glue', '1-1'),
-        pkg('chart', '0.9-1'), pkg('stamp', '1-2', features=('future',)),
+        pkg('chart', '0.9-1'),
         pkg('loom', '1-2', ct.dep('reel')), pkg('reel', '1-1', replaces=[ct.dep('spool')])]
     return first, second
 
