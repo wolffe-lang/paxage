@@ -1243,7 +1243,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
             let gone = gate.dropped(held_of(o.pkgs), held_of(news))
             if gone != "" {
                 let by = gate.replacer(gone, held_of(news), replace_pairs(o, news))
-                if by != "" { print("{by} replaces {gone}") }
+                if by != "" && opts.names.len > 1 { print("{by} replaces {gone}") }
                 return finish_open(o, 1, "live-root-held {gone}")
             }
             let hidden = explicit_replacement(o, u, wants, explicit)
