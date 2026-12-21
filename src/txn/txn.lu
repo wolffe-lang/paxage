@@ -1229,6 +1229,8 @@ fn pack_reserve(fd: int, src: int, old: Pkg, path: str) -> str {
         })
     }
     payload.ordered(mut entries)
+    let r = os_random(3)
+    let stamp = 1 + r[0] as int * 65536 + r[1] as int * 256 + r[2] as int
     var sink = packing.writer_start(fd, payload.package_profile())
     var buffer = List[byte]()
     for e in entries {
@@ -1238,7 +1240,7 @@ fn pack_reserve(fd: int, src: int, old: Pkg, path: str) -> str {
             mode: e.mode,
             length: e.length,
             target: e.target,
-            epoch: 0,
+            epoch: stamp,
         })
         if error != "" { return error }
         if e.path == path {
