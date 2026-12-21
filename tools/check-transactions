@@ -1719,6 +1719,8 @@ def kernel_reserve_cuts(r):
         r.repo.publish(universe())
 
 
+RECONCILED = ('rescue: reconciled pax-kernel 2-1 to 1-1 at generation 3: '
+              'PAX rolled back the kernel trial (/var/log/pax-boot.log)')
 BOOT_STATE = ('pax-boot-state 1\ngeneration 2\ndefault 1-1 {d} /boot/pax-1-1\nprevious - - -\nrescue - - -\n'
               'confirmed -\ntrial -\nfailed {f}\nefi {e}\nbios {e}\nconf {e}\npending -\n'
               'cmdline root=PARTUUID=x rootfstype=ext3 rw\n')
@@ -1742,8 +1744,7 @@ def kernel_reconcile(r):
     try:
         root = rolled_back(r, 'kernel-reconcile')
         p = pxg('rescue', '--root', root)
-        exactly(p, 'kernel-reconcile-rescue', 0, stdout='rescue: reconciled pax-kernel 2-1 to 1-1 at generation 3: '
-                'PAX rolled back the kernel trial (/var/log/pax-boot.log)\n')
+        exactly(p, 'kernel-reconcile-rescue', 0, stdout=RECONCILED + '\n')
         check(installed(root) == {'pax-kernel': ('1-1', 'explicit')} and
               (root / 'usr/lib/pax/kernel/1-1/pax').read_bytes() == b'pax kernel 1-1\n' * 4096 and
               not (root / 'usr/lib/pax/kernel/2-1').exists(), 'kernel-reconcile-installed', json.dumps(status(root)))
@@ -1776,6 +1777,42 @@ def kernel_reconcile_declines(r):
             exactly(pxg('rescue', '--root', root), f'kernel-decline-{case}', 0, stdout=line.format(reason))
             check(tree_digest(root) == before and installed(root) == {'pax-kernel': ('2-1', 'explicit')},
                   f'kernel-decline-{case}-unchanged')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-reconcile-cuts')
+def kernel_reconcile_cuts(r):
+    # A cut at each hook of the reconcile in rescue, then rescue until it is idle, leaves the uncut result: an
+    # undone or discarded reconcile keeps the earlier reserve, so the next rescue reconciles again.
+    if not FPBIN.exists():
+        emit(False, 'kernel-reconcile-cuts', f'missing {FPBIN}')
+    try:
+        base = rolled_back(r, 'kernel-recut-base')
+        clean = r.copy(base, 'kernel-recut-clean')
+        ok(pxg('rescue', '--root', clean), 'kernel-recut-uncut', last=RECONCILED)
+        want = tree_digest(clean)
+        traced = r.copy(base, 'kernel-recut-trace')
+        p = pxg('rescue', '--root', traced, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        names = list(dict.fromkeys(n for n, _ in trace_points(p)))
+        check(p.returncode == 0 and 'commit-renamed' in names and 'cleanup:reserve' in names, 'kernel-recut-hooked',
+              f'{names} {describe(p)}')
+        bad = []
+        for name in names:
+            root = r.copy(base, 'kernel-recut-' + re.sub(r'[^a-z0-9-]', '-', name))
+            q = pxg('rescue', '--root', root, binary=FPBIN, env={'PAXAGE_FAILPOINT': f'{name}:crash'})
+            if q.returncode != CRASH_EXIT:
+                bad.append(f'{name} not cut: {describe(q)}')
+                continue
+            seen = []
+            for _ in range(3):
+                s = pxg('rescue', '--root', root)
+                seen.append(f'{s.returncode}:{s.stdout.strip()}')
+                if s.returncode != 0 or s.stdout == 'rescue: nothing to do\n':
+                    break
+            if s.returncode != 0 or s.stdout != 'rescue: nothing to do\n' or tree_digest(root) != want:
+                bad.append(f'{name}: {seen}')
+        check(not bad, 'kernel-recut-each', f'{len(bad)} of {len(names)} hooks: {bad[:3]}')
     finally:
         r.repo.publish(universe())
 
