@@ -1345,7 +1345,7 @@ fn cleanup(c: Ctx, t: str, prefix: str) -> str {
         // The backup is the only other copy of a replaced kernel: keep it as the reserve first.
         let (kept, kept_error) = keep_reserve(c, t)
         var e = step(c, "{prefix}cleanup:reserve", "", kept_error)
-        if e == "" && kept != "" { e = prune_reserve(c, kept) }
+        if e == "" && kept != "" { e = prune_reserve(c, if prefix == "" then kept else "") }
         e = step(c, "{prefix}cleanup:reserve-prune", "", e)
         if e == "" { e = walk.remove_tree(td, "backup") }
         if e == "" { e = walk.sync(td) }
