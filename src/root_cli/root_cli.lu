@@ -1247,7 +1247,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
                 return finish_open(o, 1, "live-root-held {gone}")
             }
             let hidden = explicit_replacement(o, u, wants, explicit)
-            if hidden.replaced != "" {
+            if hidden.replaced != "" && opts.names.len > 1 {
                 print("{hidden.replacer} replaces {hidden.replaced}")
                 return finish_open(o, 1, "live-root-held {hidden.replaced}")
             }
