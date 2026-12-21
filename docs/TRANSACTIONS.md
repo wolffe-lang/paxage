@@ -171,6 +171,9 @@ process-wide working directory is sound.
   bytes. The ownership index is derived from those manifests and never stored.
 - `transactions/t<N>/`: the one in-flight transaction to generation N. It holds
   `intent`, `backup/<i>` and `stage/<package>/`.
+- `kernel-reserve/<sha256>.payload`: the reserve of the outgoing kernel package,
+  named by its manifest's SHA-256 (X5 step 8). One is kept: the kernel package
+  replaced most recently. It costs one kernel file and about 4 KiB of headers.
 - `trust/`: the trust generations. They are monotonic and outside package
   rollback.
 
@@ -213,7 +216,14 @@ in order, each followed by its named hook (X8):
 7. **commit-written**, **commit-renamed**, **commit**: `current.t<N>` is written
    and fsynced, renamed over `current`, and the directory is fsynced. `current`
    naming t<N> is the commit decision; no other record contradicts it.
-8. **cleanup:backup**, **:stage**, **:intent**, **:dir**, **done**: `t<N>/` is
+8. **cleanup:reserve**, **cleanup:reserve-prune**: when the transaction deletes
+   the old `pax-kernel`'s kernel file, that package is packed from its manifest
+   records and the file's backup into `kernel-reserve/` (written to a temporary,
+   fsynced, renamed, the directory fsynced), byte for byte the same every time,
+   and any other reserve is removed. The backup is the only other copy of the
+   old kernel after the commit, so it never goes before the reserve is durable;
+   a crash at either hook leaves the transaction for rescue to finish.
+   **cleanup:backup**, **:stage**, **:intent**, **:dir**, **done**: `t<N>/` is
    removed through handles, deepest first, with each directory fsynced.
 
 On an error before the commit, the verb undoes in-process (X6's undo) and exits 1
@@ -230,7 +240,8 @@ empty: every verb above, and `status`, refuses `pending-unreadable PATH` (exit 1
 and `rescue` refuses it with exit 9; only a `transactions/` that is absent counts as
 nothing pending. Only `rescue` acts:
 
-- Nothing pending: `rescue: nothing to do`, zero writes, exit 0.
+- Nothing pending: `rescue: nothing to do`, zero writes, exit 0, unless PAX
+  rolled back a failed trial of the installed kernel (below).
 - `current` names t<N>: finish (X5 step 8), `rescue: finished t<N>`.
 - t<N> without `intent`: nothing live was touched. `rescue: discarded t<N>`
   removes it, with any uncommitted generation and commit temporary.
@@ -249,6 +260,33 @@ nothing pending. Only `rescue` acts:
   - removes the uncommitted generation, `current.t<N>` and t<N>.
 
   It prints `rescue: undone t<N>`.
+
+With nothing pending, rescue reconciles a failed kernel trial. It reads, and
+never writes, pax-boot's record `var/lib/pax-boot/state` (only version 1:
+another first line declines `state-version`, a v1 record without its 13
+declared lines in order declines `state-malformed`) and the running kernel's
+measured digest, the `kernel-sha256` line of `proc/pax-boot` under the root.
+It acts only on a completed rollback of the installed kernel: no trial and no
+pending menu, no `var/lib/pax-boot/attempts`, `failed` naming the installed
+kernel file's digest, and a `default` that is another kernel with a name
+pax-boot can use. When that default is the measured running kernel, the latest
+earlier generation's `pax-kernel` with that kernel file is staged from the
+reserve and checked against that manifest, then installed with the reason the
+kernel package has now, every other package unchanged, as one transaction:
+
+    rescue: reconciled pax-kernel V to V' at generation N: PAX rolled back the kernel trial (/var/log/pax-boot.log)
+
+Otherwise it prints one line and exits 0, so the boot continues on the running
+kernel:
+
+    rescue: kernel not reconciled: REASON; at the maintenance prompt run: install pax-kernel=V'
+
+REASON is `kernel-unmeasured`, `running-not-default`, `no-earlier-manifest`,
+`no-reserve`, `reserve-digest` (a reserve that does not stage to its manifest,
+before anything is written) or `transaction ERROR`. An unread record names no
+command (`rescue: kernel not reconciled: state-version`) and is printed only
+when the measured running kernel is not the installed one. `confirmed` is not
+consulted. A kernel package replaced before the reserve existed has none.
 
 Rescue's own steps have hooks (`rescue:undo:<i>`, `rescue:relink:<i>`,
 `rescue:generation`, `rescue:cleanup:*`) and tolerate a crash at any of them. A
