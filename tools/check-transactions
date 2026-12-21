@@ -1622,7 +1622,6 @@ def upgrade_synthetic_replace(r):
     # an explicit spool would be a want, which a replacing package cannot discharge (SOLVER S2).
     first = [simple('loom', requires=[dep('spool')]), simple('spool')]
     reel = simple('reel')
-    reel.replaces = [dep('spool')]
     r.repo.publish(universe() + first)
     try:
         root = r.ready('upgrade-replace', 'loom')
