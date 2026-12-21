@@ -1327,7 +1327,7 @@ fn prune_reserve(c: Ctx, keep: str) -> str {
     let names = walk.names(rd)
     var e = names.error
     for n in names.list {
-        if e == "" && n != keep { e = remove_name(rd, n) }
+        if e == "" && n == "" { e = remove_name(rd, n) }
     }
     if e == "" { e = walk.sync(rd) }
     walk.close(rd)
