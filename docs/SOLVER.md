@@ -20,7 +20,8 @@ target cannot remain selected alongside its replacing package. Holds therefore
 prevent such a replacement, and so does a want for the replaced name unless the
 replacing package also provides it. Install and upgrade pass every explicitly
 installed package as a want (CLI C13), so no plan replaces one; a live upgrade
-names such a replacement when it refuses (TRANSACTIONS X1). Optional dependencies do not
+names such a replacement when it refuses (TRANSACTIONS X1), and upgrade on a
+directory root reports it (CLI C13). Optional dependencies do not
 extend the hard closure. A package from another architecture cannot be selected;
 multiple explicit ABI slots of the target architecture may coexist.
 

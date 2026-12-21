@@ -1265,6 +1265,16 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
             }
             held_back(shown, u.ignored)
         }
+        if verb == "upgrade" && !live {
+            // A directory root reports a replacement its explicit packages keep out,
+            // and goes on with the plan.
+            let hidden = explicit_replacement(o, u, wants, explicit)
+            if hidden.replaced != "" {
+                print(
+                    "held-back {hidden.replaced}: {hidden.replacer} replaces {hidden.replaced}, which was installed explicitly",
+                )
+            }
+        }
     } else if verb == "remove" {
         if opts.names.len == 0 { return finish_open(o, 2, "remove needs at least one package") }
         for n in opts.names {

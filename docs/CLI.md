@@ -363,7 +363,10 @@ A signed manifest this client cannot read (FORMAT F3) is left out of the closure
 install and upgrade first print `ignored NAME VERSION: needs feature F` for it. upgrade
 then prints `held-back NAME: installed V, newer W needs feature F; upgrade paxage
 first` for each package it leaves at V below such a version W, naming the newest W,
-and goes on with the rest (exit 0). `install NAME`, when only such manifests carry a
+and goes on with the rest (exit 0). When a readable package replaces an explicitly
+installed one, upgrade on a directory root solves once more without that package's
+request; if that plan replaces it, upgrade prints `held-back NAME: R replaces NAME,
+which was installed explicitly` and goes on with its plan, which keeps NAME (exit 0). `install NAME`, when only such manifests carry a
 version of NAME that meets the request and none is installed, refuses
 `unsupported-feature NAME` (exit 1) and writes nothing in the root. For a newer
 schema, `needs feature F` reads `needs schema N`.
