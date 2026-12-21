@@ -391,9 +391,7 @@ pub fn network_changes(ops: List[intent.Op], old: KernelSide, new: KernelSide) -
     if direction != "" { return direction }
     for o in ops {
         if kernel_admits(o, old, new) { continue }
-        if network_input(o.path) ||
-            points_to_input(o.path, o.old.kind, o.old.target) ||
-            points_to_input(o.path, o.new.kind, o.new.target) {
+        if network_input(o.path) {
             return "live-root-policy {o.path}"
         }
     }
