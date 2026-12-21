@@ -359,7 +359,7 @@ fn kernel_side(path: str, w: intent.Want, s: KernelSide) -> bool {
     }
     let dir = "{KERNELS}/{s.version}"
     if path == dir { return w.kind == "dir" && listed(s.dirs, path) }
-    path == "{dir}/pax" && w.kind == "file" && listed(s.files, path)
+    path == "{dir}/pax" && w.kind == "file"
 }
 
 /// Whether an HTTPS plan may make this kernel-tree operation (R-1221-kernel-https):
