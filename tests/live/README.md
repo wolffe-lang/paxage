@@ -104,7 +104,12 @@ request, and never downgrades; `upgrade all` moves everything in one generation,
 leaves every package old when a payload fails its hash, and `--dry-run` writes
 nothing, and refuses a plan that would replace an installed package. Several names
 move together; a bare `upgrade`, or `all` beside a name, is a usage error. `u-reboot` boots the upgraded disk
-again with no network device. These cases need a PAX image whose maintenance
+again with no network device. The kernel cases (`k-` names) start from a
+generation 1 the host writes with `pax-kernel` 1-1 installed, because a first
+kernel install over HTTPS is refused: `upgrade pax-kernel` and `upgrade all`
+move the kernel package to 2-1; installing `pax-kernel` on a root without it,
+removing it, and installing a package that owns a second kernel are each refused
+by path before any payload request. These cases need a PAX image whose maintenance
 prompt accepts `upgrade`. Use `--case NAME` for a single row. Do not export the working
 directory: it contains disposable test identities. These are not public-site,
 full-disk or physical power-cut tests.

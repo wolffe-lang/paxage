@@ -38,7 +38,7 @@ CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer'
          'bystander', 'held', 'new-dep', 'named-bare', 'named-exact', 'reason',
          'u-one', 'u-new-dep', 'u-held', 'u-noop', 'u-held-back', 'u-not-installed', 'u-provided', 'u-reason',
          'u-no-downgrade', 'u-all', 'u-all-atomic', 'u-all-dry', 'u-all-idle', 'u-bare', 'u-reboot',
-         'u-several', 'u-mixed', 'u-all-replace']
+         'u-several', 'u-mixed', 'u-all-replace', 'k-upgrade', 'k-all', 'k-first', 'k-remove', 'k-other']
 RTC = {'expired-pin': '2027-11-25', 'wrong-clock': '2026-01-01', 'stale': '2026-12-16'}
 # A live install changes only what it was asked to. A real install from the first
 # snapshot makes generation 1; the case's command then runs against a second
@@ -91,6 +91,22 @@ def step(command, code, receipt, generation, packages, fetched=None, also=(), qu
 
 
 ALL_OK = step(WHOLE, 0, 'upgrade ok generation=2', 2, NEW, ['ink-1-2', 'paper-1-2'])
+# The kernel package over HTTPS (R-1221-kernel-https). K1 refuses a first kernel install over HTTPS, so every case
+# but k-first starts from a generation 1 the host writes, holding pax-kernel 1-1 (and quill 1-1 for k-all). Each
+# entry: command, exit, receipt, generation and packages afterwards, payloads fetched, packages already installed.
+KERNEL_ONE = {'pax-kernel': ('1-1', 'explicit')}
+KERNEL = {
+    'k-upgrade': ('upgrade pax-kernel', 0, 'upgrade ok generation=2', 2, {'pax-kernel': ('2-1', 'explicit')},
+                  ['pax-kernel-2-1'], ['pax-kernel']),
+    'k-all': ('upgrade all', 0, 'upgrade ok generation=2', 2,
+              {'pax-kernel': ('2-1', 'explicit'), 'quill': ('1-2', 'explicit')}, ['pax-kernel-2-1', 'quill-1-2'],
+              ['pax-kernel', 'quill']),
+    'k-first': ('install pax-kernel', 1, 'paxage: live-root-policy usr/lib/pax', 0, {}, [], []),
+    'k-remove': ('remove pax-kernel', 1, 'paxage: live-root-policy usr/lib/pax/kernel/1-1/pax', 1, KERNEL_ONE, [],
+                 ['pax-kernel']),
+    'k-other': ('install rogue', 1, 'paxage: live-root-policy usr/lib/pax/kernel/9-9', 1, KERNEL_ONE, [],
+                ['pax-kernel']),
+}
 UPGRADE = {
     'u-one': [step('upgrade paper', 0, 'upgrade ok generation=2', 2,
                    {'ink': ('1-1', 'explicit'), 'paper': ('1-2', 'explicit')}, ['paper-1-2'])],
@@ -157,7 +173,9 @@ def prepare(root, args, repo, case, ca, trust):
             (root / 'etc/ssl/certs/ca-roots.der').chmod(0o666)
         (root / 'etc/hosts').write_text('10.0.2.100 pkg.lupp.us\n')
         (root / 'etc/pax-net').write_text('static 10.0.2.15/24 gateway 10.0.2.2\n')
-        if case != 'enroll':
+        if case in KERNEL and KERNEL[case][6]:
+            kernel_state(repo, root, trust, KERNEL[case][6])
+        elif case != 'enroll':
             empty_state(repo, root, trust)
 
 
@@ -289,6 +307,57 @@ def reboot(top, iso, disk, password, console, case, port, server, packages):
     need(len(server.log) == start, 'requests during the offline reboot')
 
 
+def kernel_universe(ct):
+    """pax-kernel and quill at 1-1, then pax-kernel 2-1, quill 1-2 and rogue, whose one file is a second kernel."""
+    def kernel(version):
+        return ct.Package('pax-kernel', version,
+                          {f'usr/lib/pax/kernel/{version}/pax': ('file', 0o644, f'pax kernel {version}\n'.encode())})
+
+    def quill(version):
+        return ct.Package('quill', version, {'quill.txt': ('file', 0o644, f'quill {version}\n'.encode())})
+    rogue = ct.Package('rogue', '1-1', {'usr/lib/pax/kernel/9-9/pax': ('file', 0o644, b'rogue kernel\n')})
+    return [kernel('1-1'), quill('1-1')], [kernel('2-1'), quill('1-2'), rogue]
+
+
+def kernel_state(repo, root, trust, names):
+    """Generation 1 holding NAMES at 1-1 with their files, written as the offline rows write paper's."""
+    empty_state(repo, root, trust)
+    state = root / F['STATE']
+    built = {n: repo.built[(n, '1-1')][0].read_bytes() for n in names}
+    rows = ', '.join(f'installed {{ name: "{n}", version: "1-1", arch: "x86_64", slot: "default", '
+                     f'reason: "explicit", manifest: "{F["sha"](m)}" }}' for n, m in sorted(built.items()))
+    db = (f'database {{ schema: 1, features: [], generation: 1, transaction: "t1", arch: "x86_64", '
+          f'slot: "default", repository: "{BASE}", ownership: "privileged", packages: [{rows}], baselines: [], '
+          'residuals: [], proposals: [], accounts: [], directories: [], pending: [] }\n').encode()
+    g = state / 'generations/1'
+    g.mkdir(mode=0o755)
+    (g / 'manifests').mkdir(mode=0o700)
+    F['put'](g / 'db.pxg', db, 0o644)
+    for m in built.values():
+        F['put'](g / 'manifests' / F['sha'](m), m, 0o644)
+    F['put'](state / 'current', F['pointer'](1, db))
+    if 'pax-kernel' in names:
+        for d in ('usr/lib/pax', 'usr/lib/pax/kernel', 'usr/lib/pax/kernel/1-1'):
+            (root / d).mkdir(mode=0o755)
+            (root / d).chmod(0o755)
+        F['put'](root / 'usr/lib/pax/kernel/1-1/pax', b'pax kernel 1-1\n', 0o644)
+    if 'quill' in names:
+        F['put'](root / 'quill.txt', b'quill 1-1\n', 0o644)
+
+
+def kernel_case(con, case, server):
+    command, code, receipt, generation, packages, fetched, _first = KERNEL[case]
+    start, dials = len(server.log), server.connections
+    expect(con, command, code, receipt)
+    state = report(con)
+    need(state == (generation, packages), f'{command}: unexpected packages {state}')
+    moved = payloads(server, start)
+    need(moved == fetched, f'{command}: unexpected payloads {moved}')
+    if case == 'k-remove':
+        need(server.connections == dials, f'{command}: dialled the repository')
+    expect(con, 'verify', 0, 'verify ok')
+
+
 def upgrade_universe(ct):
     """The first and second snapshots of the upgrade cases. Shared name-versions are the held cases' own."""
     def pkg(name, version, *requires, **kw):
@@ -352,6 +421,9 @@ def session(con, password, case, server, payload, old_timestamp, newer=None):
     if case in UPGRADE:
         upgraded(con, case, server, newer)
         return
+    if case in KERNEL:
+        kernel_case(con, case, server)
+        return
     if case in ('unsafe-ca', 'pinned-override'):
         if case == 'unsafe-ca':
             expect(con, INSTALL, 1, 'paxage: live-root-state etc/ssl/certs/ca-roots.der')
@@ -406,7 +478,7 @@ def take(args, ct, repo, console, ca, cert, trust, case, old_timestamp, docroots
     public = top / 'www'
     holding = case in HOLD or case in ALTERNATE or case in UPGRADE
     series = 'u' if case in UPGRADE else 's'
-    shutil.copytree(docroots[series + '1' if holding else 'base'], public / 'pax')
+    shutil.copytree(docroots['k2' if case in KERNEL else series + '1' if holding else 'base'], public / 'pax')
     newer = top / 'www2' if holding else None
     if holding:
         shutil.copytree(docroots[series + '2'], newer / 'pax')
@@ -468,6 +540,11 @@ def main():
         docroots['s1'] = snapshot(repo, args.out / 'docroot-s1')
         repo.publish(second)
         docroots['s2'] = snapshot(repo, args.out / 'docroot-s2')
+    if any(c in KERNEL for c in args.case or CASES):
+        first, second = kernel_universe(ct)
+        repo.publish(first)
+        repo.publish(second)
+        docroots['k2'] = snapshot(repo, args.out / 'docroot-k2')
     if any(c in UPGRADE for c in args.case or CASES):
         first, second = upgrade_universe(ct)
         repo.publish(first)
