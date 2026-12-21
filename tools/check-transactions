@@ -10,8 +10,11 @@ rows. --all keeps going after a FAIL so a red take names every red row.
 import argparse
 import resource
 import hashlib
+import tarfile
+import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -1629,6 +1632,150 @@ def upgrade_synthetic_replace(r):
         ok(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-synthetic-replace-run', last='upgrade ok generation=2')
         check(installed(root) == {'loom': ('2-1', 'explicit'), 'reel': ('1-1', 'dependency')},
               'upgrade-synthetic-replace', json.dumps(status(root)))
+    finally:
+        r.repo.publish(universe())
+
+
+def kernel_package(version):
+    return Package('pax-kernel', version,
+                   {f'usr/lib/pax/kernel/{version}/pax': ('file', 0o644, f'pax kernel {version}\n'.encode() * 4096)})
+
+
+def kernel_manifest(r, version):
+    return r.repo.built[('pax-kernel', version)][0].read_bytes()
+
+
+def kernel_record_sha(manifest, version):
+    m = re.search(rb'path: "usr/lib/pax/kernel/' + version.encode() + rb'/pax", type: "file", [^}]*sha256: "([0-9a-f]{64})"',
+                  manifest)
+    return m[1].decode() if m else ''
+
+
+def reserve_of(root):
+    d = root / 'var/lib/paxage/kernel-reserve'
+    return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
+
+
+def kernel_root(r, label, versions):
+    """A synthetic root that installed pax-kernel at versions[0] and upgraded through the rest."""
+    r.repo.publish(universe() + [kernel_package(versions[0])])
+    root = r.ready(label, 'pax-kernel')
+    for n, v in enumerate(versions[1:], 2):
+        r.repo.publish(universe() + [kernel_package(v)])
+        ok(pxg('upgrade', '--root', root, '--now', NOW), f'{label}-upgrade-{v}', last=f'upgrade ok generation={n}')
+    return root
+
+
+@row('kernel-reserve')
+def kernel_reserve(r):
+    # The transaction that replaces the kernel keeps the outgoing kernel package as one deterministic payload.
+    try:
+        a = kernel_root(r, 'kernel-reserve-a', ['1-1', '2-1'])
+        b = kernel_root(r, 'kernel-reserve-b', ['1-1', '2-1'])
+        m1 = kernel_manifest(r, '1-1')
+        name = hashlib.sha256(m1).hexdigest() + '.payload'
+        check(reserve_of(a) == [name] and reserve_of(b) == [name], 'kernel-reserve-written', f'{reserve_of(a)}')
+        pa = (a / 'var/lib/paxage/kernel-reserve' / name).read_bytes()
+        pb = (b / 'var/lib/paxage/kernel-reserve' / name).read_bytes()
+        check(pa == pb, 'kernel-reserve-deterministic',
+              f'{hashlib.sha256(pa).hexdigest()} {hashlib.sha256(pb).hexdigest()}')
+        with tarfile.open(fileobj=io.BytesIO(pa)) as tar:
+            member = tar.getmember('usr/lib/pax/kernel/1-1/pax')
+            data = tar.extractfile(member).read()
+            paths = sorted(m.name.rstrip('/') for m in tar.getmembers())
+        want = sorted(re.findall(rb'path: "([^"]+)", type', m1))
+        check(hashlib.sha256(data).hexdigest() == kernel_record_sha(m1, '1-1') and
+              paths == [w.decode() for w in want], 'kernel-reserve-matches-manifest', f'{paths}')
+        r.repo.publish(universe() + [kernel_package('3-1')])
+        ok(pxg('upgrade', '--root', a, '--now', NOW), 'kernel-reserve-next-upgrade', last='upgrade ok generation=3')
+        two = hashlib.sha256(kernel_manifest(r, '2-1')).hexdigest() + '.payload'
+        check(reserve_of(a) == [two], 'kernel-reserve-one', f'{reserve_of(a)}')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-reserve-cuts')
+def kernel_reserve_cuts(r):
+    # A cut at each cleanup hook of the kernel change, then rescue twice, leaves the uncut result, reserve included.
+    if not FPBIN.exists():
+        emit(False, 'kernel-reserve-cuts', f'missing {FPBIN}')
+    try:
+        base = kernel_root(r, 'kernel-cuts-base', ['1-1'])
+        r.repo.publish(universe() + [kernel_package('2-1')])
+        clean = r.copy(base, 'kernel-cuts-clean')
+        ok(pxg('upgrade', '--root', clean, '--now', NOW), 'kernel-cuts-uncut', last='upgrade ok generation=2')
+        want = tree_digest(clean)
+        traced = r.copy(base, 'kernel-cuts-trace')
+        p = pxg('upgrade', '--root', traced, '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        names = [n for n, _ in trace_points(p) if n.startswith('cleanup:')]
+        check('cleanup:reserve' in names and 'cleanup:reserve-prune' in names and
+              names.index('cleanup:reserve-prune') < names.index('cleanup:backup'), 'kernel-cuts-hooked', f'{names}')
+        for name in names:
+            root = r.copy(base, f'kernel-cut-{name.replace(":", "-")}')
+            q = pxg('upgrade', '--root', root, '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': f'{name}:crash'})
+            check(q.returncode == CRASH_EXIT, f'kernel-cut-{name}-cut', describe(q))
+            recovered_twice(r, root, f'kernel-cut-{name}', want)
+    finally:
+        r.repo.publish(universe())
+
+
+BOOT_STATE = ('pax-boot-state 1\ngeneration 2\ndefault 1-1 {d} /boot/pax-1-1\nprevious - - -\nrescue - - -\n'
+              'confirmed -\ntrial -\nfailed {f}\nefi {e}\nbios {e}\nconf {e}\npending -\n'
+              'cmdline root=PARTUUID=x rootfstype=ext3 rw\n')
+
+
+def rolled_back(r, label):
+    """A root at pax-kernel 2-1 whose trial PAX rolled back to 1-1, with the planted measurement of 1-1."""
+    root = kernel_root(r, label, ['1-1', '2-1'])
+    d = kernel_record_sha(kernel_manifest(r, '1-1'), '1-1')
+    f = kernel_record_sha(kernel_manifest(r, '2-1'), '2-1')
+    (root / 'var/lib/pax-boot').mkdir(parents=True)
+    (root / 'var/lib/pax-boot/state').write_text(BOOT_STATE.format(d=d, f=f, e='e' * 64))
+    # The client reads the measurement at ROOT/proc/pax-boot: /proc/pax-boot on the live root.
+    (root / 'proc').mkdir()
+    (root / 'proc/pax-boot').write_text(f'trial 0 of 3 cmos 0x76-0x77 off\nkernel-sha256 {d}\n')
+    return root
+
+
+@row('kernel-reconcile')
+def kernel_reconcile(r):
+    try:
+        root = rolled_back(r, 'kernel-reconcile')
+        p = pxg('rescue', '--root', root)
+        exactly(p, 'kernel-reconcile-rescue', 0, stdout='rescue: reconciled pax-kernel 2-1 to 1-1 at generation 3: '
+                'PAX rolled back the kernel trial (/var/log/pax-boot.log)\n')
+        check(installed(root) == {'pax-kernel': ('1-1', 'explicit')} and
+              (root / 'usr/lib/pax/kernel/1-1/pax').read_bytes() == b'pax kernel 1-1\n' * 4096 and
+              not (root / 'usr/lib/pax/kernel/2-1').exists(), 'kernel-reconcile-installed', json.dumps(status(root)))
+        exactly(pxg('rescue', '--root', root), 'kernel-reconcile-idle', 0, stdout='rescue: nothing to do\n')
+        ok(pxg('verify', '--root', root), 'kernel-reconcile-verify')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-reconcile-declines')
+def kernel_reconcile_declines(r):
+    # A tampered, truncated or missing reserve declines by name, writes nothing and exits 0.
+    line = 'rescue: kernel not reconciled: {}; at the maintenance prompt run: install pax-kernel=1-1\n'
+    try:
+        for case in ('tampered', 'truncated', 'missing'):
+            root = rolled_back(r, f'kernel-decline-{case}')
+            reserve = root / 'var/lib/paxage/kernel-reserve'
+            payload = next(reserve.iterdir())
+            data = bytearray(payload.read_bytes())
+            if case == 'tampered':
+                at = data.index(b'pax kernel 1-1')
+                data[at] ^= 1
+                payload.write_bytes(bytes(data))
+            elif case == 'truncated':
+                payload.write_bytes(bytes(data[:len(data) // 2]))
+            else:
+                payload.unlink()
+            before = tree_digest(root)
+            reason = 'no-reserve' if case == 'missing' else 'reserve-digest'
+            exactly(pxg('rescue', '--root', root), f'kernel-decline-{case}', 0, stdout=line.format(reason))
+            check(tree_digest(root) == before and installed(root) == {'pax-kernel': ('2-1', 'explicit')},
+                  f'kernel-decline-{case}-unchanged')
     finally:
         r.repo.publish(universe())
 
