@@ -518,7 +518,6 @@ pub fn reconcile(
 /// The one line a decline prints, or "" for none and reconcile.
 pub fn reconcile_line(r: Reconcile) -> str {
     if r.action == "none" || r.action == "reconcile" { return "" }
-    if r.version == "" { return "rescue: kernel not reconciled: {r.action}" }
     "rescue: kernel not reconciled: {r.action}; at the maintenance prompt run: install pax-kernel={r.version}"
 }
 
