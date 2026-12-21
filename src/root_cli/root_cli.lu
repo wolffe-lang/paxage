@@ -1538,7 +1538,6 @@ fn measured_kernel(c: txn.Ctx) -> str {
 /// reserve-digest. Nothing is written.
 fn reserve_stages(c: txn.Ctx, rel: str, earlier: txn.Pkg) -> (str, int, str) {
     let path = walk.absolute(c.root, rel)
-    if !fs_exists(path) { return ("no-reserve", 0, "") }
     let fd = fs_open_mode(path, 21) else |_| { return ("reserve-digest", 0, "") }
     let st = fs_fstat(fd) else |_| { fs_close(fd) else |_| {}; return ("reserve-digest", 0, "") }
     let length = st[1]
