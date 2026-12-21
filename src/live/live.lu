@@ -494,7 +494,6 @@ pub fn reconcile(
     }
     // A completed rollback of the installed kernel, and nothing else.
     if s.trial != "-" ||
-        s.pending != "-" ||
         attempts ||
         s.failed != file_sha ||
         s.default_sha == file_sha ||
