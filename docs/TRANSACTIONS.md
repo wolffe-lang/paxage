@@ -42,8 +42,21 @@ override after enrollment refuses `live-root-repository`. TRUST T12–T16 and
 T21 apply. Updated trust and verified cache entries may survive a failed
 transfer; neither authorizes a stale fallback. All payloads are fetched before
 transaction creation. The client checks the boot phase, matched pair and
-journal again after transfer. HTTPS plans cannot change the image trust inputs,
-network settings or kernel tree. Recovery, status, verify and remove need no
+journal again after transfer. HTTPS plans cannot change the image trust inputs
+or network settings. Under `usr/lib/pax/kernel` they may change only the
+`pax-kernel` package from one version to another: an operation strictly below
+the tree is admitted when the installed and the planned set both hold
+`pax-kernel`, the name is that side's `usr/lib/pax/kernel/VERSION` directory or
+`usr/lib/pax/kernel/VERSION/pax` file and one of that side's records, it is
+owned 0:0 with no set-ID bits and a mode of at most 0755, VERSION is a name
+pax-boot can use (1 to 100 ASCII letters, digits and `.+_~-`), and the planned
+`pax-kernel` has its kernel file. Anything else there refuses
+`live-root-policy PATH`: the tree itself, a first install or a removal of
+`pax-kernel`, another package's or another name's record, a link into the tree,
+another owner or mode. `upgrade` moves the kernel only to a newer version;
+`install pax-kernel=VERSION` may name an older signed one. The boot partition
+is PAX's: its boot hook syncs it, and the new kernel boots on trial. Recovery,
+status, verify and remove need no
 connection. Live `upgrade NAME...` moves each named package, an installed
 package's own name, to its newest readable version strictly newer than the
 installed one and holds every other package exactly; a plan that needs a held
