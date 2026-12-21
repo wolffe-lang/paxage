@@ -417,7 +417,7 @@ pub struct BootState {
 pub fn boot_state(record: str) -> (BootState, str) {
     var s = BootState { default_version: "", default_sha: "", failed: "", trial: "", pending: "" }
     let lines = text.split(record, "\n")
-    if lines.len == 0 || lines[0] != "pax-boot-state 1" { return (s, "state-version") }
+    if lines.len == 0 || !lines[0].starts_with("pax-boot-state ") { return (s, "state-version") }
     // Thirteen LF-terminated lines: the split leaves one empty string after the last LF.
     if lines.len != 14 || lines[13] != "" { return (s, "state-malformed") }
     let keys = [
