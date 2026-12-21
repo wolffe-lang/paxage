@@ -302,7 +302,7 @@ pub fn changes(ops: List[intent.Op]) -> str {
 /// Preserve the installed image's trust inputs and the kernel-managed
 /// resolver. This only restricts new plans, never recovery of an old intent.
 fn network_input(path: str) -> bool {
-    if path == "usr/share" || path == "usr/lib/pax" { return true }
+    if path == "usr/share" { return true }
     for prefix in [
         "etc/ssl",
         "etc/pax-net",
