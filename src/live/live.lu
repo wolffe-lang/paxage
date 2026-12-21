@@ -484,7 +484,7 @@ pub fn reconcile(
     attempts: bool,
 ) -> Reconcile {
     var r = Reconcile { action: "none", version: "", sha: "" }
-    if installed == "" || running == file_sha || !present { return r }
+    if installed == "" || !present { return r }
     let measured = digest_word(running)
     let (s, why) = boot_state(record)
     if why != "" {
