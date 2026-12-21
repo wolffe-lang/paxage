@@ -438,7 +438,7 @@ pub fn boot_state(record: str) -> (BootState, str) {
         let w = text.split(lines[i + 1], " ")
         let k = keys[i]
         let want = if k == "default" || k == "previous" || k == "rescue" then 4 else 2
-        if w[0] != k || k != "cmdline" && w.len != want { return (s, "state-malformed") }
+        if k != "cmdline" && w.len != want { return (s, "state-malformed") }
         if k == "default" {
             if !digest_word(w[2]) { return (s, "state-malformed") }
             s.default_version = w[1]
