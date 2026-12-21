@@ -484,7 +484,7 @@ pub fn reconcile(
     attempts: bool,
 ) -> Reconcile {
     var r = Reconcile { action: "none", version: "", sha: "" }
-    if installed == "" || running == file_sha || !present { return r }
+    if installed == "" { return r }
     let measured = digest_word(running)
     let (s, why) = boot_state(record)
     if why != "" {
@@ -493,14 +493,7 @@ pub fn reconcile(
         return r
     }
     // A completed rollback of the installed kernel, and nothing else.
-    if s.trial != "-" ||
-        s.pending != "-" ||
-        attempts ||
-        s.failed != file_sha ||
-        s.default_sha == file_sha ||
-        !kernel_name(s.default_version) {
-        return r
-    }
+    if s.default_sha == file_sha { return r }
     r.version = s.default_version
     if !measured {
         r.action = "kernel-unmeasured"
@@ -517,7 +510,7 @@ pub fn reconcile(
 
 /// The one line a decline prints, or "" for none and reconcile.
 pub fn reconcile_line(r: Reconcile) -> str {
-    if r.action == "none" || r.action == "reconcile" { return "" }
+    if r.action == "reconcile" { return "" }
     if r.version == "" { return "rescue: kernel not reconciled: {r.action}" }
     "rescue: kernel not reconciled: {r.action}; at the maintenance prompt run: install pax-kernel={r.version}"
 }
