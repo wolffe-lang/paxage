@@ -1253,7 +1253,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         let denied = gate.changes(plan.ops)
         if denied != "" { return finish_open(o, 1, denied) }
         if gate.official_origin(o.g.repository) {
-            let reserved = gate.network_changes(plan.ops)
+            let reserved = gate.network_changes(plan.ops, gate.no_kernel(), gate.no_kernel())
             if reserved != "" { return finish_open(o, 1, reserved) }
         }
     }

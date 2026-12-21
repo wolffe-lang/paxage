@@ -1,6 +1,7 @@
 //! Live admission without a real machine root or a writable phase file.
 
 use live
+use intent
 
 fn row(ok: bool, name: str) -> bool {
     if ok { print("PASS {name}") } else { eprint("FAIL {name}") }
@@ -141,6 +142,7 @@ fn main() -> int {
     }
     if !held_rows() { ok = false }
     if !upgrade_rows() { ok = false }
+    if !kernel_rows() { ok = false }
     if ok { 0 } else { 1 }
 }
 
@@ -307,6 +309,178 @@ fn upgrade_rows() -> bool {
     if !row(
         live.dropped(two, held("reel", "1-1", "dd", "dependency")) == "paper",
         "LIVE-dropped-first",
+    ) {
+        ok = false
+    }
+    ok
+}
+
+fn want(kind: str, mode: int, uid: int) -> intent.Want {
+    intent.Want { kind: kind, mode: mode, uid: uid, gid: 0, length: 0, sha256: "", target: "" }
+}
+
+fn op(action: str, path: str, old: intent.Want, new: intent.Want) -> intent.Op {
+    intent.Op { index: 0, action: action, path: path, old: old, new: new, backup: false }
+}
+
+fn side(version: str) -> live.KernelSide {
+    if version == "" { return live.no_kernel() }
+    live.KernelSide {
+        version: version,
+        dirs: ["usr/lib/pax/kernel/{version}"],
+        files: ["usr/lib/pax/kernel/{version}/pax"],
+    }
+}
+
+/// A kernel change from one version to another: the new tree, then the old one's removal.
+fn kernel_move(from: str, to: str) -> List[intent.Op] {
+    let none = intent.nothing()
+    [
+        op("mkdir", "usr/lib/pax/kernel/{to}", none, want("dir", 493, 0)),
+        op("put", "usr/lib/pax/kernel/{to}/pax", none, want("file", 420, 0)),
+        op("delete", "usr/lib/pax/kernel/{from}/pax", want("file", 420, 0), none),
+        op("rmdir", "usr/lib/pax/kernel/{from}", want("dir", 493, 0), none),
+    ]
+}
+
+fn one(o: intent.Op) -> List[intent.Op] { [o] }
+
+fn kernel_rows() -> bool {
+    var ok = true
+    let none = intent.nothing()
+    let k = "usr/lib/pax/kernel"
+    let up = live.network_changes(kernel_move("1-1", "2-1"), side("1-1"), side("2-1"))
+    if !row(up == "", "LIVE-kernel-upgrade") { ok = false }
+    let down = live.network_changes(kernel_move("2-1", "1-1"), side("2-1"), side("1-1"))
+    if !row(down == "", "LIVE-kernel-downgrade") { ok = false }
+    let meta = one(op("chmeta", "{k}/1-1/pax", want("file", 420, 0), want("file", 384, 0)))
+    if !row(live.network_changes(meta, side("1-1"), side("1-1")) == "", "LIVE-kernel-meta") {
+        ok = false
+    }
+    let first = [
+        op("mkdir", "{k}/1-1", none, want("dir", 493, 0)),
+        op("put", "{k}/1-1/pax", none, want("file", 420, 0)),
+    ]
+    if !row(
+        live.network_changes(first, side(""), side("1-1")) == "live-root-policy {k}/1-1",
+        "LIVE-kernel-first",
+    ) {
+        ok = false
+    }
+    let gone = [
+        op("delete", "{k}/1-1/pax", want("file", 420, 0), none),
+        op("rmdir", "{k}/1-1", want("dir", 493, 0), none),
+    ]
+    if !row(
+        live.network_changes(gone, side("1-1"), side("")) == "live-root-policy {k}/1-1/pax",
+        "LIVE-kernel-remove",
+    ) {
+        ok = false
+    }
+    var tree = one(op("mkdir", k, none, want("dir", 493, 0)))
+    for o in kernel_move("1-1", "2-1") { (mut tree).push(o) }
+    if !row(
+        live.network_changes(tree, side("1-1"), side("2-1")) == "live-root-policy {k}",
+        "LIVE-kernel-tree",
+    ) {
+        ok = false
+    }
+    var named = kernel_move("1-1", "2-1")
+    (mut named).push(op("put", "{k}/2-1/pax.sig", none, want("file", 420, 0)))
+    var signed = side("2-1")
+    (mut signed.files).push("{k}/2-1/pax.sig")
+    if !row(
+        live.network_changes(named, side("1-1"), signed) == "live-root-policy {k}/2-1/pax.sig",
+        "LIVE-kernel-other-name",
+    ) {
+        ok = false
+    }
+    var other = kernel_move("1-1", "2-1")
+    (mut other).push(op("put", "{k}/9-9/pax", none, want("file", 420, 0)))
+    if !row(
+        live.network_changes(other, side("1-1"), side("2-1")) == "live-root-policy {k}/9-9/pax",
+        "LIVE-kernel-other-version",
+    ) {
+        ok = false
+    }
+    let unowned = live.KernelSide { version: "1-1", dirs: ["{k}/1-1"], files: List[str]() }
+    if !row(
+        live.network_changes(kernel_move("1-1", "2-1"), unowned, side("2-1")) ==
+            "live-root-policy {k}/1-1/pax",
+        "LIVE-kernel-not-owned",
+    ) {
+        ok = false
+    }
+    let link = [
+        op("mkdir", "{k}/2-1", none, want("dir", 493, 0)),
+        op("put", "{k}/2-1/pax", none, want("symlink", 511, 0)),
+    ]
+    if !row(
+        live.network_changes(link, side("1-1"), side("2-1")) == "live-root-policy {k}/2-1/pax",
+        "LIVE-kernel-symlink",
+    ) {
+        ok = false
+    }
+    let owned = [
+        op("mkdir", "{k}/2-1", none, want("dir", 493, 0)),
+        op("put", "{k}/2-1/pax", none, want("file", 420, 1000)),
+    ]
+    if !row(
+        live.network_changes(owned, side("1-1"), side("2-1")) == "live-root-policy {k}/2-1/pax",
+        "LIVE-kernel-owner",
+    ) {
+        ok = false
+    }
+    let setid = [
+        op("mkdir", "{k}/2-1", none, want("dir", 493, 0)),
+        op("put", "{k}/2-1/pax", none, want("file", 2541, 0)),
+    ]
+    if !row(
+        live.network_changes(setid, side("1-1"), side("2-1")) == "live-root-policy {k}/2-1/pax",
+        "LIVE-kernel-set-id",
+    ) {
+        ok = false
+    }
+    if !row(
+        live.network_changes(kernel_move("1-1", "2 1"), side("1-1"), side("2 1")) ==
+            "live-root-policy {k}/2 1",
+        "LIVE-kernel-name",
+    ) {
+        ok = false
+    }
+    let bare = live.KernelSide { version: "2-1", dirs: ["{k}/2-1"], files: List[str]() }
+    if !row(
+        live.network_changes(kernel_move("1-1", "2-1"), side("1-1"), bare) ==
+            "live-root-policy {k}/2-1",
+        "LIVE-kernel-no-image",
+    ) {
+        ok = false
+    }
+    var trust = kernel_move("1-1", "2-1")
+    (mut trust).push(
+        op("put", "etc/ssl/certs/ca-roots.der", want("file", 420, 0), want("file", 420, 0)),
+    )
+    if !row(
+        live.network_changes(trust, side("1-1"), side("2-1")) ==
+            "live-root-policy etc/ssl/certs/ca-roots.der",
+        "LIVE-kernel-trust-intact",
+    ) {
+        ok = false
+    }
+    let into = intent.Want {
+        kind: "symlink",
+        mode: 511,
+        uid: 0,
+        gid: 0,
+        length: 0,
+        sha256: "",
+        target: "../lib/pax/kernel/1-1/pax",
+    }
+    var linked = kernel_move("1-1", "2-1")
+    (mut linked).push(op("put", "usr/bin/kernel", none, into))
+    if !row(
+        live.network_changes(linked, side("1-1"), side("2-1")) == "live-root-policy usr/bin/kernel",
+        "LIVE-kernel-link-in",
     ) {
         ok = false
     }

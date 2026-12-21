@@ -320,9 +320,27 @@ fn points_to_input(path: str, kind: str, target: str) -> bool {
     (kind == "link" || kind == "hardlink") && network_input(target)
 }
 
+/// One side of a live kernel change: pax-kernel's version and its directory
+/// and file records under usr/lib/pax/kernel, or no version and no records when
+/// that side has no pax-kernel.
+pub struct KernelSide {
+    version: str,
+    dirs: List[str],
+    files: List[str],
+}
+
+/// The side of a change that has no pax-kernel.
+pub fn no_kernel() -> KernelSide {
+    KernelSide { version: "", dirs: List[str](), files: List[str]() }
+}
+
+/// Whether an HTTPS plan may make this kernel-tree operation (R-1221-kernel-https).
+pub fn kernel_admits(o: intent.Op, old: KernelSide, new: KernelSide) -> bool { false }
+
 /// Run after changes, including generated paths and indirect replacements.
-pub fn network_changes(ops: List[intent.Op]) -> str {
+pub fn network_changes(ops: List[intent.Op], old: KernelSide, new: KernelSide) -> str {
     for o in ops {
+        if kernel_admits(o, old, new) { continue }
         if network_input(o.path) ||
             points_to_input(o.path, o.old.kind, o.old.target) ||
             points_to_input(o.path, o.new.kind, o.new.target) {
