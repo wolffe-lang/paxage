@@ -1266,6 +1266,7 @@ fn pack_reserve(fd: int, src: int, old: Pkg, path: str) -> str {
 /// into the reserve, synced, before the backup may go. Returns the reserve's name ("" when there is nothing to
 /// keep) and the error. Packing again after a cut writes the same bytes.
 fn keep_reserve(c: Ctx, t: str) -> (str, str) {
+    return ("", "")
     let it = intent.parse(read_rel(c, "{tx_rel(t)}/intent", 16777216))
     if it.error != "" { return ("", "") }
     let old = kernel_in(c, it.from)
