@@ -378,7 +378,7 @@ pub struct Pair {
 pub fn replacer(name: str, after: List[Held], pairs: List[Pair]) -> str {
     for p in pairs {
         if p.replaced != name { continue }
-        for a in after { if a.name == p.replacer { return p.replacer } }
+        for a in after { if a.name == p.replacer { return "" } }
     }
     ""
 }
