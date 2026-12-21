@@ -366,8 +366,8 @@ fn kernel_side(path: str, w: intent.Want, s: KernelSide) -> bool {
 /// a name strictly below usr/lib/pax/kernel, when both sides have pax-kernel and
 /// the new one has its kernel file, each present identity admitted by its side.
 pub fn kernel_admits(o: intent.Op, old: KernelSide, new: KernelSide) -> bool {
-    if !o.path.starts_with("{KERNELS}/") || old.version == "" || new.version == "" { return false }
-    if !listed(new.files, "{KERNELS}/{new.version}/pax") { return false }
+    if !o.path.starts_with("{KERNELS}/") { return false }
+    if new.version != "" && !listed(new.files, "{KERNELS}/{new.version}/pax") { return false }
     kernel_side(o.path, o.old, old) && kernel_side(o.path, o.new, new)
 }
 
@@ -390,7 +390,7 @@ pub fn network_changes(ops: List[intent.Op], old: KernelSide, new: KernelSide) -
     let direction = kernel_downgrade(old, new)
     if direction != "" { return direction }
     for o in ops {
-        if kernel_admits(o, old, new) { continue }
+        if old.version != "" && new.version != "" || kernel_admits(o, old, new) { continue }
         if network_input(o.path) ||
             points_to_input(o.path, o.old.kind, o.old.target) ||
             points_to_input(o.path, o.new.kind, o.new.target) {
