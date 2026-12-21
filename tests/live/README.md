@@ -63,6 +63,18 @@ not counted as passes or as separate failures caused by missing state.
 These disks are constructed transaction states. They do not simulate device
 flushes, a physical cut or a cut during recovery. Those need a separate witness.
 
+The two kernel cases boot a root after PAX rolled back a kernel trial. On the
+host, the client installs `pax-kernel` 1-1, whose file is the console kernel the
+guest boots, and upgrades it to 2-1, which keeps 1-1's package as the reserve.
+The case then writes PAX's version-1 boot record of the rolled-back 2-1 trial,
+sets the database's origin to the official one and removes the trust directory,
+as on an offline image. The guest kernel measures the file it booted, and the
+case requires that digest to be 1-1's. `kernel-reconcile` must put the database
+back on 1-1 from the reserve before the observer and login, and a second boot of
+the same disk must find nothing to do. `kernel-no-reserve` has no reserve: it
+must name the manual command and leave 2-1 installed. Neither case writes a boot
+partition or runs `pax-boot`.
+
 
 ## HTTPS on the installed root
 

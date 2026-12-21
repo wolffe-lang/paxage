@@ -39,9 +39,25 @@ static int same(const char *path, const char *want) {
     return ok;
 }
 
+/* After a kernel reconciliation case: the kernel file the image expects, and no other kernel directory. */
+static int line(const char *path, char *out, size_t size) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int ok = fgets(out, (int)size, f) != NULL && !strchr(out, '\n');
+    return !fclose(f) && ok;
+}
+
+static const char *kernel(void) {
+    char path[64] = {0}, gone[64] = {0};
+    if (!line("/checks/kernel-path", path, sizeof path) || !line("/checks/kernel-gone", gone, sizeof gone)) return NULL;
+    if (!empty(STATE "/transactions") || !same(path, "/checks/kernel") || !absent(gone)) return NULL;
+    return "kernel";
+}
+
 static const char *observe(void) {
     if (!absent("/run/pxg/phase")) return NULL;
     if (absent(STATE) && absent("/checks/side")) return "fresh";
+    if (!absent("/checks/kernel-path")) return kernel();
     if (!same(STATE "/current", "/checks/current") || !empty(STATE "/transactions") ||
         !absent(STATE "/current.t2") || !absent("/.paxage-t2-0") || !absent("/.paxage-t2-u0")) return NULL;
     char side[8] = {0};

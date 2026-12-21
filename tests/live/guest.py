@@ -28,6 +28,10 @@ CASES = {'idle': ('nothing to do', 'old'), 'discard': ('discarded t2', 'old'),
 OFFLINE = {'offline-' + k: k for k in ('idle', 'discard', 'undo', 'finish', 'bad-intent')}
 OFFLINE['offline-other'] = 'idle'
 ENROLL = ('enroll', 'pair-link', 'pair-mismatch')
+# A kernel trial PAX rolled back: the database still names the failed kernel. kernel-reconcile boots its disk twice.
+KERNEL = ('kernel-reconcile', 'kernel-no-reserve')
+KERNEL_FILE = 'usr/lib/pax/kernel/{}/pax'
+NO_RESERVE = 'rescue: kernel not reconciled: no-reserve; at the maintenance prompt run: install pax-kernel=1-1'
 MAINT = 'Package maintenance> '
 RESCUE = 'Package rescue> '
 LOGIN = 'pax login: '
@@ -47,8 +51,55 @@ def normalized(data):
     return re.sub(r'\x1b\[[0-9;?=<>]*[A-Za-z]', '', data.decode(errors='replace')).replace('\r', '')
 
 
+def kernel_history(ct, top, root, elf, case):
+    """The client's own history, made on the host against a local repository: pax-kernel 1-1, whose file is the
+    kernel this guest boots, then 2-1, whose cleanup keeps 1-1's package as the reserve. Then what PAX's rollback
+    of the 2-1 trial leaves, with the origin an offline image's: the database's repository is the official one and
+    there is no trust state. Returns the observer's expectations: the kernel file kept and the directory gone."""
+    work = ct.fixture_dir(top / 'kernel-inputs')
+    ct.fixture_dir(work / 'packages')
+    repo = ct.Repo(work)
+    repo.setup()
+    two = b'pax kernel 2-1\n' * 4096
+    repo.publish([ct.Package('pax-kernel', '1-1', {KERNEL_FILE.format('1-1'): ('file', 0o644, elf)})])
+    root.mkdir(mode=0o755)
+    for verb, *args in [('init', '--repo', repo.url, '--pinned-root', repo.pinned, '--arch', ct.ARCH, '--slot', ct.SLOT),
+                        ('install', 'pax-kernel')]:
+        p = ct.pxg(verb, '--root', root, *args, '--now', ct.NOW)
+        need(p.returncode == 0, f'{verb}: {ct.describe(p)}')
+    repo.publish([ct.Package('pax-kernel', '2-1', {KERNEL_FILE.format('2-1'): ('file', 0o644, two)})])
+    p = ct.pxg('upgrade', '--root', root, '--now', ct.NOW)
+    need(p.returncode == 0 and p.stdout.splitlines()[-1:] == ['upgrade ok generation=2'], 'upgrade: ' + ct.describe(p))
+    d, f = FX['sha'](elf), FX['sha'](two)
+    for version, digest in [('1-1', d), ('2-1', f)]:
+        manifest = repo.built[('pax-kernel', version)][0].read_bytes()
+        need(ct.kernel_record_sha(manifest, version) == digest, 'kernel record ' + version)
+    state = root / FX['STATE']
+    pointer = (state / 'current').read_bytes()
+    for db in sorted((state / 'generations').glob('*/db.pxg')):
+        data = db.read_bytes()
+        new, n = re.subn(rb'repository: "[^"]*"', b'repository: "' + FX['OFFICIAL'].encode() + b'"', data)
+        need(n == 1, f'one repository in {db}')
+        pointer = pointer.replace(FX['sha'](data).encode(), FX['sha'](new).encode())
+        db.write_bytes(new)
+    need(pointer.count(b'generation: 2,') == 1 and FX['sha']((state / 'generations/2/db.pxg').read_bytes()).encode()
+         in pointer, 'current pointer')
+    (state / 'current').write_bytes(pointer)
+    shutil.rmtree(state / 'trust')
+    if case == 'kernel-no-reserve':
+        # A kernel replaced before the reserve existed.
+        shutil.rmtree(state / 'kernel-reserve', ignore_errors=True)
+    (root / 'var/lib/pax-boot').mkdir(parents=True)
+    (root / 'var/lib/pax-boot/state').write_text(ct.BOOT_STATE.format(d=d, f=f, e='e' * 64))
+    keep, gone = ('1-1', '2-1') if case == 'kernel-reconcile' else ('2-1', '1-1')
+    return {'kernel': elf if keep == '1-1' else two, 'kernel-path': ('/' + KERNEL_FILE.format(keep)).encode(),
+            'kernel-gone': f'/usr/lib/pax/kernel/{gone}'.encode()}
+
+
 def image(opts, ct, repo, case, top, password, prepare=None):
     root = top / 'tree'
+    if case in KERNEL:
+        checks = kernel_history(ct, top, root, opts.elf.read_bytes(), case)
     for d in ('run', 'dev', 'proc', 'sys', 'root', 'tmp', 'var/lib', 'var/log', 'var/run',
               'etc/pax-boot.d', 'usr/lib/pax-recovery', 'bin', 'checks'):
         (root / d).mkdir(parents=True, exist_ok=True)
@@ -103,6 +154,9 @@ def image(opts, ct, repo, case, top, password, prepare=None):
             (root / 'checks/current').write_bytes(FX['pointer'](n, db))
             (root / 'checks/database').write_bytes(db)
             (root / 'checks/side').write_text(side)
+    elif case in KERNEL:
+        for name, data in checks.items():
+            (root / 'checks' / name).write_bytes(data)
     disk = top / 'root.img'
     run('mke2fs', '-t', 'ext3', '-b', '4096', '-q', '-F', '-d', root, disk, '192M')
     run('e2fsck', '-fn', disk)
@@ -216,13 +270,44 @@ def boot(opts, ct, repo, case, console):
     return [('BOOT-' + case.upper(), ok, cause)]
 
 
+def kernel_boots(opts, ct, repo, case, console):
+    """Boot the rolled-back root: the recovery copy reconciles, or says why not, before any service starts. The
+    guest kernel measures the file it booted, and that file is pax-kernel 1-1's."""
+    top = opts.out / case
+    top.mkdir()
+    iso, disk = image(opts, ct, repo, case, top, None)
+    elf = opts.elf.read_bytes()
+    texts = []
+    for out in [top] + ([top / 'second'] if case == 'kernel-reconcile' else []):
+        con = console(out, iso, disk)
+        try:
+            need(con.wait('pax login: |Package rescue> ', 120), 'no gate outcome')
+        finally:
+            con.quit()
+        text = normalized((out / 'serial.log').read_bytes())
+        need('PANIC' not in text and len(re.findall(r'^root: .* on /: ext3, read-write, data=ordered$', text, re.M)) == 1,
+             'wrong root or failed boot')
+        measured = set(re.findall(r'^kernel: \S+ sha256 ([0-9a-f]{64}), (\d+) bytes$', text, re.M))
+        need(measured == {(FX['sha'](elf), str(len(elf)))}, f'the guest did not measure the booted file: {measured}')
+        texts.append(text)
+
+    def outcome(key, text, first):
+        seen = [s for s in text.splitlines() if s.startswith(('rescue: ', 'init: package recovery', 'STATE ',
+                                                              'pax login: ', 'Recovery blocked'))]
+        return key, FX['order'](text, first, 'kernel'), f'saw {seen}'
+    if case == 'kernel-no-reserve':
+        return [outcome('KERNEL-NO-RESERVE', texts[0], NO_RESERVE)]
+    return [outcome('KERNEL-RECONCILE', texts[0], ct.RECONCILED),
+            outcome('KERNEL-IDLE', texts[1], 'rescue: nothing to do')]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     for opt in ['pax', 'bin', 'elf', 'out']:
         ap.add_argument('--' + opt, type=Path, required=True)
     ap.add_argument('--leg', choices=['bios', 'uefi'], required=True)
     ap.add_argument('--fresh-only', action='store_true')
-    ap.add_argument('--case', action='append', choices=['fresh', *ENROLL, *CASES, *OFFLINE],
+    ap.add_argument('--case', action='append', choices=['fresh', *ENROLL, *CASES, *OFFLINE, *KERNEL],
                     help='run only this case (repeatable), for isolated plant takes')
     args = ap.parse_args()
     need(os.geteuid() == 0 and Path('/dev/kvm').exists(), 'requires an isolated KVM container')
@@ -237,9 +322,9 @@ def main():
     ct.BIN = HERE.parents[1] / 'target/static/paxage'
     repo = FX['publish'](ct, args.out)
     red = 0
-    for case in (['fresh'] if args.fresh_only else args.case or ['fresh', *ENROLL, *CASES, *OFFLINE]):
+    for case in (['fresh'] if args.fresh_only else args.case or ['fresh', *ENROLL, *CASES, *OFFLINE, *KERNEL]):
         try:
-            for key, ok, why in boot(args, ct, repo, case, rows.Console):
+            for key, ok, why in (kernel_boots if case in KERNEL else boot)(args, ct, repo, case, rows.Console):
                 print(('PASS' if ok else 'FAIL') + f' PXG-LIVE-{key}-{args.leg}' + ('' if ok else ' ' + why), flush=True)
                 red += int(not ok)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
