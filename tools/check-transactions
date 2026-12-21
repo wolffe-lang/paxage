@@ -1618,13 +1618,14 @@ def upgrade_synthetic_names(r):
 @row('upgrade-synthetic-replace')
 def upgrade_synthetic_replace(r):
     # The plan behind the live-root replacement refusal: on a directory root a whole upgrade does replace
-    # spool by reel, because loom's newer version needs reel and reel replaces spool.
-    first = [simple('loom'), simple('spool')]
+    # spool by reel, because loom's newer version needs reel and reel replaces spool. spool is loom's dependency:
+    # an explicit spool would be a want, which a replacing package cannot discharge (SOLVER S2).
+    first = [simple('loom', requires=[dep('spool')]), simple('spool')]
     reel = simple('reel')
     reel.replaces = [dep('spool')]
     r.repo.publish(universe() + first)
     try:
-        root = r.ready('upgrade-replace', 'loom spool')
+        root = r.ready('upgrade-replace', 'loom')
         r.repo.publish(universe() + first + [simple('loom', '2-1', requires=[dep('reel')]), reel])
         ok(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-synthetic-replace-run', last='upgrade ok generation=2')
         check(installed(root) == {'loom': ('2-1', 'explicit'), 'reel': ('1-1', 'dependency')},
