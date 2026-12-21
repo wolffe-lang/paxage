@@ -1224,7 +1224,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
                     }
                     return finish_open(o, 1, "live-root-held {blocker.replaced}")
                 }
-                if verb == "upgrade" {
+                if verb == "upgrade" && form == "all" {
                     // Only a replacement of an explicit package could satisfy it: name the pair.
                     let hidden = explicit_replacement(o, u, wants, explicit)
                     if hidden.replaced != "" {
