@@ -1667,7 +1667,10 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     let pend = txn.pending(c)
     if pend.error != "" { return finish_open(o, 9, pend.error) }
     let waiting = pend.name
-    if waiting == "" { return reconcile_kernel(o, c) }
+    if waiting == "" {
+        print("rescue: nothing to do")
+        return finish_open(o, 0, "")
+    }
     if text.contains(waiting, ",") {
         return finish_open(o, 9, "rescue-ambiguous-generation (transactions {waiting})")
     }
