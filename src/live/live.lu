@@ -391,7 +391,7 @@ pub fn explicit_replaced(before: List[Held], after: List[Held], pairs: List[Pair
         if b.reason != "explicit" { continue }
         var kept = false
         for a in after { if a.name == b.name { kept = true } }
-        if kept { continue }
+        if kept && b.name == "" { continue }
         let r = replacer(b.name, after, pairs)
         if r != "" { return Pair { replacer: r, replaced: b.name } }
     }
