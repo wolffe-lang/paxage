@@ -375,16 +375,34 @@ pub struct Pair {
 }
 
 /// The package of the plan that replaces the installed name, or "" when none does.
-pub fn replacer(name: str, after: List[Held], pairs: List[Pair]) -> str { "" }
+pub fn replacer(name: str, after: List[Held], pairs: List[Pair]) -> str {
+    for p in pairs {
+        if p.replaced != name { continue }
+        for a in after { if a.name == p.replacer { return p.replacer } }
+    }
+    ""
+}
 
 /// The first explicitly installed package, in the database's order, that a plan
 /// leaves out because a package of the plan replaces it, with that package; an
 /// empty pair when there is none.
 pub fn explicit_replaced(before: List[Held], after: List[Held], pairs: List[Pair]) -> Pair {
+    for b in before {
+        if b.reason != "explicit" { continue }
+        var kept = false
+        for a in after { if a.name == b.name { kept = true } }
+        if kept { continue }
+        let r = replacer(b.name, after, pairs)
+        if r != "" { return Pair { replacer: r, replaced: b.name } }
+    }
     Pair { replacer: "", replaced: "" }
 }
 
-/// What a live upgrade NAME prints before it refuses `live-root-held BLOCKER`.
+/// What a live upgrade NAME prints before it refuses `live-root-held BLOCKER`:
+/// the package that would replace the blocker, or that upgrade all would move it
+/// when upgrade all would go on; never a command that would refuse too.
 pub fn advice(blocker: str, replacer: str, whole_ok: bool) -> str {
-    "upgrade all would move {blocker} too"
+    if replacer != "" { return "{replacer} replaces {blocker}" }
+    if whole_ok { return "upgrade all would move {blocker} too" }
+    ""
 }
