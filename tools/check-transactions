@@ -1379,6 +1379,25 @@ def upgrade_modified(r):
         r.repo.publish(universe())
 
 
+@row('upgrade-explicit-replaced-kept')
+def upgrade_explicit_replaced_kept(r):
+    # Today's behaviour, pinned: an explicitly installed package is a request, which a package that only replaces
+    # it cannot meet (CLI C13, SOLVER S2). So when loom's newer version needs reel and reel replaces an explicit
+    # spool, a whole upgrade keeps loom and spool and reports nothing to do, with no word about loom 2-1.
+    first = [simple('loom'), simple('spool')]
+    reel = simple('reel')
+    reel.replaces = [dep('spool')]
+    r.repo.publish(universe() + first)
+    try:
+        root = r.ready('upgrade-explicit-replaced', 'loom spool')
+        r.repo.publish(universe() + first + [simple('loom', '2-1', requires=[dep('reel')]), reel])
+        exactly(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-explicit-replaced-quiet', 0,
+                stdout='upgrade ok nothing to do\n')
+        check(installed(root) == {'loom': ('1-1', 'explicit'), 'spool': ('1-1', 'explicit')},
+              'upgrade-explicit-replaced-kept', json.dumps(status(root)))
+    finally:
+        r.repo.publish(universe())
+
 @row('config-upstream-unchanged-kept')
 def config_kept(r):
     # alpha 1-2 changes the program and keeps the packaged config bytes (N == B).
