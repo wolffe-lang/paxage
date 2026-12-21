@@ -1379,6 +1379,9 @@ fn cleanup(c: Ctx, t: str, prefix: str) -> str {
 /// power-cut witness). Without its intent, t<N> is one rescue discards: the live tree is
 /// already the old one when this runs.
 fn discard(c: Ctx, t: str, to: int, prefix: str) -> str {
+    if prefix == "rescue:" {
+        let _pruned = prune_reserve(c, "")
+    }
     let td = walk.dir(c.root, tx_rel(t))
     if td.error == "" {
         var d = remove_name(td, "intent")
