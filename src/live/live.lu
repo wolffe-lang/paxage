@@ -374,7 +374,7 @@ pub fn kernel_admits(o: intent.Op, old: KernelSide, new: KernelSide) -> bool {
 /// Whether an explicit older pax-kernel is admitted over HTTPS. Set it to false
 /// to refuse a kernel downgrade, by the older version's kernel directory, before
 /// any other check of the plan.
-const KERNEL_DOWNGRADE_ADMITTED: bool = true
+const KERNEL_DOWNGRADE_ADMITTED: bool = false
 
 /// "" when the kernel change's direction is admitted, else its refusal.
 pub fn kernel_downgrade(old: KernelSide, new: KernelSide) -> str {
