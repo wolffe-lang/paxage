@@ -415,7 +415,53 @@ pub struct BootState {
 /// line is not `pax-boot-state 1`, `state-malformed` when the thirteen declared
 /// lines are not there in order.
 pub fn boot_state(record: str) -> (BootState, str) {
-    (BootState { default_version: "", default_sha: "", failed: "", trial: "", pending: "" }, "")
+    var s = BootState { default_version: "", default_sha: "", failed: "", trial: "", pending: "" }
+    let lines = text.split(record, "\n")
+    if lines.len == 0 || lines[0] != "pax-boot-state 1" { return (s, "state-version") }
+    // Thirteen LF-terminated lines: the split leaves one empty string after the last LF.
+    if lines.len != 14 || lines[13] != "" { return (s, "state-malformed") }
+    let keys = [
+        "generation",
+        "default",
+        "previous",
+        "rescue",
+        "confirmed",
+        "trial",
+        "failed",
+        "efi",
+        "bios",
+        "conf",
+        "pending",
+        "cmdline",
+    ]
+    for i in 0..keys.len {
+        let w = text.split(lines[i + 1], " ")
+        let k = keys[i]
+        let want = if k == "default" || k == "previous" || k == "rescue" then 4 else 2
+        if w[0] != k || k != "cmdline" && w.len != want { return (s, "state-malformed") }
+        if k == "default" {
+            if !digest_word(w[2]) { return (s, "state-malformed") }
+            s.default_version = w[1]
+            s.default_sha = w[2]
+        }
+        if k == "trial" || k == "failed" || k == "pending" || k == "confirmed" {
+            if w[1] != "-" && !digest_word(w[1]) { return (s, "state-malformed") }
+        }
+        if k == "trial" { s.trial = w[1] }
+        if k == "failed" { s.failed = w[1] }
+        if k == "pending" { s.pending = w[1] }
+    }
+    (s, "")
+}
+
+/// A full SHA-256 as the record writes it: 64 lowercase hexadecimal digits.
+fn digest_word(w: str) -> bool {
+    if w.len != 64 { return false }
+    for c in w.bytes() {
+        let n = c as int
+        if !(n >= 48 && n <= 57 || n >= 97 && n <= 102) { return false }
+    }
+    true
 }
 
 /// Reconciliation's decision (R-1221-kernel-reconcile): `none`, `reconcile`, or
@@ -437,11 +483,44 @@ pub fn reconcile(
     present: bool,
     attempts: bool,
 ) -> Reconcile {
-    Reconcile { action: "none", version: "", sha: "" }
+    var r = Reconcile { action: "none", version: "", sha: "" }
+    if installed == "" || running == file_sha || !present { return r }
+    let measured = digest_word(running)
+    let (s, why) = boot_state(record)
+    if why != "" {
+        // Such a record cannot say whether a rollback happened: no command.
+        if measured { r.action = why }
+        return r
+    }
+    // A completed rollback of the installed kernel, and nothing else.
+    if s.trial != "-" ||
+        s.pending != "-" ||
+        attempts ||
+        s.failed != file_sha ||
+        s.default_sha == file_sha ||
+        !kernel_name(s.default_version) {
+        return r
+    }
+    r.version = s.default_version
+    if !measured {
+        r.action = "kernel-unmeasured"
+        return r
+    }
+    if running != s.default_sha {
+        r.action = "running-not-default"
+        return r
+    }
+    r.action = "reconcile"
+    r.sha = s.default_sha
+    r
 }
 
 /// The one line a decline prints, or "" for none and reconcile.
-pub fn reconcile_line(r: Reconcile) -> str { "" }
+pub fn reconcile_line(r: Reconcile) -> str {
+    if r.action == "none" || r.action == "reconcile" { return "" }
+    if r.version == "" { return "rescue: kernel not reconciled: {r.action}" }
+    "rescue: kernel not reconciled: {r.action}; at the maintenance prompt run: install pax-kernel={r.version}"
+}
 
 /// One installed package as the live install guard compares it.
 pub struct Held {
