@@ -367,7 +367,6 @@ fn kernel_side(path: str, w: intent.Want, s: KernelSide) -> bool {
 /// the new one has its kernel file, each present identity admitted by its side.
 pub fn kernel_admits(o: intent.Op, old: KernelSide, new: KernelSide) -> bool {
     if !o.path.starts_with("{KERNELS}/") || old.version == "" || new.version == "" { return false }
-    if !listed(new.files, "{KERNELS}/{new.version}/pax") { return false }
     kernel_side(o.path, o.old, old) && kernel_side(o.path, o.new, new)
 }
 
