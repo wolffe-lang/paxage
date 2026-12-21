@@ -1265,7 +1265,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
             }
             held_back(shown, u.ignored)
         }
-        if verb == "upgrade" && !live {
+        if verb == "upgrade" && !live && opts.names.len > 0 {
             // A directory root reports a replacement its explicit packages keep out,
             // and goes on with the plan.
             let hidden = explicit_replacement(o, u, wants, explicit)
