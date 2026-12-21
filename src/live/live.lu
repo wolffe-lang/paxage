@@ -354,7 +354,7 @@ pub fn kernel_name(v: str) -> bool {
 /// bits and at most 0755.
 fn kernel_side(path: str, w: intent.Want, s: KernelSide) -> bool {
     if w.kind == "absent" { return true }
-    if !kernel_name(s.version) || w.uid != 0 || w.gid != 0 || w.mode < 0 || w.mode > 493 {
+    if !kernel_name(s.version) || w.mode < 0 || w.mode > 493 {
         return false
     }
     let dir = "{KERNELS}/{s.version}"
