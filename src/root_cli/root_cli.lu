@@ -962,6 +962,21 @@ fn newest(u: Universe, p: txn.Pkg) -> str {
     best
 }
 
+/// pax-kernel's version and its records under the kernel tree, in one package set.
+fn kernel_of(pkgs: List[txn.Pkg]) -> gate.KernelSide {
+    var s = gate.no_kernel()
+    for p in pkgs {
+        if p.name != "pax-kernel" { continue }
+        s.version = p.version
+        for rec in p.recs {
+            if !rec.path.starts_with("usr/lib/pax/kernel/") { continue }
+            if rec.kind == "dir" { (mut s.dirs).push(rec.path) }
+            if rec.kind == "file" { (mut s.files).push(rec.path) }
+        }
+    }
+    s
+}
+
 fn held_of(pkgs: List[txn.Pkg]) -> List[gate.Held] {
     var out = List[gate.Held]()
     for p in pkgs {
@@ -1253,7 +1268,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         let denied = gate.changes(plan.ops)
         if denied != "" { return finish_open(o, 1, denied) }
         if gate.official_origin(o.g.repository) {
-            let reserved = gate.network_changes(plan.ops, gate.no_kernel(), gate.no_kernel())
+            let reserved = gate.network_changes(plan.ops, kernel_of(o.pkgs), kernel_of(news))
             if reserved != "" { return finish_open(o, 1, reserved) }
         }
     }

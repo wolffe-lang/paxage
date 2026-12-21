@@ -334,8 +334,41 @@ pub fn no_kernel() -> KernelSide {
     KernelSide { version: "", dirs: List[str](), files: List[str]() }
 }
 
-/// Whether an HTTPS plan may make this kernel-tree operation (R-1221-kernel-https).
-pub fn kernel_admits(o: intent.Op, old: KernelSide, new: KernelSide) -> bool { false }
+const KERNELS: str = "usr/lib/pax/kernel"
+
+/// A version pax-boot can name on the boot partition: 1 to 100 bytes of ASCII
+/// letters, digits and `.+_~-` (its version_ok).
+pub fn kernel_name(v: str) -> bool {
+    if v.len == 0 || v.len > 100 { return false }
+    for c in v.bytes() {
+        let n = c as int
+        let alnum = n >= 48 && n <= 57 || n >= 65 && n <= 90 || n >= 97 && n <= 122
+        if !alnum && n != 46 && n != 43 && n != 95 && n != 126 && n != 45 { return false }
+    }
+    true
+}
+
+/// One identity of a kernel-tree name against one side: absent, or that side's
+/// version directory or kernel file, as its own record, owned 0:0, no set-ID
+/// bits and at most 0755.
+fn kernel_side(path: str, w: intent.Want, s: KernelSide) -> bool {
+    if w.kind == "absent" { return true }
+    if !kernel_name(s.version) || w.uid != 0 || w.gid != 0 || w.mode < 0 || w.mode > 493 {
+        return false
+    }
+    let dir = "{KERNELS}/{s.version}"
+    if path == dir { return w.kind == "dir" && listed(s.dirs, path) }
+    path == "{dir}/pax" && w.kind == "file" && listed(s.files, path)
+}
+
+/// Whether an HTTPS plan may make this kernel-tree operation (R-1221-kernel-https):
+/// a name strictly below usr/lib/pax/kernel, when both sides have pax-kernel and
+/// the new one has its kernel file, each present identity admitted by its side.
+pub fn kernel_admits(o: intent.Op, old: KernelSide, new: KernelSide) -> bool {
+    if !o.path.starts_with("{KERNELS}/") || old.version == "" || new.version == "" { return false }
+    if !listed(new.files, "{KERNELS}/{new.version}/pax") { return false }
+    kernel_side(o.path, o.old, old) && kernel_side(o.path, o.new, new)
+}
 
 /// Run after changes, including generated paths and indirect replacements.
 pub fn network_changes(ops: List[intent.Op], old: KernelSide, new: KernelSide) -> str {
