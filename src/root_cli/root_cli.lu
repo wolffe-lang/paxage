@@ -1551,7 +1551,7 @@ fn reserve_stages(c: txn.Ctx, rel: str, earlier: txn.Pkg) -> (str, int, str) {
     var stream = payload.Stream { fd, pos: 0, length, error: "" }
     let inv = payload.inspect_with_profile(mut stream, payload.setid_profile())
     fs_close(fd) else |_| {}
-    if inv.error != "" || staging.manifest(inv.entries, literal.parse(earlier.bytes)) != "" {
+    if inv.error != "" || staging.manifest(inv.entries, literal.parse(earlier.bytes)) == "x" {
         return ("reserve-digest", 0, "")
     }
     ("", length, digest)
