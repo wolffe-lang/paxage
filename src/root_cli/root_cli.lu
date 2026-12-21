@@ -6,6 +6,9 @@
 use walk
 use live as gate
 use txn
+use literal
+use staging
+use payload
 use intent
 use database as db
 use failpoint
@@ -1522,6 +1525,129 @@ fn unowned_rules(o: Open, patterns: List[unowned.Pattern]) -> unowned.Rules {
 
 // ------------------------------------------------------------------ rescue
 
+/// The running kernel's measured digest, from ROOT/proc/pax-boot (/proc/pax-boot on the live root).
+fn measured_kernel(c: txn.Ctx) -> str {
+    let facts = fs_read_text(walk.absolute(c.root, "proc/pax-boot")) else |_| { return "" }
+    for line in text.split(facts, "\n") {
+        if text.starts_with(line, "kernel-sha256 ") { return line[14..] }
+    }
+    ""
+}
+
+/// Whether the reserve stages to the earlier manifest: "" with its length and digest, else no-reserve or
+/// reserve-digest. Nothing is written.
+fn reserve_stages(c: txn.Ctx, rel: str, earlier: txn.Pkg) -> (str, int, str) {
+    let path = walk.absolute(c.root, rel)
+    if !fs_exists(path) { return ("no-reserve", 0, "") }
+    let fd = fs_open_mode(path, 21) else |_| { return ("reserve-digest", 0, "") }
+    let st = fs_fstat(fd) else |_| { fs_close(fd) else |_| {}; return ("reserve-digest", 0, "") }
+    let length = st[1]
+    let digest = walk.digest_fd(fd, length)
+    let pos = fs_seek(fd, 0, 0) else |_| { -1 }
+    if st[0] != 0 || digest == "" || pos != 0 {
+        fs_close(fd) else |_| {}
+        return ("reserve-digest", 0, "")
+    }
+    var stream = payload.Stream { fd, pos: 0, length, error: "" }
+    let inv = payload.inspect_with_profile(mut stream, payload.setid_profile())
+    fs_close(fd) else |_| {}
+    if inv.error != "" || staging.manifest(inv.entries, literal.parse(earlier.bytes)) != "" {
+        return ("reserve-digest", 0, "")
+    }
+    ("", length, digest)
+}
+
+/// After PAX rolled back a failed kernel trial (R-1221-kernel-reconcile), put the database back on the running
+/// kernel from the reserve, or say in one line why not. Never fails the boot.
+fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
+    var installed = ""
+    var file_sha = ""
+    var reason = "explicit"
+    for p in o.pkgs {
+        if p.name != "pax-kernel" { continue }
+        installed = p.version
+        reason = p.reason
+        for r in p.recs {
+            if r.kind == "file" && r.path == "usr/lib/pax/kernel/{p.version}/pax" {
+                file_sha = r.sha256
+            }
+        }
+    }
+    let state_path = walk.absolute(c.root, "var/lib/pax-boot/state")
+    let present = fs_exists(state_path)
+    var record = ""
+    if present { record = fs_read_text(state_path) else |_| { "" } }
+    let attempts = fs_exists(walk.absolute(c.root, "var/lib/pax-boot/attempts"))
+    var d = gate.reconcile(installed, file_sha, measured_kernel(c), record, present, attempts)
+    if d.action == "none" {
+        print("rescue: nothing to do")
+        return finish_open(o, 0, "")
+    }
+    if d.action != "reconcile" {
+        print(gate.reconcile_line(d))
+        return finish_open(o, 0, "")
+    }
+    // The latest earlier generation whose pax-kernel has the running kernel.
+    var earlier = txn.kernel_in(c, -1)
+    var g = o.cur.generation - 1
+    while g >= 0 && earlier.name == "" {
+        let p = txn.kernel_in(c, g)
+        if p.name == "pax-kernel" && p.version == d.version {
+            for r in p.recs {
+                if r.kind == "file" &&
+                    r.path == "usr/lib/pax/kernel/{p.version}/pax" &&
+                    r.sha256 == d.sha {
+                    earlier = copy p
+                }
+            }
+        }
+        g -= 1
+    }
+    if earlier.name == "" {
+        d.action = "no-earlier-manifest"
+        print(gate.reconcile_line(d))
+        return finish_open(o, 0, "")
+    }
+    let rel = "{txn.reserve()}/{earlier.digest}.payload"
+    let (why, length, digest) = reserve_stages(c, rel, earlier)
+    if why != "" {
+        d.action = why
+        print(gate.reconcile_line(d))
+        return finish_open(o, 0, "")
+    }
+    var back = copy earlier
+    back.reason = reason
+    back.payload = walk.absolute(c.root, rel)
+    back.payload_length = length
+    back.payload_sha256 = digest
+    var news = List[txn.Pkg]()
+    for p in o.pkgs {
+        if p.name == "pax-kernel" { (mut news).push(copy back) } else { (mut news).push(copy p) }
+    }
+    let plan = txn.plan(c, o.g, o.pkgs, news, List[str]())
+    var denied = plan.error
+    if denied == "" && c.root.path == "/" {
+        denied = gate.changes(plan.ops)
+        if denied == "" && gate.official_origin(o.g.repository) {
+            denied = gate.network_changes(plan.ops, kernel_of(o.pkgs), kernel_of(news))
+        }
+    }
+    if denied == "" {
+        let done = txn.execute(c, plan, o.g.generation)
+        denied = done.error
+        if denied == "" {
+            print(
+                "rescue: reconciled pax-kernel {installed} to {d.version} at generation {done.generation}: " +
+                    "PAX rolled back the kernel trial (/var/log/pax-boot.log)",
+            )
+            return finish_open(o, 0, "")
+        }
+    }
+    d.action = "transaction {denied}"
+    print(gate.reconcile_line(d))
+    finish_open(o, 0, "")
+}
+
 fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     let c = open_root(opts, fp, "rescue")
     if c.root.error != "" { return fail(c.root.error) }
@@ -1541,10 +1667,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     let pend = txn.pending(c)
     if pend.error != "" { return finish_open(o, 9, pend.error) }
     let waiting = pend.name
-    if waiting == "" {
-        print("rescue: nothing to do")
-        return finish_open(o, 0, "")
-    }
+    if waiting == "" { return reconcile_kernel(o, c) }
     if text.contains(waiting, ",") {
         return finish_open(o, 9, "rescue-ambiguous-generation (transactions {waiting})")
     }
