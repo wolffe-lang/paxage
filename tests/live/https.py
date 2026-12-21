@@ -80,7 +80,7 @@ UFIRST = {'u-new-dep': ('install brush=1-1', {'brush': ('1-1', 'explicit')}, ['b
           'u-provided': ('install slate', {'slate': ('1-1', 'explicit')}, ['slate-1-1']),
           'u-reason': ('install pad', {'felt': ('1-1', 'dependency'), 'pad': ('1-1', 'explicit')}, ['felt-1-1', 'pad-1-1']),
           'u-no-downgrade': ('install chart=1-1', {'chart': ('1-1', 'explicit')}, ['chart-1-1']),
-          'u-all-replace': ('install loom=1-1 spool', {'loom': ('1-1', 'explicit'), 'spool': ('1-1', 'explicit')},
+          'u-all-replace': ('install loom=1-1', {'loom': ('1-1', 'explicit'), 'spool': ('1-1', 'dependency')},
                             ['loom-1-1', 'spool-1-1'])}
 U_FIRST = ('install paper=1-1 ink=1-1', OLD, ['ink-1-1', 'paper-1-1'])
 
@@ -366,11 +366,11 @@ def upgrade_universe(ct):
     paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, F['PAPER'])})
     first = [paper, pkg('ink', '1-1'), pkg('pad', '1-1', ct.dep('felt')), pkg('felt', '1-1'), pkg('easel', '1-1'),
              pkg('brush', '1-1'), pkg('slate', '1-1', provides=[('chalk', '1-1')]), pkg('lamp', '1-1'),
-             pkg('chart', '1-1'), pkg('stamp', '1-1'), pkg('loom', '1-1'), pkg('spool', '1-1')]
+             pkg('chart', '1-1'), pkg('stamp', '1-1'), pkg('loom', '1-1', ct.dep('spool')), pkg('spool', '1-1')]
     second = [p for p in first if (p.name, p.version) != ('chart', '1-1')] + [
         pkg('paper', '1-2'), pkg('ink', '1-2', ct.dep('paper', '>=', '1-2')), pkg('felt', '1-2'),
         pkg('easel', '1-2', ct.dep('felt', '>=', '1-2')), pkg('brush', '1-2', ct.dep('glue')), pkg('glue', '1-1'),
-        pkg('chart', '1-0'), pkg('stamp', '1-2', features=('future',)),
+        pkg('chart', '0.9-1'), pkg('stamp', '1-2', features=('future',)),
         pkg('loom', '1-2', ct.dep('reel')), pkg('reel', '1-1', replaces=[ct.dep('spool')])]
     return first, second
 
