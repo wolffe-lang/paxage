@@ -15,6 +15,7 @@ use model
 use payload
 use setid as setid_rule
 use staging
+use packing
 use version
 use std.str as text
 use std.list as list
@@ -1185,6 +1186,154 @@ fn backup_one(c: Ctx, t: str, o: intent.Op) -> str {
     e
 }
 
+// ------------------------------------------------------------------ the kernel reserve
+
+/// The reserve of the outgoing kernel package: one payload, packed from that package's manifest records and its
+/// kernel file's backup, named by the manifest's digest. Reconciliation after a failed kernel trial stages it.
+pub fn reserve() -> str { "{state()}/kernel-reserve" }
+
+/// Generation n's database, read as the immutable record it is.
+fn generation_db(c: Ctx, n: int) -> db.Db {
+    var out = db.parse(read_rel(c, "{state()}/generations/{n}/db.pxg", 1048576))
+    if out.error == "" && out.generation != n { out.error = "database-invalid generation {n}" }
+    out
+}
+
+/// Generation n's installed pax-kernel, or a package with no name.
+pub fn kernel_in(c: Ctx, n: int) -> Pkg {
+    var none = decode(List[byte](), "")
+    none.name = ""
+    if n < 0 { return none }
+    let g = generation_db(c, n)
+    if g.error != "" { return none }
+    for p in installed(c, g) {
+        if p.name == "pax-kernel" { return copy p }
+    }
+    none
+}
+
+/// Pack the package's records, taking the kernel file's bytes from src and checking them against its record.
+fn pack_reserve(fd: int, src: int, old: Pkg, path: str) -> str {
+    var entries = List[payload.Entry]()
+    for r in old.recs {
+        (mut entries).push(payload.Entry {
+            path: r.path,
+            kind: r.kind,
+            mode: r.mode,
+            owner: r.owner,
+            group: r.group,
+            length: r.length,
+            hash: r.sha256,
+            target: r.target,
+            offset: 0,
+        })
+    }
+    payload.ordered(mut entries)
+    var sink = packing.writer_start(fd, payload.package_profile())
+    var buffer = List[byte]()
+    for e in entries {
+        var error = packing.writer_begin(mut sink, packing.Header {
+            path: e.path,
+            kind: e.kind,
+            mode: e.mode,
+            length: e.length,
+            target: e.target,
+            epoch: 0,
+        })
+        if error != "" { return error }
+        if e.path == path {
+            var done = 0
+            var st = sha2.new256()
+            while done < e.length {
+                var n = e.length - done
+                if n > 65536 { n = 65536 }
+                let got = payload.read_into(src, mut buffer, n) else |_| { return "reserve-read" }
+                if got == 0 { return "reserve-read" }
+                done += got
+                sha2.update256(mut st, buffer)
+                error = packing.writer_data(mut sink, buffer)
+                if error != "" { return error }
+            }
+            if sha2.to_hex(sha2.final256(take st)) != e.hash { return "reserve-digest" }
+        }
+        error = packing.writer_end(mut sink)
+        if error != "" { return error }
+    }
+    packing.writer_finish(mut sink)
+}
+
+/// When the transaction deletes the outgoing pax-kernel's kernel file, pack that package from the file's backup
+/// into the reserve, synced, before the backup may go. Returns the reserve's name ("" when there is nothing to
+/// keep) and the error. Packing again after a cut writes the same bytes.
+fn keep_reserve(c: Ctx, t: str) -> (str, str) {
+    let it = intent.parse(read_rel(c, "{tx_rel(t)}/intent", 16777216))
+    if it.error != "" { return ("", "") }
+    let old = kernel_in(c, it.from)
+    if old.name == "" { return ("", "") }
+    let path = "usr/lib/pax/kernel/{old.version}/pax"
+    var index = -1
+    for o in it.ops {
+        if o.action == "delete" && o.path == path && o.backup { index = o.index }
+    }
+    if index < 0 { return ("", "") }
+    var found = false
+    for r in old.recs {
+        if r.kind == "file" && r.path != path { return ("", "") }
+        if r.path == path && r.kind == "file" { found = true }
+    }
+    if !found { return ("", "") }
+    let sd = walk.dir(c.root, state())
+    if sd.error != "" { return ("", sd.error) }
+    var e = mkdir_in(sd, "kernel-reserve")
+    if text.starts_with(e, "exists ") { e = "" }
+    if e == "" { e = walk.sync(sd) }
+    walk.close(sd)
+    if e != "" { return ("", e) }
+    let rd = walk.dir(c.root, reserve())
+    if rd.error != "" { return ("", rd.error) }
+    let name = "{old.digest}.payload"
+    // Already written and synced before a cut later in this cleanup: the backup may be gone by now.
+    let have = walk.names(rd)
+    for n in have.list {
+        if n == name { walk.close(rd); return (name, "") }
+    }
+    e = remove_name(rd, "{name}.tmp")
+    if e != "" { walk.close(rd); return ("", e) }
+    let bd = walk.dir(c.root, "{tx_rel(t)}/backup")
+    if bd.error != "" { walk.close(rd); return ("", if walk.missing(bd) then "" else bd.error) }
+    let src = fs_open_at(bd.fd, "{index}", 21, 0) else |_| { -1 }
+    walk.close(bd)
+    if src < 0 { walk.close(rd); return ("", "reserve-backup {index}") }
+    let fd = fs_open_at(rd.fd, "{name}.tmp", 20, 384) else |_| { -1 }
+    if fd < 0 {
+        fs_close(src) else |_| {}
+        walk.close(rd)
+        return ("", "reserve-create {name}")
+    }
+    e = pack_reserve(fd, src, old, path)
+    if e == "" { fs_sync(fd) else |_| { e = "reserve-sync {name}" } }
+    fs_close(fd) else |_| { e = "reserve-close {name}" }
+    fs_close(src) else |_| {}
+    if e == "" { e = walk.rename(c.root, rd, "{name}.tmp", name) }
+    if e == "" { e = walk.sync(rd) }
+    walk.close(rd)
+    (name, e)
+}
+
+/// Remove every reserve but `keep`, then sync the directory.
+fn prune_reserve(c: Ctx, keep: str) -> str {
+    let rd = walk.dir(c.root, reserve())
+    if rd.error != "" { return rd.error }
+    let names = walk.names(rd)
+    var e = names.error
+    for n in names.list {
+        if e == "" && n != keep { e = remove_name(rd, n) }
+    }
+    if e == "" { e = walk.sync(rd) }
+    walk.close(rd)
+    e
+}
+
 // ------------------------------------------------------------------ cleanup and undo
 
 /// Remove a transaction's directory contents and the directory itself (X6 finish).
@@ -1193,7 +1342,12 @@ fn cleanup(c: Ctx, t: str, prefix: str) -> str {
     if td.error != "" {
         if !walk.missing(td) { return td.error }
     } else {
-        var e = walk.remove_tree(td, "backup")
+        // The backup is the only other copy of a replaced kernel: keep it as the reserve first.
+        let (kept, kept_error) = keep_reserve(c, t)
+        var e = step(c, "{prefix}cleanup:reserve", "", kept_error)
+        if e == "" && kept != "" { e = prune_reserve(c, kept) }
+        e = step(c, "{prefix}cleanup:reserve-prune", "", e)
+        if e == "" { e = walk.remove_tree(td, "backup") }
         if e == "" { e = walk.sync(td) }
         e = step(c, "{prefix}cleanup:backup", "", e)
         if e == "" { e = walk.remove_tree(td, "stage") }
