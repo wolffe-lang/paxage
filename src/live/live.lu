@@ -400,6 +400,49 @@ pub fn network_changes(ops: List[intent.Op], old: KernelSide, new: KernelSide) -
     ""
 }
 
+/// pax-boot's version-1 state record, as reconciliation reads it (PAX BOOT.md,
+/// "Reading the boot state record"): the restored default, the rejected kernel,
+/// an open trial and a pending menu.
+pub struct BootState {
+    default_version: str,
+    default_sha: str,
+    failed: str,
+    trial: str,
+    pending: str,
+}
+
+/// The record's fields, or why it is not read: `state-version` when the first
+/// line is not `pax-boot-state 1`, `state-malformed` when the thirteen declared
+/// lines are not there in order.
+pub fn boot_state(record: str) -> (BootState, str) {
+    (BootState { default_version: "", default_sha: "", failed: "", trial: "", pending: "" }, "")
+}
+
+/// Reconciliation's decision (R-1221-kernel-reconcile): `none`, `reconcile`, or
+/// a decline reason; the version and digest to restore, and the line to print.
+pub struct Reconcile {
+    action: str,
+    version: str,
+    sha: str,
+}
+
+/// Decide from the installed pax-kernel's version and kernel digest, the running
+/// kernel's measured digest, the state record (when present) and whether
+/// pax-boot's attempts file is still there.
+pub fn reconcile(
+    installed: str,
+    file_sha: str,
+    running: str,
+    record: str,
+    present: bool,
+    attempts: bool,
+) -> Reconcile {
+    Reconcile { action: "none", version: "", sha: "" }
+}
+
+/// The one line a decline prints, or "" for none and reconcile.
+pub fn reconcile_line(r: Reconcile) -> str { "" }
+
 /// One installed package as the live install guard compares it.
 pub struct Held {
     name: str,

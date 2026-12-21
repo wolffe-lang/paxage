@@ -143,6 +143,7 @@ fn main() -> int {
     if !held_rows() { ok = false }
     if !upgrade_rows() { ok = false }
     if !kernel_rows() { ok = false }
+    if !reconcile_rows() { ok = false }
     if ok { 0 } else { 1 }
 }
 
@@ -484,5 +485,142 @@ fn kernel_rows() -> bool {
     ) {
         ok = false
     }
+    ok
+}
+
+fn hex(c: str) -> str {
+    var out = ""
+    for _i in 0..64 { out = "{out}{c}" }
+    out
+}
+
+/// A version-1 record with the given default, confirmed, trial, failed and pending.
+fn record(dv: str, ds: str, confirmed: str, trial: str, failed: str, pending: str) -> str {
+    let e = hex("e")
+    "pax-boot-state 1\ngeneration 7\ndefault {dv} {ds} /boot/pax-{dv}\nprevious - - -\nrescue - - -\n" +
+        "confirmed {confirmed}\ntrial {trial}\nfailed {failed}\nefi {e}\nbios {e}\nconf {e}\npending {pending}\n" +
+        "cmdline root=PARTUUID=x rootfstype=ext3 rw\n"
+}
+
+fn decided(r: live.Reconcile, action: str, version: str, sha: str) -> bool {
+    r.action == action && r.version == version && r.sha == sha
+}
+
+fn reconcile_rows() -> bool {
+    var ok = true
+    let a = hex("a")
+    let b = hex("b")
+    let c = hex("c")
+    let back = record("1-1", a, a, "-", b, "-")
+    let rolled = live.reconcile("2-1", b, a, back, true, false)
+    if !row(decided(rolled, "reconcile", "1-1", a), "LIVE-reconcile-rollback") { ok = false }
+    let unconfirmed = live.reconcile("2-1", b, a, record("1-1", a, "-", "-", b, "-"), true, false)
+    if !row(decided(unconfirmed, "reconcile", "1-1", a), "LIVE-reconcile-unconfirmed") {
+        ok = false
+    }
+    if !row(
+        decided(live.reconcile("2-1", b, b, back, true, false), "none", "", ""),
+        "LIVE-reconcile-in-step",
+    ) {
+        ok = false
+    }
+    if !row(
+        decided(live.reconcile("", "", a, back, true, false), "none", "", ""),
+        "LIVE-reconcile-no-kernel",
+    ) {
+        ok = false
+    }
+    if !row(
+        decided(live.reconcile("2-1", b, a, "", false, false), "none", "", ""),
+        "LIVE-reconcile-no-record",
+    ) {
+        ok = false
+    }
+    let armed = record("1-1", a, a, "-", "-", "-")
+    if !row(
+        decided(live.reconcile("2-1", b, a, armed, true, false), "none", "", ""),
+        "LIVE-reconcile-not-failed",
+    ) {
+        ok = false
+    }
+    if !row(
+        decided(live.reconcile("2-1", b, a, back, true, true), "none", "", ""),
+        "LIVE-reconcile-attempts",
+    ) {
+        ok = false
+    }
+    let open = record("1-1", a, a, b, b, "-")
+    if !row(
+        decided(live.reconcile("2-1", b, a, open, true, false), "none", "", ""),
+        "LIVE-reconcile-trial-open",
+    ) {
+        ok = false
+    }
+    let menu = record("1-1", a, a, "-", b, c)
+    if !row(
+        decided(live.reconcile("2-1", b, a, menu, true, false), "none", "", ""),
+        "LIVE-reconcile-pending-menu",
+    ) {
+        ok = false
+    }
+    let bad = record("2/1", a, a, "-", b, "-")
+    if !row(
+        decided(live.reconcile("2-1", b, a, bad, true, false), "none", "", ""),
+        "LIVE-reconcile-bad-name",
+    ) {
+        ok = false
+    }
+    let blind = live.reconcile("2-1", b, "none", back, true, false)
+    if !row(decided(blind, "kernel-unmeasured", "1-1", ""), "LIVE-reconcile-unmeasured") {
+        ok = false
+    }
+    let other = live.reconcile("2-1", b, c, back, true, false)
+    if !row(decided(other, "running-not-default", "1-1", ""), "LIVE-reconcile-not-default") {
+        ok = false
+    }
+    let two = "pax-boot-state 2\n" + back.replace("pax-boot-state 1\n", "")
+    if !row(
+        decided(live.reconcile("2-1", b, a, two, true, false), "state-version", "", ""),
+        "LIVE-reconcile-version",
+    ) {
+        ok = false
+    }
+    if !row(
+        decided(live.reconcile("2-1", b, b, two, true, false), "none", "", ""),
+        "LIVE-reconcile-version-in-step",
+    ) {
+        ok = false
+    }
+    let short = back.replace("previous - - -\n", "")
+    if !row(
+        decided(live.reconcile("2-1", b, a, short, true, false), "state-malformed", "", ""),
+        "LIVE-reconcile-malformed",
+    ) {
+        ok = false
+    }
+    let swapped = back.replace("trial -\nfailed {b}\n", "failed {b}\ntrial -\n")
+    if !row(
+        decided(live.reconcile("2-1", b, a, swapped, true, false), "state-malformed", "", ""),
+        "LIVE-reconcile-order",
+    ) {
+        ok = false
+    }
+    let missing = live.Reconcile { action: "no-reserve", version: "1-1", sha: "" }
+    if !row(
+        live.reconcile_line(missing) ==
+            "rescue: kernel not reconciled: no-reserve; at the maintenance prompt run: install pax-kernel=1-1",
+        "LIVE-reconcile-line",
+    ) {
+        ok = false
+    }
+    let unread = live.Reconcile { action: "state-version", version: "", sha: "" }
+    if !row(
+        live.reconcile_line(unread) == "rescue: kernel not reconciled: state-version",
+        "LIVE-reconcile-line-bare",
+    ) {
+        ok = false
+    }
+    let quiet = live.Reconcile { action: "none", version: "", sha: "" }
+    if !row(live.reconcile_line(quiet) == "", "LIVE-reconcile-line-none") { ok = false }
     ok
 }
