@@ -17,7 +17,10 @@ conflicts, holds and at most one version per `(name, arch, slot)`. It retains ea
 installed slot unless a selected package explicitly replaces the named old
 package. Replacement is a proposed named removal, not deletion or overwrite: an installed
 target cannot remain selected alongside its replacing package. Holds therefore
-prevent such a replacement. Optional dependencies do not
+prevent such a replacement, and so does a want for the replaced name unless the
+replacing package also provides it. Install and upgrade pass every explicitly
+installed package as a want (CLI C13), so no plan replaces one; a live upgrade
+names such a replacement when it refuses (TRANSACTIONS X1). Optional dependencies do not
 extend the hard closure. A package from another architecture cannot be selected;
 multiple explicit ABI slots of the target architecture may coexist.
 

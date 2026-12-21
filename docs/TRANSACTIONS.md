@@ -46,11 +46,20 @@ journal again after transfer. HTTPS plans cannot change the image trust inputs,
 network settings or kernel tree. Recovery, status, verify and remove need no
 connection. Live `upgrade NAME...` moves each named package, an installed
 package's own name, to its newest readable version strictly newer than the
-installed one and holds every other package exactly; a plan that needs a held
-package to change refuses `live-root-held NAME` and says `upgrade all` would
-move it too. `upgrade all` moves every package in one generation and refuses
-`live-root-held NAME` when its plan would remove or replace an installed
-package. A bare `upgrade`, or `all` beside a name, refuses
+installed one and holds every other package exactly. A plan that needs a held
+package to change refuses `live-root-held NAME`. Before that it prints
+`R replaces NAME` when a package R of the unheld plan replaces NAME; otherwise
+`upgrade all would move NAME too`, only when `upgrade all` would go on at its
+plan; otherwise nothing. `upgrade all` moves every package in one generation and
+refuses `live-root-held NAME` when its plan would remove or replace an installed
+package, first printing `R replaces NAME` when a package R of the plan replaces
+it. An explicitly installed package is a request, so no plan replaces it (SOLVER
+S1). When a readable package replaces an explicitly installed one, `upgrade all`
+solves once more without that request and with no holds; if that plan replaces
+it, `upgrade all` refuses the same way, `R replaces NAME` and then
+`live-root-held NAME`. A named upgrade with no plan, held or unheld, refuses the
+same way when that second solve finds such a replacement, instead of
+`unsatisfiable`. A bare `upgrade`, or `all` beside a name, refuses
 `live-root-upgrade-usage` (exit 2), and a word that is not an installed
 package's own name refuses `not-installed NAME`, both before any request. `all`
 is reserved there. Live `autoremove` and `trust reset` remain unavailable.
