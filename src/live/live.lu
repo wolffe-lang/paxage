@@ -497,8 +497,7 @@ pub fn reconcile(
         s.pending != "-" ||
         attempts ||
         s.failed != file_sha ||
-        s.default_sha == file_sha ||
-        !kernel_name(s.default_version) {
+        s.default_sha == file_sha {
         return r
     }
     r.version = s.default_version
