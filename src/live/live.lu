@@ -502,10 +502,6 @@ pub fn reconcile(
         return r
     }
     r.version = s.default_version
-    if !measured {
-        r.action = "kernel-unmeasured"
-        return r
-    }
     if running != s.default_sha {
         r.action = "running-not-default"
         return r
