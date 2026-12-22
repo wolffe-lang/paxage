@@ -140,6 +140,7 @@ fn main() -> int {
     ] {
         if !row(!live.official_origin(other), "LIVE-not-official-{other}") { ok = false }
     }
+    if !replace_rows() { ok = false }
     if !held_rows() { ok = false }
     if !upgrade_rows() { ok = false }
     if !kernel_rows() { ok = false }
@@ -275,6 +276,69 @@ fn words(a: str, b: str) -> List[str] {
     if a != "" { (mut out).push(a) }
     if b != "" { (mut out).push(b) }
     out
+}
+
+fn pairs(replacer: str, replaced: str) -> List[live.Pair] {
+    var out = List[live.Pair]()
+    (mut out).push(live.Pair { replacer, replaced })
+    out
+}
+
+/// Naming the package that replaces an installed one, and what upgrade NAME says
+/// before it refuses a held package.
+fn replace_rows() -> bool {
+    var ok = true
+    var before = held("loom", "1-1", "aa", "explicit")
+    (mut before).push(live.Held { name: "spool", version: "1-1", digest: "bb", reason: "explicit" })
+    var after = held("loom", "1-2", "cc", "explicit")
+    (mut after).push(live.Held { name: "reel", version: "1-1", digest: "dd", reason: "dependency" })
+    if !row(
+        live.replacer("spool", after, pairs("reel", "spool")) == "reel",
+        "LIVE-replacer-found",
+    ) {
+        ok = false
+    }
+    if !row(
+        live.replacer("spool", held("loom", "1-2", "cc", "explicit"), pairs("reel", "spool")) == "",
+        "LIVE-replacer-absent",
+    ) {
+        ok = false
+    }
+    if !row(live.replacer("spool", after, pairs("reel", "thread")) == "", "LIVE-replacer-other") {
+        ok = false
+    }
+    let found = live.explicit_replaced(before, after, pairs("reel", "spool"))
+    if !row(found.replacer == "reel" && found.replaced == "spool", "LIVE-explicit-replaced") {
+        ok = false
+    }
+    var dependency = held("loom", "1-1", "aa", "explicit")
+    (mut dependency).push(live.
+        Held { name: "spool", version: "1-1", digest: "bb", reason: "dependency" })
+    let none = live.explicit_replaced(dependency, after, pairs("reel", "spool"))
+    if !row(none.replaced == "", "LIVE-explicit-replaced-dependency") { ok = false }
+    var kept = copy after
+    (mut kept).push(live.Held { name: "spool", version: "1-1", digest: "bb", reason: "explicit" })
+    let stays = live.explicit_replaced(before, kept, pairs("reel", "spool"))
+    if !row(stays.replaced == "", "LIVE-explicit-replaced-kept") { ok = false }
+    var two = pairs("reel", "spool")
+    (mut two).push(live.Pair { replacer: "warp", replaced: "loom" })
+    var only = held("reel", "1-1", "dd", "dependency")
+    (mut only).push(live.Held { name: "warp", version: "1-1", digest: "ee", reason: "dependency" })
+    let first = live.explicit_replaced(before, only, two)
+    if !row(first.replacer == "warp" && first.replaced == "loom", "LIVE-explicit-replaced-first") {
+        ok = false
+    }
+    if !row(live.advice("spool", "reel", false) == "reel replaces spool", "LIVE-advice-replaced") {
+        ok = false
+    }
+    if !row(
+        live.advice("felt", "", true) == "upgrade all would move felt too",
+        "LIVE-advice-moved",
+    ) {
+        ok = false
+    }
+    if !row(live.advice("felt", "", false) == "", "LIVE-advice-whole-refuses") { ok = false }
+    ok
 }
 
 /// A live-root upgrade's words and the packages a whole upgrade may not drop.

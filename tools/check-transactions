@@ -1382,6 +1382,44 @@ def upgrade_modified(r):
         r.repo.publish(universe())
 
 
+@row('upgrade-explicit-replaced-kept')
+def upgrade_explicit_replaced_kept(r):
+    # An explicitly installed package is a request, which a package that only replaces it cannot meet (CLI C13,
+    # SOLVER S1). So when loom's newer version needs reel and reel replaces an explicit spool, a whole upgrade keeps
+    # loom and spool, and reports the pair a second solve without spool's request finds.
+    first = [simple('loom'), simple('spool')]
+    reel = simple('reel')
+    reel.replaces = [dep('spool')]
+    r.repo.publish(universe() + first)
+    try:
+        root = r.ready('upgrade-explicit-replaced', 'loom spool')
+        r.repo.publish(universe() + first + [simple('loom', '2-1', requires=[dep('reel')]), reel])
+        exactly(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-explicit-replaced-reported', 0,
+                stdout='held-back spool: reel replaces spool, which was installed explicitly\n'
+                       'upgrade ok nothing to do\n')
+        check(installed(root) == {'loom': ('1-1', 'explicit'), 'spool': ('1-1', 'explicit')},
+              'upgrade-explicit-replaced-kept', json.dumps(status(root)))
+    finally:
+        r.repo.publish(universe())
+
+
+@row('upgrade-explicit-replacer-unchosen')
+def upgrade_explicit_replacer_unchosen(r):
+    # reel replaces the explicit spool, but nothing needs reel and the installed spool sorts before it, so even the
+    # second solve keeps spool: upgrade reports nothing.
+    first = [simple('loom'), simple('spool')]
+    reel = simple('reel', '0.5-1')
+    reel.replaces = [dep('spool')]
+    r.repo.publish(universe() + first)
+    try:
+        root = r.ready('upgrade-replacer-unchosen', 'loom spool')
+        r.repo.publish(universe() + first + [reel])
+        exactly(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-explicit-replacer-unchosen', 0,
+                stdout='upgrade ok nothing to do\n')
+    finally:
+        r.repo.publish(universe())
+
+
 @row('config-upstream-unchanged-kept')
 def config_kept(r):
     # alpha 1-2 changes the program and keeps the packaged config bytes (N == B).
@@ -1630,9 +1668,12 @@ def upgrade_synthetic_replace(r):
     try:
         root = r.ready('upgrade-replace', 'loom')
         r.repo.publish(universe() + first + [simple('loom', '2-1', requires=[dep('reel')]), reel])
-        ok(pxg('upgrade', '--root', root, '--now', NOW), 'upgrade-synthetic-replace-run', last='upgrade ok generation=2')
+        p = pxg('upgrade', '--root', root, '--now', NOW)
+        ok(p, 'upgrade-synthetic-replace-run', last='upgrade ok generation=2')
         check(installed(root) == {'loom': ('2-1', 'explicit'), 'reel': ('1-1', 'dependency')},
               'upgrade-synthetic-replace', json.dumps(status(root)))
+        # spool was a dependency, so the plan itself replaced it and there is nothing to report.
+        check('held-back' not in p.stdout, 'upgrade-synthetic-replace-unreported', p.stdout)
     finally:
         r.repo.publish(universe())
 

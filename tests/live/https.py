@@ -36,6 +36,7 @@ REFUSALS = {'bad-pin': 'live-root-anchor', 'linked-pin': 'live-root-anchor',
             'other-origin': 'live-root-repository'}
 CASES = ['enroll', *REFUSALS, 'install', 'drop', 'stale', 'replay', 'wrong-peer', 'altered', 'policy', 'pinned-override', 'unsafe-ca',
          'bystander', 'held', 'new-dep', 'named-bare', 'named-exact', 'reason',
+         'u-all-explicit', 'u-named-explicit', 'u-named-replace', 'u-held-whole-refuses',
          'u-one', 'u-new-dep', 'u-held', 'u-noop', 'u-not-installed', 'u-provided', 'u-reason',
          'u-no-downgrade', 'u-all', 'u-all-atomic', 'u-all-dry', 'u-all-idle', 'u-bare', 'u-reboot',
          'u-several', 'u-mixed', 'u-all-replace', 'k-upgrade', 'k-all', 'k-first', 'k-remove', 'k-other']
@@ -80,13 +81,22 @@ UFIRST = {'u-new-dep': ('install brush=1-1', {'brush': ('1-1', 'explicit')}, ['b
           'u-reason': ('install pad', {'felt': ('1-1', 'dependency'), 'pad': ('1-1', 'explicit')}, ['felt-1-1', 'pad-1-1']),
           'u-no-downgrade': ('install chart=1-1', {'chart': ('1-1', 'explicit')}, ['chart-1-1']),
           'u-all-replace': ('install loom=1-1', {'loom': ('1-1', 'explicit'), 'spool': ('1-1', 'dependency')},
-                            ['loom-1-1', 'spool-1-1'])}
+                            ['loom-1-1', 'spool-1-1']),
+          'u-all-explicit': ('install loom=1-1 spool', {'loom': ('1-1', 'explicit'), 'spool': ('1-1', 'explicit')},
+                             ['loom-1-1', 'spool-1-1']),
+          'u-held-whole-refuses': ('install easel=1-1 pad loom=1-1 spool',
+                                   {'easel': ('1-1', 'explicit'), 'felt': ('1-1', 'dependency'),
+                                    'loom': ('1-1', 'explicit'), 'pad': ('1-1', 'explicit'),
+                                    'spool': ('1-1', 'explicit')},
+                                   ['easel-1-1', 'felt-1-1', 'loom-1-1', 'pad-1-1', 'spool-1-1'])}
+UFIRST['u-named-explicit'] = UFIRST['u-all-explicit']
+UFIRST['u-named-replace'] = UFIRST['u-all-replace']
 U_FIRST = ('install paper=1-1 ink=1-1', OLD, ['ink-1-1', 'paper-1-1'])
 
 
-def step(command, code, receipt, generation, packages, fetched=None, also=(), quiet=False, alter=False):
+def step(command, code, receipt, generation, packages, fetched=None, also=(), quiet=False, alter=False, never=()):
     return SimpleNamespace(command=command, code=code, receipt=receipt, generation=generation, packages=packages,
-                           fetched=fetched, also=also, quiet=quiet, alter=alter)
+                           fetched=fetched, also=also, quiet=quiet, alter=alter, never=never)
 
 
 ALL_OK = step(WHOLE, 0, 'upgrade ok generation=2', 2, NEW, ['ink-1-2', 'paper-1-2'])
@@ -127,7 +137,18 @@ UPGRADE = {
     'u-bare': [step('upgrade', 2, USAGE, 1, OLD, [], quiet=True)],
     'u-several': [step('upgrade paper ink', 0, 'upgrade ok generation=2', 2, NEW, ['ink-1-2', 'paper-1-2'])],
     'u-mixed': [step(WHOLE + ' paper', 2, USAGE, 1, OLD, [], quiet=True)],
-    'u-all-replace': [step(WHOLE, 1, 'paxage: live-root-held spool', 1, UFIRST['u-all-replace'][1], [])],
+    'u-all-replace': [step(WHOLE, 1, 'paxage: live-root-held spool', 1, UFIRST['u-all-replace'][1], [],
+                           also=('reel replaces spool',))],
+    # spool installed explicitly: the plan keeps it, and a second solve finds the replacement to name.
+    'u-all-explicit': [step(WHOLE, 1, 'paxage: live-root-held spool', 1, UFIRST['u-all-explicit'][1], [],
+                            also=('reel replaces spool',))],
+    'u-named-explicit': [step('upgrade loom', 1, 'paxage: live-root-held spool', 1, UFIRST['u-named-explicit'][1],
+                              [], also=('reel replaces spool',))],
+    # No advice that points at upgrade all, which would refuse the replacement too.
+    'u-named-replace': [step('upgrade loom', 1, 'paxage: live-root-held spool', 1, UFIRST['u-named-replace'][1], [],
+                             also=('reel replaces spool',), never=('upgrade all would move',))],
+    'u-held-whole-refuses': [step('upgrade easel', 1, 'paxage: live-root-held felt', 1,
+                                  UFIRST['u-held-whole-refuses'][1], [], never=('upgrade all would move',))],
     'u-reboot': [ALL_OK],
 }
 # `all` is reserved on the live root: a package named all is reached by install all=VERSION.
@@ -271,6 +292,8 @@ def upgraded(con, case, server, newer):
         need(code == s.code and len(hits) == 1, f'{s.command}: expected {s.code} {s.receipt}, got {code} {lines[-6:]}')
         for text in s.also:
             need(any(text in line for line in lines if line != s.command), f'{s.command}: no line with {text!r}')
+        for text in s.never:
+            need(not any(text in line for line in lines if line != s.command), f'{s.command}: a line with {text!r}')
         state = report(con)
         need(state == (s.generation, s.packages), f'{s.command}: unexpected packages {state}')
         moved = payloads(server, start)

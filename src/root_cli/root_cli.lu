@@ -794,6 +794,11 @@ fn unreadable(o: Open, u: Universe, n: model.Need) -> bool {
 /// Can p stand in for the installed q: another version in q's slot, or a package replacing q?
 fn stands_in(p: model.Package, q: model.Package) -> bool {
     if p.name == q.name && p.arch == q.arch && p.slot == q.slot { return true }
+    replaces(p, q)
+}
+
+/// Does p name the installed q in its replaces, with a range that admits q's version?
+fn replaces(p: model.Package, q: model.Package) -> bool {
     for r in p.replaces {
         let named = q.name == r.name && q.arch == r.arch && q.slot == r.slot
         if named && constraint(q.version, r) { return true }
@@ -929,16 +934,17 @@ fn resolve(
 fn pkg_less(a: txn.Pkg, b: txn.Pkg) -> bool { version.lexical(a.name, b.name) < 0 }
 
 /// The first held package, by name, that the request would change if nothing
-/// were held, or "" when an unheld solve fails too or changes none of them.
+/// were held, with the package of that unheld plan that replaces it, if one does;
+/// an empty pair when an unheld solve fails too or changes none of them.
 fn held_blocker(
     o: Open,
     u: Universe,
     wants: List[model.Need],
     explicit: List[str],
     holds: List[str],
-) -> str {
+) -> gate.Pair {
     let free = resolve(o, u, wants, explicit, List[str]())
-    if free.error != "" { return "" }
+    if free.error != "" { return gate.Pair { replacer: "", replaced: "" } }
     var first = ""
     for p in o.pkgs {
         var held = false
@@ -950,7 +956,71 @@ fn held_blocker(
         }
         if !same && (first == "" || version.lexical(p.name, first) < 0) { first = p.name }
     }
-    first
+    if first == "" { return gate.Pair { replacer: "", replaced: "" } }
+    let by = gate.replacer(first, held_of(free.pkgs), replace_pairs(o, free.pkgs))
+    gate.Pair { replacer: by, replaced: first }
+}
+
+/// Each package of a plan with each installed package it replaces.
+fn replace_pairs(o: Open, news: List[txn.Pkg]) -> List[gate.Pair] {
+    var out = List[gate.Pair]()
+    for r in news {
+        for p in o.pkgs {
+            if r.name != p.name && replaces(r.model, p.model) {
+                (mut out).push(gate.Pair { replacer: r.name, replaced: p.name })
+            }
+        }
+    }
+    out
+}
+
+/// The second solve: the request without the wants of explicitly installed
+/// packages that a readable package replaces, and without holds, so that a
+/// replacing package may discharge their slots as for any other installed package.
+/// Returns the first explicit package that plan replaces, with its replacer; an
+/// empty pair, with no solve, when no readable package replaces an explicit one.
+fn explicit_replacement(
+    o: Open,
+    u: Universe,
+    wants: List[model.Need],
+    explicit: List[str],
+) -> gate.Pair {
+    let none = gate.Pair { replacer: "", replaced: "" }
+    var demoted = List[str]()
+    for p in o.pkgs {
+        if p.reason != "explicit" { continue }
+        var replaceable = false
+        for q in u.pkgs { if q.name != p.name && replaces(q.model, p.model) { replaceable = true } }
+        if replaceable { (mut demoted).push(p.name) }
+    }
+    if demoted.len == 0 { return none }
+    var rest = List[model.Need]()
+    for w in wants {
+        var drop = false
+        if w.op == "any" { for d in demoted { if d == w.name { drop = true } } }
+        if !drop { (mut rest).push(copy w) }
+    }
+    let second = resolve(o, u, rest, explicit, List[str]())
+    if second.error != "" { return none }
+    gate.explicit_replaced(held_of(o.pkgs), held_of(second.pkgs), replace_pairs(o, second.pkgs))
+}
+
+/// Whether a live upgrade all would go on at its plan: it solves, drops no
+/// package and replaces no explicit package on a second solve.
+fn whole_goes_on(o: Open, u: Universe) -> bool {
+    var wants = List[model.Need]()
+    var explicit = List[str]()
+    for p in o.pkgs {
+        if p.reason == "explicit" {
+            (mut explicit).push(p.name)
+            (mut wants).push(model.
+                Need { name: p.name, op: "any", version: "", arch: o.g.arch, slot: o.g.slot })
+        }
+    }
+    let plan = resolve(o, u, wants, explicit, List[str]())
+    if plan.error != "" { return false }
+    if gate.dropped(held_of(o.pkgs), held_of(plan.pkgs)) != "" { return false }
+    explicit_replacement(o, u, wants, explicit).replaced == ""
 }
 
 /// The newest readable version of an installed package's name, arch and slot
@@ -1164,18 +1234,41 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         if chosen.error != "" {
             if live && chosen.code == 3 {
                 let blocker = held_blocker(o, u, wants, explicit, holds)
-                if blocker != "" {
-                    if verb == "upgrade" { print("upgrade all would move {blocker} too") }
-                    return finish_open(o, 1, "live-root-held {blocker}")
+                if blocker.replaced != "" {
+                    if verb == "upgrade" {
+                        let whole = blocker.replacer == "" && whole_goes_on(o, u)
+                        let line = gate.advice(blocker.replaced, blocker.replacer, whole)
+                        if line != "" { print(line) }
+                    }
+                    return finish_open(o, 1, "live-root-held {blocker.replaced}")
+                }
+                if verb == "upgrade" {
+                    // Only a replacement of an explicit package could satisfy it: name the pair.
+                    let hidden = explicit_replacement(o, u, wants, explicit)
+                    if hidden.replaced != "" {
+                        print("{hidden.replacer} replaces {hidden.replaced}")
+                        return finish_open(o, 1, "live-root-held {hidden.replaced}")
+                    }
                 }
             }
             return finish_open(o, chosen.code, chosen.error)
         }
         news = chosen.pkgs
         if form == "all" {
-            // A whole upgrade on the live root never removes or replaces a package.
+            // A whole upgrade on the live root never removes or replaces a package,
+            // an explicit one included: a second solve finds a replacement the plan
+            // keeps out only because the package is explicit.
             let gone = gate.dropped(held_of(o.pkgs), held_of(news))
-            if gone != "" { return finish_open(o, 1, "live-root-held {gone}") }
+            if gone != "" {
+                let by = gate.replacer(gone, held_of(news), replace_pairs(o, news))
+                if by != "" { print("{by} replaces {gone}") }
+                return finish_open(o, 1, "live-root-held {gone}")
+            }
+            let hidden = explicit_replacement(o, u, wants, explicit)
+            if hidden.replaced != "" {
+                print("{hidden.replacer} replaces {hidden.replaced}")
+                return finish_open(o, 1, "live-root-held {hidden.replaced}")
+            }
         }
         if live {
             let moved = gate.held_changes(held_of(o.pkgs), held_of(news), requested, movable)
@@ -1189,6 +1282,16 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
                 if named { (mut shown).push(copy q) }
             }
             held_back(shown, u.ignored)
+        }
+        if verb == "upgrade" && !live {
+            // A directory root reports a replacement its explicit packages keep out,
+            // and goes on with the plan.
+            let hidden = explicit_replacement(o, u, wants, explicit)
+            if hidden.replaced != "" {
+                print(
+                    "held-back {hidden.replaced}: {hidden.replacer} replaces {hidden.replaced}, which was installed explicitly",
+                )
+            }
         }
     } else if verb == "remove" {
         if opts.names.len == 0 { return finish_open(o, 2, "remove needs at least one package") }
