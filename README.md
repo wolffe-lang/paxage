@@ -15,10 +15,12 @@ PAX roots now have an explicit device-bound live ordered-ext3 qualification path
 its parser is tested, but guest transactions and the PAX power-cut witness remain
 unverified. Plain ext2 stays refused. The live root `/` requires the PAX boot and recovery
 contract in [Transactions X1](docs/TRANSACTIONS.md), and only an authenticated
-maintenance session may change it. Release 0.4.0 enrolls it against a local
-repository and installs from there. After 0.4.0, and not yet released, the session
-may also enroll it against the exact official HTTPS origin and install from there,
-and an install changes only the packages it was asked to. A new client alone does
+maintenance session may change it. Release 0.5.0 enrolls it against a local
+repository and installs from there, or against the exact official HTTPS origin
+and installs and upgrades from there; an install or upgrade changes only the
+packages it was asked to. Over HTTPS it may also move the signed `pax-kernel`
+package to another version, and after PAX rolls back a failed kernel trial,
+rescue puts the database back on the running kernel. A new client alone does
 not enable this on an older image. The HTTPS transport is experimental. A public repository is available at
 `https://pkg.lupp.us/pax/`; the released 0.2.1 Linux client has fetched, staged and
 installed a package from it into a disposable journalled root. Start with the
@@ -29,24 +31,24 @@ strict Ed25519 verification. Fuzz, growth rows and large-input measurements run
 only on Linux under a 2 GiB cap, never on the Mac.
 The name has not been registered in any package registry.
 
-## Install 0.4.0
+## Install 0.5.0
 
 Release preparation targets macOS arm64 (`aarch64-apple-darwin`) and Linux
 x86-64 (`x86_64-unknown-linux-gnu`). A release workflow creates a **draft**;
-these instructions apply only once `v0.4.0` has been published on the
+these instructions apply only once `v0.5.0` has been published on the
 [release page](https://github.com/wolffe-lang/paxage/releases).
 Other platforms have no prebuilt archive in this release.
 
-Download `paxage-0.4.0-TARGET.tar.gz` and its `.sha256` sidecar into an empty
+Download `paxage-0.5.0-TARGET.tar.gz` and its `.sha256` sidecar into an empty
 directory, replacing `TARGET` with your platform above. Before unpacking, run:
 
 ```sh
 # Linux:
-sha256sum -c paxage-0.4.0-TARGET.tar.gz.sha256
+sha256sum -c paxage-0.5.0-TARGET.tar.gz.sha256
 # macOS:
-shasum -a 256 -c paxage-0.4.0-TARGET.tar.gz.sha256
-tar -xzf paxage-0.4.0-TARGET.tar.gz
-cd paxage-0.4.0-TARGET
+shasum -a 256 -c paxage-0.5.0-TARGET.tar.gz.sha256
+tar -xzf paxage-0.5.0-TARGET.tar.gz
+cd paxage-0.5.0-TARGET
 ./paxage --version
 ```
 
@@ -61,9 +63,12 @@ This release is experimental. Its HTTPS client can read the public repository,
 and it includes the external-signing ceremony verbs. `verify --unowned` reports the
 paths nothing in a root accounts for, and `trust reset` moves a damaged trust state
 aside under the root lock. Its `repo inspect`, `repo attach` and `repo commit` read a
-targets file larger than 16 KiB, which 0.3.0 and earlier refused. On PAX it installs on the live root
-only in an authenticated maintenance boot, from a local repository; there `install NAME` can also upgrade
-other installed packages (see the changelog).
+targets file larger than 16 KiB, which 0.3.0 and earlier refused. On PAX it changes the live root
+only in an authenticated maintenance boot: it installs from a local repository, or installs and upgrades
+(`upgrade NAME...` or `upgrade all`) from the official HTTPS repository, changing only the packages asked
+for. Over HTTPS it can move the signed `pax-kernel` package to another version, and `rescue` puts the
+database back on the running kernel after PAX rolls back a failed kernel trial. Each of these needs a PAX
+image that supports it (see the changelog).
 [First package](docs/FIRST-PACKAGE.md) names the independent trust anchor, explicit
 TLS CA bundle and disposable-root setup. The walkthrough makes no live-root writes and does
 not establish PAX guest network installation. Do not use it
