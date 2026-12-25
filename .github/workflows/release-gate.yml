@@ -125,6 +125,7 @@ jobs:
           echo 'END F6-cross-host-determinism exit=0'
   complete:
     needs: [verify, determinism]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.determinism.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
