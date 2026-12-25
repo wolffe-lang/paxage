@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
+
 ## 0.5.0 — 2026-12-24
 
 - Experimental preview: the first release that enrolls PAX's live root against the official HTTPS repository and installs and upgrades from it, in an authenticated maintenance boot, changing only the packages asked for. Over HTTPS the live root can also move the signed kernel package to another version, and rescue puts the database back on the running kernel after PAX rolls back a failed kernel trial. No change to the formats or the trust rules.
