@@ -588,12 +588,17 @@ def main():
             print(f"INFO {row} inventory-sha256={sha((out1 / 'site-inventory.json').read_bytes())}", flush=True)
         check(good, row, repr((p1.stderr[:100], p2.stderr[:100])))
 
-    def row_package_limit(row):
-        p, out = render(row + '-64', [Package(f'p{i:02d}', '1-1') for i in range(64)])
-        good = p.returncode == 0 and len(first_table(out / 'packages/index.html')) == 65
-        q_, out2 = render(row + '-65', [Package(f'p{i:02d}', '1-1') for i in range(65)])
-        good = good and q_.returncode == 1 and q_.stderr == b'site-probe: site-package-limit\n' and not out2.exists()
-        check(good, row, repr((p.stderr[:100], q_.stderr[:100])))
+    def row_many_packages(row):
+        # The 65th package was refused once; 300 are listed like any other, each with its pages.
+        good, seen = True, []
+        for n in (65, 300):
+            p, out = render(f'{row}-{n}', [Package(f'p{i:03d}', '1-1') for i in range(n)])
+            if p.returncode != 0:
+                good, seen = False, [n, p.stderr[:100]]
+                break
+            good = good and len(first_table(out / 'packages/index.html')) == n + 1
+            good = good and all((out / f'packages/p{i:03d}/x86_64/default/index.html').is_file() for i in range(n))
+        check(good, row, repr(seen))
 
     def row_output_limit(row):
         p, out = render(row, pair, cap=4096)
@@ -637,7 +642,7 @@ def main():
         ('site-links-all', row_links),
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
-        ('site-determinism', row_determinism), ('site-package-limit', row_package_limit),
+        ('site-determinism', row_determinism), ('site-many-packages', row_many_packages),
         ('site-output-limit', row_output_limit), ('site-path', row_path), ('site-producer-plan', row_plan),
     ]
     names = [name for name, _ in rows]
