@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""The client's reader of the package index (TRUST T22) against trees made by tools/generate-package-index.
+
+    check-package-index-client [--rows a,b] [--versions N]
+
+Runs target/bin/index-probe (tools/check-test builds it). Each expected line comes from the generator, which shares no
+code with the client, and each forged tree is one tools/check-package-index refuses by the same name.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+PROBE = ROOT / 'target/bin/index-probe'
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ct = load('check_package_index', 'tools/check-package-index')
+gi = ct.gi
+ROWS = {}
+check = ct.check
+
+
+def row(name):
+    def keep(f):
+        ROWS[name] = f
+        return f
+    return keep
+
+
+def line(e):
+    """An entry as index-probe prints it."""
+    out = '\t'.join(e['key'])
+    if e['key'][0] != 'package':
+        return out
+    value = e['value']
+    out += f"\t{value['schema']}" + ''.join(f'\t+{f}' for f in value['features'])
+    out += ''.join(f"\t{k}={value['files'][k]['length']}:{value['files'][k]['sha256']}" for k in sorted(value['files']))
+    return out + ''.join(f'\t{k}={value[k]}' for k in ('withdrawn', 'removed') if k in value)
+
+
+class Site:
+    """A tree on disk, asked by the probe."""
+
+    def __init__(self, base, pages, index):
+        self.base = base
+        (base / 'index').mkdir(parents=True)
+        for name, data in pages.items():
+            if data is not None:
+                (base / 'index' / name).write_bytes(data)
+        self.field(index)
+
+    def field(self, index):
+        (self.base / 'index.json').write_bytes(gi.canonical({'index': index}))
+
+    def ask(self, *queries):
+        """For each query, its entries' lines, how it ended and the pages it read."""
+        (self.base / 'queries').write_text(''.join('\t'.join(q) + '\n' for q in queries))
+        p = subprocess.run([str(PROBE), str(self.base), str(self.base / 'queries')], capture_output=True, text=True,
+                           timeout=300)
+        out, entries = [], []
+        for text in p.stdout.splitlines():
+            m = re.fullmatch(r'(end|refused (\S+)) pages=(\d+)', text)
+            if m:
+                out.append((entries, m[2] or 'end', int(m[3])))
+                entries = []
+            else:
+                entries.append(text)
+        if p.returncode != 0 or len(out) != len(queries) or entries:
+            raise RuntimeError(f'exit={p.returncode} answers={len(out)} of {len(queries)} {p.stderr[-200:]}')
+        return out
+
+
+def live(tree):
+    return {name: tree.pages[name] for name in gi.reachable(tree)}
+
+
+@row('index-client-vectors')
+def vectors(name, work, a):
+    want = json.loads(gi.VECTORS.read_text())
+    pages = {k: v.encode() for k, v in want['pages'].items()}
+    good = []
+    for i, step in enumerate(want['steps']):
+        site = Site(work / f'{name}-{i}', {k: pages[k] for k in step['pages']}, step['index'])
+        entries, end, read = site.ask(['oldest'])[0]
+        lines = [line(e) for e in gi.walk(pages.get, step['index'])]
+        good.append(end == 'end' and entries == lines and read == len(step['pages']))
+    check(all(good) and len(good) == 4, name, repr(good))
+
+
+@row('index-client-find')
+def find(name, work, a):
+    changes = ct.of_site(max(a.versions // 10, 1), a.versions, seed=20261226)
+    tree = ct.tree_of(changes)
+    site = Site(work / name, live(tree), tree.index)
+    started = time.monotonic()
+    answers = site.ask(*[['oldest', *e['key']] for e in changes])
+    wrong = [e['key'] for e, (got, end, _) in zip(changes, answers) if end != 'end' or got != [line(e)]]
+    most = max(read for _, _, read in answers)
+    check(not wrong and most == tree.index['height'], name, f'{len(wrong)} wrong {wrong[:2]} most={most}')
+    print(f'  {name}: entries={len(changes)} pages a lookup={most} secs={time.monotonic() - started:.2f}')
+    entries, end, read = site.ask(['oldest'])[0]
+    check(end == 'end' and entries == [line(e) for e in changes] and read == len(live(tree)), f'{name}-all', f'{end} {read}')
+    # Every version of a name, either way round, and no more pages than hold them.
+    names = random.Random(2).sample(sorted({e['key'][1] for e in changes if e['key'][0] == 'package'}), min(100, a.versions // 10))
+    big = max({e['key'][1] for e in changes}, key=lambda n: sum(e['key'][:2] == ['package', n] for e in changes))
+    wrong = []
+    for way in 'oldest', 'newest':
+        for n, (got, end, read) in zip([big, *names], site.ask(*[[way, 'package', n] for n in [big, *names]])):
+            want = [line(e) for e in changes if e['key'][:2] == ['package', n]]
+            size = sum(len(gi.canonical(e)) for e in changes if e['key'][:2] == ['package', n])
+            if end != 'end' or got != (want if way == 'oldest' else want[::-1]) or read > 2 * tree.index['height'] + size // 4096:
+                wrong.append((way, n, end, len(got), read))
+    check(not wrong, f'{name}-versions', repr(wrong[:3]))
+
+
+@row('index-client-absent')
+def absent(name, work, a):
+    changes = ct.of_site(300, 4000)
+    tree = ct.tree_of(changes)
+    present = {gi.sort_key(e['key']) for e in changes}
+    queries = [['a'], ['zzz', 'later'], ['provides', '0', '0'], ['replaces', 'zzz', 'zzz'], ['package', '0'],
+               ['package', 'zzz'], ['package']]
+    for e in random.Random(3).sample(changes, 500):
+        for i, text in ((-1, '0.0.1-1'), (-1, '99-1'), (1, 'zz'), (1, '0')):
+            key = list(e['key'])
+            if key[0] == 'package' or i == 1:
+                key[i] = text if i == -1 else key[i] + text
+                if gi.sort_key(key) not in present:
+                    queries.append(key)
+    answers = Site(work / name, live(tree), tree.index).ask(*[['oldest', *q] for q in queries])
+    wrong = [q for q, (got, end, _) in zip(queries, answers) if end != 'end' or bool(got) != (q == ['package'])]
+    check(not wrong, name, repr(wrong[:3]))
+    # A name that begins another is not the other, and no index at all has nothing.
+    small = ct.tree_of([e for n in ('ab', 'abc', 'ab-c') for e in gi.package(n, '1-1')[0]])
+    got = Site(work / f'{name}-names', live(small), small.index).ask(['newest', 'package', 'ab'])[0]
+    check(len(got[0]) == 1 and got[1] == 'end', f'{name}-names', repr(got))
+    site = Site(work / f'{name}-none', {}, None)
+    (site.base / 'index.json').write_text('{}')
+    empty = gi.Tree()
+    got = [site.ask(['oldest'])[0], Site(work / f'{name}-empty', live(empty), empty.index).ask(['oldest'])[0]]
+    check(got == [([], 'end', 0), ([], 'end', 1)], f'{name}-empty', repr(got))
+
+
+@row('index-client-forged')
+def forged(name, work, a):
+    tree = ct.tree_of(ct.of_site(300, 4000))
+    for case, want, pages, index in ct.forgeries(tree):
+        entries, end, _ = Site(work / f'{name}-{case}', pages, index).ask(['oldest'])[0]
+        check(end == want, f'{name}-{case}', f'{end}, not {want}')
+    # A lookup meets the same checks on its way: it refuses, and gives nothing.
+    pages, index, key = ct.past_the_end(tree)
+    got = Site(work / f'{name}-lookup', pages, index).ask(['oldest', *key])[0]
+    check(got[:2] == ([], 'index-range'), f'{name}-lookup', repr(got))
+
+
+@row('index-client-field')
+def field(name, work, a):
+    tree = ct.tree_of(ct.of_site(20, 100))
+    site = Site(work / name, live(tree), tree.index)
+    for case, want, index in ct.fields(tree.index):
+        site.field(index)
+        got = site.ask(['oldest'])[0]
+        check(got[:2] == ([], want), f'{name}-{case}', repr(got)[:200])
+    site.field({**tree.index, 'later-field': 1})
+    check(site.ask(['oldest'])[0][1] == 'end', f'{name}-unknown')
+
+
+PEAK = '''import os, sys
+pid = os.fork()
+if pid == 0:
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    os.execv(sys.argv[1], sys.argv[1:])
+_, status, use = os.wait4(pid, 0)
+print(status, use.ru_maxrss // (1024 if sys.platform == 'darwin' else 1))
+'''
+
+
+@row('index-client-memory')
+def memory(name, work, a):
+    # Reading a page gives back what it took: ten times the lookups, and all versions in one walk, need no more memory.
+    tree = ct.tree_of(ct.of_site(300, 4000))
+    keys = [e['key'] for e in gi.walk(tree.pages.get, tree.index)]
+    site, peaks = Site(work / name, live(tree), tree.index), []
+    for queries in [['oldest', *k] for k in keys[:300]], [['oldest', *k] for k in keys[:3000]], [['oldest']]:
+        (site.base / 'queries').write_text(''.join('\t'.join(q) + '\n' for q in queries))
+        # A small parent: a child's peak begins with its parent's size.
+        p = subprocess.run([sys.executable, '-I', '-c', PEAK, str(PROBE), str(site.base), str(site.base / 'queries')],
+                           capture_output=True, text=True, timeout=300)
+        status, kib = p.stdout.split()
+        peaks.append(int(kib) if status == '0' else 1 << 40)
+    check(max(peaks) - peaks[0] < 8192, name, f'KiB: 300 lookups {peaks[0]}, 3000 lookups {peaks[1]}, all {peaks[2]}')
+    print(f'  {name}: KiB for 300 lookups {peaks[0]}, for 3000 {peaks[1]}, for everything {peaks[2]}')
+
+
+@row('index-client-marks')
+def marks(name, work, a):
+    changes = ct.of_site(50, 400)
+    tree = ct.tree_of(changes)
+    key = next(e['key'] for e in changes if e['key'][0] == 'package')
+    e = gi.lookup(tree.pages.get, tree.index, key)
+    e['value'].update(withdrawn='It loses "data".', removed='Its licence was \\ withdrawn.', later=[1])
+    e['value']['files']['site-data'] = {'length': 7, 'sha256': '7' * 64}
+    tree.apply([e, {'key': ['space', 'x'], 'value': {'n': 1}}, {'key': ['a-kind', 'x'], 'value': {}}])
+    got = Site(work / name, live(tree), tree.index).ask(['oldest', *key], ['newest', 'space'], ['oldest', 'a-kind', 'x'])
+    want = [[line(e)], ['space\tx'], ['a-kind\tx']]
+    check([g[0] for g in got] == want, name, repr(got)[:300])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--rows', default='')
+    p.add_argument('--versions', type=int, default=20000)
+    a = p.parse_args()
+    names = a.rows.split(',') if a.rows else list(ROWS)
+    if set(names) - set(ROWS):
+        p.error(f'unknown rows {sorted(set(names) - set(ROWS))}')
+    if not PROBE.is_file():
+        raise SystemExit(f'FAIL index-client: {PROBE} is not built; run tools/check-test')
+    with tempfile.TemporaryDirectory(prefix='package-index-') as work:
+        for name in names:
+            try:
+                ROWS[name](name, Path(work), a)
+            except Exception as error:
+                check(False, name, f'{type(error).__name__}: {error}')
+    print(f'check-package-index-client rows={len(names)} failed={len(ct.FAILED)}')
+    return 1 if ct.FAILED else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
