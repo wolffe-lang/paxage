@@ -7,6 +7,13 @@
  *   stop ROW POINT PROGRAM [WORD...]  the test-only client until it says PAUSED POINT: STOP ROW: yes or no
  *   resume ROW go|crash               lets that one go on or die, then SAID and EXIT as for ask
  *   beside ROW PROGRAM [WORD...]      as ask, while the stopped one waits
+ *   catch ROW NAME WORD PROGRAM [WORD...]  starts PROGRAM and stops the first process of a program NAME that has WORD
+ *                                     among its arguments, as PROGRAM's writing child does: CAUGHT ROW: yes or no
+ *   release ROW                       lets that one go on, then SAID and EXIT of PROGRAM
+ *   kill ROW                          kills PROGRAM alone: SAID and EXIT of it, and ORPHAN ROW: the stopped one's state
+ *   letgo ROW ROOT                    lets the stopped one go on and waits: LETGO ROW: lock=X claim=X
+ *   race ROW N FILE COUNT PROGRAM... PROGRAM...  N times: FILE removed, both programs started at once (the first has COUNT
+ *                                     words): RACE ROW: how often each ended 0, 7 or otherwise, and how often neither 0
  *   hold ROW ROOT lock|claim shared|exclusive    HELD ROW: ANSWER; kept until `drop`
  *   probe ROW ROOT                    PROBE ROW: lock=X/S claim=X/S own=X/S, each tried on a new handle and let go
  *   sum ROW PATH...                   SUM ROW: a digest of names, kinds, modes, owners, link counts and contents
@@ -29,13 +36,14 @@
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FIFO "/run/resume"
 #define PHASE "/run/pxg/phase"
 
 static int kept = -1, out = -1;
-static pid_t paused;
+static pid_t paused, caught;
 static char text[262144];
 static size_t used;
 
@@ -173,6 +181,105 @@ static void show(const char *row, const char *path) {
            (unsigned long long)h);
 }
 
+/* A process of the program NAME that has WORD among its arguments. */
+static pid_t find(const char *name, const char *word) {
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    pid_t found = 0;
+    while (d && !found && (e = readdir(d))) {
+        char path[300], line[1024];
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        snprintf(path, sizeof path, "/proc/%s/cmdline", e->d_name);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        ssize_t n = fd < 0 ? 0 : read(fd, line, sizeof line - 1);
+        if (fd >= 0) close(fd);
+        if (n <= 0) continue;
+        line[n] = 0;
+        size_t a = strlen(line), b = strlen(name);
+        if (a < b || strcmp(line + a - b, name)) continue;
+        for (char *x = line + a + 1; x < line + n; x += strlen(x) + 1)
+            if (!strcmp(x, word)) found = atoi(e->d_name);
+    }
+    if (d) closedir(d);
+    return found;
+}
+
+static char state(pid_t pid) {
+    char path[64], line[512];
+    snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? 0 : read(fd, line, sizeof line - 1);
+    if (fd >= 0) close(fd);
+    if (n <= 0) return '-';
+    line[n] = 0;
+    char *s = strrchr(line, ')');
+    return s && s[1] ? s[2] : '-';
+}
+
+static void nap(void) {
+    struct timespec t = {0, 2000000};
+    nanosleep(&t, NULL);
+}
+
+static void catch(const char *row, const char *name, const char *word, char **w) {
+    int st;
+    paused = begin(w, NULL);
+    caught = 0;
+    while (!(caught = find(name, word)) && waitpid(paused, &st, WNOHANG) == 0) ;
+    if (caught) kill(caught, SIGSTOP);
+    for (int i = 0; caught && i < 500 && state(caught) != 'T'; i++) nap();
+    printf("CAUGHT %s: %s\n", row, caught && state(caught) == 'T' ? "yes" : "no");
+}
+
+static void orphan(const char *row) {
+    kill(paused, SIGKILL);
+    fcntl(out, F_SETFL, O_NONBLOCK); /* the stopped one may hold the other end */
+    int st = -1;
+    waitpid(paused, &st, 0);
+    while (more() > 0) ;
+    close(out);
+    for (char *s = strtok(text, "\n"); s; s = strtok(NULL, "\n")) printf("SAID %s: %s\n", row, s);
+    printf("EXIT %s: %d\n", row, WIFEXITED(st) ? WEXITSTATUS(st) : 256 + WTERMSIG(st));
+    for (int i = 0; i < 100; i++) nap();
+    printf("ORPHAN %s: %c\n", row, caught ? state(caught) : '-');
+    paused = 0;
+}
+
+static void letgo(const char *row, const char *root) {
+    if (caught) kill(caught, SIGCONT);
+    for (int i = 0; i < 30000; i++) {
+        while (waitpid(-1, NULL, WNOHANG) > 0) ;
+        if (strcmp(try(place(root, "lock"), LOCK_EX), "busy") && strcmp(try(place(root, "claim"), LOCK_EX), "busy")) break;
+        nap();
+    }
+    printf("LETGO %s: lock=%s", row, try(place(root, "lock"), LOCK_EX));
+    printf(" claim=%s\n", try(place(root, "claim"), LOCK_EX));
+    caught = 0;
+}
+
+static void race(const char *row, int rounds, const char *file, char **a, char **b) {
+    int count[2][3] = {{0}}, neither = 0, other = 0, null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    for (int i = 0; i < rounds; i++) {
+        pid_t p[2];
+        int zero = 0;
+        unlink(file);
+        p[i & 1] = start(i & 1 ? b : a, null, NULL);
+        p[!(i & 1)] = start(i & 1 ? a : b, null, NULL);
+        for (int k = 0; k < 2; k++) {
+            int st = -1;
+            waitpid(p[k], &st, 0);
+            int code = WIFEXITED(st) ? WEXITSTATUS(st) : 256 + WTERMSIG(st);
+            count[k][code == 0 ? 0 : code == 7 ? 1 : 2]++;
+            zero += code == 0;
+            if (code && code != 7) other = code;
+        }
+        neither += !zero;
+    }
+    close(null);
+    printf("RACE %s: first %d/%d/%d second %d/%d/%d neither %d last-other %d\n", row, count[0][0], count[0][1], count[0][2],
+           count[1][0], count[1][1], count[1][2], neither, other);
+}
+
 static int copy(const char *from, const char *to) {
     char fresh[512], data[65536];
     ssize_t n = -1;
@@ -240,6 +347,18 @@ int main(void) {
             close(fd);
             finish(w[1], paused);
             paused = 0;
+        } else if (!strcmp(w[0], "catch")) catch(w[1], w[2], w[3], w + 4);
+        else if (!strcmp(w[0], "release")) {
+            if (caught) kill(caught, SIGCONT);
+            finish(w[1], paused);
+            paused = caught = 0;
+        } else if (!strcmp(w[0], "kill")) orphan(w[1]);
+        else if (!strcmp(w[0], "letgo")) letgo(w[1], w[2]);
+        else if (!strcmp(w[0], "race")) {
+            char *a[32] = {0};
+            int k = atoi(w[4]);
+            for (int i = 0; i < k && i < 31; i++) a[i] = w[5 + i];
+            race(w[1], atoi(w[2]), w[3], a, w + 5 + k);
         } else if (!strcmp(w[0], "hold")) {
             printf("HELD %s: %s\n", w[1], take(place(w[2], w[3]), strcmp(w[4], "shared") ? LOCK_EX : LOCK_SH, &kept));
         } else if (!strcmp(w[0], "drop")) { bad = close(kept); kept = -1; }

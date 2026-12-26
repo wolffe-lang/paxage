@@ -242,9 +242,12 @@ class Script:
         self.checks.append((row, check))
 
 
+ANSWERS = r'(SAID|EXIT|STOP|HELD|PROBE|SUM|SHOW|RESUME|CAUGHT|ORPHAN|LETGO|RACE|SCRIPT|TROUBLE) '
+
+
 class Said:
     def __init__(self, text):
-        self.all = [x for x in text.splitlines() if re.match(r'(SAID|EXIT|STOP|HELD|PROBE|SUM|SHOW|RESUME|SCRIPT|TROUBLE) ', x)]
+        self.all = [x for x in text.splitlines() if re.match(ANSWERS, x)]
         self.lines, self.exits = {}, {}
         for x in self.all:
             if m := re.match(r'SAID ([a-z0-9-]+): (.*)', x):
