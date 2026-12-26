@@ -1,0 +1,18 @@
+# What a root's package state allows, beside a sound lock. Answer: never (packages were never set up), idle, blocked.
+# name, answer, package-state, package-state.new, var/lib/paxage, an object in the cache, usr/lib/pax/kernel
+# package-state: absent good damaged. package-state.new, the object and the kernel: absent there. var/lib/paxage:
+# absent idle. A trace that cannot be looked at counts as a trace; no file here makes one.
+nothing	never	absent	absent	absent	absent	absent
+evidence-alone	blocked	good	absent	absent	absent	absent
+evidence-temporary-alone	blocked	absent	there	absent	absent	absent
+evidence-and-its-temporary-alone	blocked	good	there	absent	absent	absent
+damaged-evidence-alone	blocked	damaged	absent	absent	absent	absent
+object-alone	blocked	absent	absent	absent	there	absent
+kernel-alone	blocked	absent	absent	absent	absent	there
+idle	idle	good	absent	idle	absent	absent
+idle-without-evidence	idle	absent	absent	idle	absent	absent
+idle-with-a-leftover-temporary	idle	good	there	idle	absent	absent
+idle-with-only-the-temporary	idle	absent	there	idle	absent	absent
+idle-with-object-and-kernel	idle	good	absent	idle	there	there
+idle-with-damaged-evidence	blocked	damaged	absent	idle	absent	absent
+damaged-evidence-beside-its-temporary	blocked	damaged	there	idle	absent	absent
