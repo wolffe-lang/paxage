@@ -250,7 +250,7 @@ the transaction for `rescue`. An error after the commit leaves cleanup to
 
 While `transactions/` holds anything, `install`, `remove`, `upgrade`,
 `autoremove` and `verify` exit 8 `recovery-needed`. `status` reports it
-read-only. A `transactions/` that cannot be read (opened or listed) is never read as
+read-only and exits 1. A `transactions/` that cannot be read (opened or listed) is never read as
 empty: every verb above, and `status`, refuses `pending-unreadable PATH` (exit 1),
 and `rescue` refuses it with exit 9; only a `transactions/` that is absent counts as
 nothing pending. A name in it that is not UTF-8 counts as pending work, and `rescue`
@@ -654,7 +654,7 @@ file, 0644, root:root, one link. It is written to `package-state.new`, synced an
 - **A damaged record beside a whole database** is never repaired or replaced here.
   `rescue` finishes work that was begun, starts no kernel reconciliation, prints
   `warning: package-state-invalid` and exits 0, so that the machine starts. `status`
-  prints the same warning. `verify` and every command that changes packages refuse. A
+  prints the same warning and exits 1. `verify` and every command that changes packages refuse. A
   record that cannot be opened or read is damaged.
 
 **Reserved paths.** On any kind of root, a package that holds
