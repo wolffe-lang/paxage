@@ -625,7 +625,7 @@ def booted(o, ct, repo, v, trees, fs, leg):
     say(f'{tag} recorded', record[1] == b'pax-package-state 1\ninitialized\n' and b'Mode:  0644' in record[0], f'{record}')
 
     def damage():
-        bad = top / 'damaged'
+        bad = top / 'damaged.record'
         bad.write_bytes(b'damaged\n')
         if record[1]:
             run('debugfs', '-w', '-R', f'rm /{RECORD}', part)
