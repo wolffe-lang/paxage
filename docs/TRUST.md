@@ -457,8 +457,8 @@ transaction opens.
 
 ## T22 — Package index
 
-No released client reads or writes an index yet. T22 and T23 fix its format first, and
-`tools/generate-package-index` is written from this text alone, to check a client against.
+No command of the client reads an index yet. `tools/generate-package-index` is written
+from T22 and T23 alone, to check a client against.
 
 The targets list (T9) names every file of every version in one object, so it has a
 ceiling (T1) and a client must read all of it. An index has neither. It is a tree of
@@ -552,3 +552,28 @@ their order, so two writers given the same make the same bytes.
 Pages are never joined, since nothing leaves the index. A new version without capabilities
 writes at most two pages a level, and one more when the tree becomes higher. A reader does
 not depend on 12,288, 9,216 or 8,192: a later writer may cut elsewhere.
+
+## T24 — What a list with an index must keep
+
+`repo draft-index` writes the next list from the last signed one, and `repo commit` places
+a list. Both make the same comparison, the draft before anybody signs and the commit before
+its first write. A list with an index, or one that follows a list with an index, must pass:
+
+| Rule | Refusal |
+|---|---|
+| a list that had an index has one | `index-lost` |
+| nothing leaves the index | `version-dropped NAME VERSION` |
+| nothing in it changes, but `withdrawn` and `removed` (T22) | `version-changed NAME VERSION` |
+| the plain list keeps every file it had | `version-dropped NAME VERSION: not in the plain list as it was` |
+| every version in the plain list is in the index, with the same files | `index-plain NAME VERSION` |
+| the files of an added version are in the docroot, whole | `commit-dangling NAME VERSION` |
+| the index says of an added version what its manifest says | `index-manifest NAME VERSION` |
+| every page that is read passes T22 | `index-missing`, `index-hash` and the others |
+
+For an entry of another kind the refusal names the parts of its key. The comparison reads
+the pages in which the two trees differ and no others: pages with the same hash have the
+same content below them. Each mark that is set, changed or lifted is printed.
+
+The previous list is the one clients are given now, through the timestamp and the snapshot;
+when that chain cannot be read, a commit of a list refuses `commit-live`. A draft refuses a
+signed field it does not know, `list-field NAME`, because the next list would lose it.
