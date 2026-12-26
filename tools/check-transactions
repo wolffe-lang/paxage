@@ -2525,6 +2525,494 @@ def unqualified(r):
     refused(p, 'fs-unqualified-refused', 1, 'unqualified-filesystem')
 
 
+# ---------------------------------------------------------------- the target lock (tests/target-lock)
+# A root with PAX's lock files is an installed system. The shipped program proves its disk, so a plain directory with the
+# files is refused after the lock: enough for who is kept out. The test-only program takes the disk's answer from
+# PAXAGE_FAILPOINT_PLACE instead, so the rows below also see what happens once a root is admitted.
+
+TARGET_ID = '01234567-89ab-cdef-0123-456789abcdef'
+OTHER_ID = 'fedcba98-7654-3210-fedc-ba9876543210'
+ADMITTED = f'id={TARGET_ID}'
+READERS = {'status': (), 'verify': ()}
+MOUNTED = {**READERS, 'rescue': ()}
+CHANGING = {'install': ('gamma', '--now', NOW), 'remove': ('lone',), 'upgrade': ('--now', NOW),
+            'autoremove': ('--yes',)}
+UPDATE = 'var/lib/pax-update'
+WITNESS = 'etc/pax-install/target-lock'
+EVIDENCE = 'etc/pax-install/package-state'
+OWN_LOCK = 'var/lib/paxage/lock'
+
+
+def target_rows(name):
+    if PRIVILEGED and sys.platform.startswith('linux'):
+        return True
+    print(f'  skipped {name}: an installed root is the root user\'s, on Linux here; the root takes run it', flush=True)
+    return False
+
+
+def marker_text(ident=TARGET_ID):
+    return f'pax-target-lock 1\npartuuid {ident}\n'.encode()
+
+
+def put(path, body, mode):
+    path.write_bytes(body)
+    os.chmod(path, mode)
+    return path
+
+
+# An enrollment, in the order PAX does it: each step leaves what a cut there leaves.
+def enroll_steps(root, ident=TARGET_ID):
+    lib, conf = root / 'var/lib', root / 'etc/pax-install'
+    new = lib / 'pax-update.new'
+
+    def directory():
+        conf.mkdir(parents=True, exist_ok=True, mode=0o755)
+        lib.mkdir(parents=True, exist_ok=True, mode=0o755)
+        new.mkdir(mode=0o700)
+    return [
+        ('directory', directory),
+        ('lock', lambda: put(new / 'lock', b'', 0o600)),
+        ('target', lambda: put(new / 'target', marker_text(ident), 0o600)),
+        ('rename', lambda: new.rename(lib / 'pax-update')),
+        ('witness-temporary', lambda: put(conf / 'target-lock.new', marker_text(ident), 0o644)),
+        ('witness', lambda: (conf / 'target-lock.new').rename(conf / 'target-lock')),
+    ]
+
+
+def mark(root, ident=TARGET_ID, upto='witness'):
+    for name, step in enroll_steps(root, ident):
+        step()
+        if name == upto:
+            break
+    return root
+
+
+def built(name):
+    """One of the two C programs these rows need, made once a take."""
+    out = WORK / name
+    if not out.exists():
+        shared = ['-shared', '-fPIC'] if name.endswith('.so') else []
+        source = ROOT / 'tests' / (name.removesuffix('.so') + '.c')
+        cc = subprocess.run([os.environ.get('CC', 'cc'), *shared, '-Wall', '-Werror', '-o', str(out), str(source)],
+                            capture_output=True, text=True)
+        if cc.returncode != 0:
+            raise SystemExit(f'FAIL build-{name} {describe(cc)}')
+    return out
+
+
+def probe(path, kind='exclusive'):
+    p = subprocess.run([str(built('target-lock-holder')), 'probe', kind, str(path)], capture_output=True, text=True)
+    return {0: 'free', 7: 'busy'}.get(p.returncode, describe(p))
+
+
+class Holding:
+    """The independent holder of one lock for the length of a with block."""
+
+    def __init__(self, kind, path, how='hold'):
+        self.args = [str(built('target-lock-holder')), how, kind, str(path)]
+
+    def __enter__(self):
+        self.proc = subprocess.Popen(self.args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        line = self.proc.stdout.readline().strip()
+        if line != 'held':
+            raise OSError(f'the holder answered {line!r}: {self.args}')
+        return self
+
+    def __exit__(self, *exc):
+        self.proc.communicate()
+        return False
+
+
+def at(place):
+    return {'PAXAGE_FAILPOINT_PLACE': place}
+
+
+def verb(name, root, *args, place=None, env=None):
+    """A verb by the shipped program, or by the test-only one when a place is given."""
+    if place is None:
+        return pxg(name, '--root', root, *args, env=env)
+    return pxg(name, '--root', root, *args, binary=FPBIN, env={**at(place), **(env or {})})
+
+
+def stopped(root, point, place, name, *args):
+    """A verb of the test-only program, stopped at a named point."""
+    old = os.environ.get('PAXAGE_FAILPOINT_PLACE')
+    os.environ['PAXAGE_FAILPOINT_PLACE'] = place
+    try:
+        proc, fifo, line = paused(root, point, name, '--root', root, *args)
+    finally:
+        os.environ.pop('PAXAGE_FAILPOINT_PLACE')
+        if old is not None:
+            os.environ['PAXAGE_FAILPOINT_PLACE'] = old
+    if line != f'PAUSED {point}':
+        out, err = proc.communicate(timeout=120)
+        os.unlink(fifo)
+        emit(False, f'target-stop-{point}-{name}', f'{line!r} exit={proc.returncode} {out[-200:]!r} {err[-300:]!r}')
+    return proc, fifo
+
+
+def init_args(r):
+    return ('--repo', r.repo.url, '--pinned-root', r.repo.pinned, '--arch', ARCH, '--slot', SLOT, '--now', NOW)
+
+
+def untouched(p, root, before, row, code, needle):
+    refused(p, row, code, needle)
+    check(reset_tree(root) == before, f'{row}-no-writes')
+
+
+@row('target-kinds')
+def target_kinds(r):
+    if not target_rows('target-kinds'):
+        return
+    base = r.ready('target-kinds', 'lone')
+
+    def case(label, change):
+        root = r.copy(base, f'target-kinds-{label}')
+        change(root)
+        return root, reset_tree(root)
+    # A sound lock: three verbs go on to the disk's proof, which no directory passes; the others stop before the lock.
+    for label, upto in (('complete', 'witness'), ('lock-only', 'rename'), ('witness-cut', 'witness-temporary')):
+        root, before = case(label, lambda d, u=upto: mark(d, upto=u))
+        for name in MOUNTED:
+            untouched(verb(name, root), root, before, f'target-kinds-{label}-{name}', 1, 'target-disk-unproven')
+        for name, args in CHANGING.items():
+            untouched(verb(name, root, *args), root, before, f'target-kinds-{label}-{name}', 1, f'offline-target {name}')
+        untouched(verb('init', root, *init_args(r)), root, before, f'target-kinds-{label}-init', 1, 'offline-target init')
+        untouched(reset_command(r, root), root, before, f'target-kinds-{label}-trust', 1, 'offline-target trust')
+
+    def lose(root):
+        mark(root)
+        put(root / EVIDENCE, b'pax-package-state 1\ninitialized\n', 0o644)
+        shutil.rmtree(root / UPDATE)
+        (root / WITNESS).unlink()
+
+    def link_lib(root):
+        (root / 'var/lib').rename(root / 'var/real')
+        os.symlink('real', root / 'var/lib')
+    broken = {
+        'incomplete-empty': (lambda d: mark(d, upto='directory'), 'target-lock-incomplete'),
+        'incomplete-whole': (lambda d: mark(d, upto='target'), 'target-lock-incomplete'),
+        'empty-directory': (lambda d: (d / UPDATE).mkdir(mode=0o700), 'target-lock-malformed'),
+        'witness-alone': (lambda d: (mark(d), shutil.rmtree(d / UPDATE)), 'target-lock-malformed'),
+        'witness-differs': (lambda d: put(mark(d) / WITNESS, marker_text(OTHER_ID), 0o644), 'target-lock-malformed'),
+        'marker-mode': (lambda d: os.chmod(mark(d) / UPDATE / 'target', 0o644), 'target-lock-malformed'),
+        'marker-owner': (lambda d: os.chown(mark(d) / UPDATE / 'target', 1, 0), 'target-lock-malformed'),
+        'marker-text': (lambda d: put(mark(d) / UPDATE / 'target', b'x' * 64, 0o600), 'target-lock-malformed'),
+        'lock-not-empty': (lambda d: put(mark(d) / UPDATE / 'lock', b'1', 0o600), 'target-lock-malformed'),
+        'lock-is-a-fifo': (lambda d: ((mark(d) / UPDATE / 'lock').unlink(), os.mkfifo(d / UPDATE / 'lock', 0o600)),
+                           'target-lock-malformed'),
+        'lock-is-a-link': (lambda d: ((mark(d) / UPDATE / 'lock').unlink(), os.symlink('target', d / UPDATE / 'lock')),
+                           'target-lock-malformed'),
+        'directory-mode': (lambda d: os.chmod(mark(d) / UPDATE, 0o755), 'target-lock-malformed'),
+        'parent-writable': (lambda d: os.chmod(mark(d) / 'var/lib', 0o777), 'target-lock-malformed'),
+        'other-version': (lambda d: (put(mark(d) / UPDATE / 'target', b'pax-target-lock 2\n', 0o600),
+                                     (d / WITNESS).unlink()), 'target-lock-version'),
+        'lock-lost': (lose, 'target-lock-malformed'),
+        'evidence-temporary-alone': (lambda d: ((d / 'etc/pax-install').mkdir(parents=True, exist_ok=True),
+                                                put(d / (EVIDENCE + '.new'), b'', 0o600)), 'target-lock-malformed'),
+        'library-is-a-link': (link_lib, 'target-lock-unreadable'),
+    }
+    for label, (change, word) in broken.items():
+        root, before = case(label, change)
+        for name, args in {**MOUNTED, 'install': CHANGING['install'], 'init': init_args(r)}.items():
+            untouched(verb(name, root, *args), root, before, f'target-kinds-{label}-{name}', 1, word)
+    # Another user is told so. It must not read like damage.
+    root, before = case('user', mark)
+    untouched(pxg('status', '--root', root, fixture=True), root, before, 'target-kinds-user', 1, 'needs-root')
+
+
+@row('target-admitted')
+def target_admitted(r):
+    if not target_rows('target-admitted'):
+        return
+    root = mark(r.ready('target-admitted', 'lone'))
+    before = reset_tree(root)
+    want = pxg('status', '--root', r.copy(root, 'target-admitted-plain'), '--json')
+    check(want.returncode == 1, 'target-admitted-shipped-refuses-a-directory', describe(want))
+    p = verb('status', root, '--json', place=ADMITTED)
+    check(p.returncode == 0 and [x['name'] for x in json.loads(p.stdout or '{}').get('packages', [])] == ['lone'],
+          'target-admitted-status', describe(p))
+    ok(verb('verify', root, place=ADMITTED), 'target-admitted-verify', last='verify ok')
+    ok(verb('rescue', root, place=ADMITTED), 'target-admitted-rescue')
+    check(reset_tree(root) == before, 'target-admitted-no-writes')
+    for name in MOUNTED:
+        untouched(verb(name, root, place=f'id={OTHER_ID}'), root, before, f'target-foreign-{name}', 1,
+                  'target-lock-foreign')
+    for option in (('--now', NOW), ('--tls-roots', 'x'), ('--repo', r.repo.url), ('--pinned-root', r.repo.pinned),
+                   ('--purge',), ('--yes',), ('--dry-run',)):
+        untouched(verb('rescue', root, *option, place=ADMITTED), root, before, f'target-option{option[0]}', 1,
+                  f'offline-target {option[0]}')
+    # The state an installed root must have: a missing transactions directory is not an idle one.
+    lost = r.copy(root, 'target-no-transactions')
+    (lost / 'var/lib/paxage/transactions').rmdir()
+    before = reset_tree(lost)
+    for name, code in (('status', 1), ('verify', 1), ('rescue', 9)):
+        untouched(verb(name, lost, place=ADMITTED), lost, before, f'target-no-transactions-{name}', code,
+                  'pending-unreadable')
+
+
+@row('target-busy')
+def target_busy(r):
+    if not target_rows('target-busy'):
+        return
+    root = mark(r.ready('target-busy', 'lone'))
+    lock, before = root / UPDATE / 'lock', reset_tree(root)
+    with Holding('exclusive', lock):
+        # Nobody has the directory: only the lock file can be what refuses here.
+        check(probe(root) == 'free', 'target-busy-directory-is-free')
+        for name in MOUNTED:
+            untouched(verb(name, root), root, before, f'target-busy-{name}', 7, 'locked: target lock')
+            untouched(verb(name, root, place=f'{ADMITTED} volume=yes'), root, before, f'target-busy-{name}-volume', 7,
+                      'locked: target lock')
+    with Holding('shared', lock):
+        check(probe(root) == 'free', 'target-busy-shared-directory-is-free')
+        untouched(verb('rescue', root), root, before, 'target-busy-shared-rescue', 7, 'locked: target lock')
+        for name in READERS:
+            ok(verb(name, root, place=ADMITTED), f'target-busy-shared-{name}')
+    # A busy lock is the answer whatever the state behind it is like: nothing of it was looked at.
+    (root / 'var/lib/paxage/current').write_bytes(b'damaged\n')
+    before = reset_tree(root)
+    with Holding('exclusive', lock):
+        for name in MOUNTED:
+            untouched(verb(name, root, place=ADMITTED), root, before, f'target-busy-before-state-{name}', 7,
+                      'locked: target lock')
+
+
+@row('target-claim')
+def target_claim(r):
+    if not target_rows('target-claim'):
+        return
+    plain, marked = r.ready('target-claim', 'lone'), None
+    marked = mark(r.copy(plain, 'target-claim-marked'))
+    for label, root in (('plain', plain), ('marked', marked)):
+        before = reset_tree(root)
+        verbs = {**MOUNTED, **CHANGING} if label == 'plain' else MOUNTED
+        for place in ('volume=yes', 'session=installer'):
+            word = place.split('=')[0]
+            with Holding('exclusive', root, 'claim'):
+                for name, args in verbs.items():
+                    untouched(verb(name, root, *args, place=f'{ADMITTED} {place}'), root, before,
+                              f'target-claim-{label}-{word}-{name}', 7, 'locked: root claim')
+            with Holding('shared', root, 'claim'):
+                ok(verb('status', root, place=f'{ADMITTED} {place}'), f'target-claim-{label}-{word}-shared-status')
+                untouched(verb('rescue', root, place=f'{ADMITTED} {place}'), root, before,
+                          f'target-claim-{label}-{word}-shared-rescue', 7, 'locked: root claim')
+    empty = r.fresh('target-claim-init')
+    with Holding('exclusive', empty, 'claim'):
+        untouched(pxg('init', '--root', empty, *init_args(r)), empty, [], 'target-claim-init', 7, 'locked: root claim')
+    ok(pxg('init', '--root', empty, *init_args(r)), 'target-claim-init-after', last='init ok')
+
+
+@row('target-status-claim')
+def target_status_claim(r):
+    # A plain directory is an ordinary root everywhere: status answers beside a writer. On a mounted volume, and in PAX's
+    # installer or rescue session, it shares the directory with other readers and gives way to a writer.
+    root = r.ready('target-status-claim')
+    for place, code in (('', 0), ('volume=yes', 7), ('session=installer', 7)):
+        label = place.split('=')[0] or 'directory'
+        proc, fifo = stopped(root, 'lock', place, 'install', 'lone', '--now', NOW)
+        p = verb('status', root, place=place)
+        if code:
+            refused(p, f'target-status-claim-{label}', code, 'locked: root claim')
+        else:
+            ok(p, f'target-status-claim-{label}')
+            ok(pxg('status', '--root', root), 'target-status-claim-shipped')
+        ok(resume(proc, fifo), f'target-status-claim-{label}-writer')
+        ok(pxg('remove', '--root', root, 'lone'), f'target-status-claim-{label}-again')
+
+
+@row('target-reverse')
+def target_reverse(r):
+    if not target_rows('target-reverse'):
+        return
+    root = mark(r.ready('target-reverse', 'lone'))
+    lock, own = root / UPDATE / 'lock', root / OWN_LOCK
+    for name in MOUNTED:
+        # Stopped before its first read of the state, and killed there: the independent program meets every lock.
+        for end in ('go', 'crash'):
+            proc, fifo = stopped(root, 'read', f'{ADMITTED} volume=yes', name)
+            reader = name in READERS
+            seen = {(label, kind): probe(path, kind) for label, path in (('target', lock), ('claim', root), ('own', own))
+                    for kind in ('exclusive', 'shared')}
+            want = {key: 'free' if reader and key[1] == 'shared' else 'busy' for key in seen}
+            resume(proc, fifo, end)
+            check(seen == want, f'target-reverse-{name}-{end}', f'{seen}')
+            check([probe(p) for p in (lock, root, own)] == ['free'] * 3, f'target-reverse-{name}-{end}-released')
+
+
+@row('target-first-read')
+def target_first_read(r):
+    if not target_rows('target-first-read'):
+        return
+    root = mark(r.ready('target-first-read', 'lone'))
+    log = WORK / 'watch-calls.log'
+    for name in MOUNTED:
+        log.unlink(missing_ok=True)
+        p = verb(name, root, place=f'{ADMITTED} volume=yes',
+                 env={'LD_PRELOAD': str(built('watch-calls.so')), 'WATCH_CALLS': str(log)})
+        ok(p, f'target-first-read-{name}')
+        calls = log.read_text().splitlines() if log.exists() else []
+        kind = 'shared' if name in READERS else 'exclusive'
+        locks = [c for c in calls if c.startswith('flock')]
+        order = [f'flock {kind} {root}', f'flock {kind} {root / UPDATE / "lock"}', f'flock {kind} {root / OWN_LOCK}']
+        check(locks == order, f'target-first-read-{name}-order', f'{locks}')
+        state = [f'{root}/{p}' for p in ('var/lib/paxage', 'var/cache', 'var/lib/pax-boot', 'usr', 'bin')] + ['/proc/fs']
+        reads = [i for i, c in enumerate(calls) if c.startswith('open') and any(c[5:].startswith(s) for s in state)]
+        check(reads and min(reads) > calls.index(order[1]), f'target-first-read-{name}', f'{calls[:12]}')
+
+
+@row('target-second-look')
+def target_second_look(r):
+    if not target_rows('target-second-look'):
+        return
+    base = r.ready('target-second-look', 'lone')
+    # No lock is there at the first look; a whole enrollment comes and goes before the verb reads anything.
+    for name, args in {**MOUNTED, 'install': CHANGING['install'], 'remove': CHANGING['remove']}.items():
+        root = r.copy(base, f'target-second-look-{name}')
+        proc, fifo = stopped(root, 'looked', ADMITTED, name, *args)
+        mark(root)
+        before = reset_tree(root)
+        untouched(resume(proc, fifo), root, before, f'target-second-look-{name}', 1, 'target-lock-changed')
+    root = r.fresh('target-second-look-init')
+    proc, fifo = stopped(root, 'looked', ADMITTED, 'init', *init_args(r))
+    mark(root)
+    before = reset_tree(root)
+    untouched(resume(proc, fifo), root, before, 'target-second-look-init', 1, 'target-lock-changed')
+
+    def replace(path, body, mode):
+        put(path.with_name('aside'), body, mode).rename(path)
+
+    def swap_root(root):
+        root.rename(root.with_name(root.name + '-aside'))
+        clone(root.with_name(root.name + '-aside'), root)
+    swaps = {
+        'marker-bytes': lambda d: (d / UPDATE / 'target').write_bytes(marker_text(OTHER_ID)),
+        'both-texts': lambda d: [(d / n).write_bytes(marker_text(OTHER_ID)) for n in (UPDATE + '/target', WITNESS)],
+        'witness-mode': lambda d: os.chmod(d / WITNESS, 0o600),
+        'marker-file': lambda d: replace(d / UPDATE / 'target', marker_text(), 0o600),
+        'lock-file': lambda d: replace(d / UPDATE / 'lock', b'', 0o600),
+        'witness-gone': lambda d: (d / WITNESS).unlink(),
+        'root': swap_root,
+    }
+    for label, swap in swaps.items():
+        root = mark(r.copy(base, f'target-swap-{label}'))
+        proc, fifo = stopped(root, 'looked', ADMITTED, 'rescue')
+        swap(root)
+        before = reset_tree(root)
+        untouched(resume(proc, fifo), root, before, f'target-swap-{label}', 1, 'target-lock-changed')
+
+
+@row('target-enroll-steps')
+def target_enroll_steps(r):
+    if not target_rows('target-enroll-steps'):
+        return
+    root = r.ready('target-enroll-steps', 'lone')
+    place = f'{ADMITTED} volume=yes'
+    for step, act in enroll_steps(root):
+        act()
+        before = reset_tree(root)
+        with Holding('exclusive', root, 'claim'):
+            for name, args in {**MOUNTED, 'install': CHANGING['install']}.items():
+                untouched(verb(name, root, *args, place=place), root, before, f'target-enroll-{step}-{name}', 7,
+                          'locked: root claim')
+        # Left by a cut, with nobody at work: an unfinished enrollment has its own word, and a sound lock is used.
+        p = verb('rescue', root, place=place)
+        if step in ('directory', 'lock', 'target'):
+            refused(p, f'target-enroll-{step}-left', 1, 'target-lock-incomplete')
+        else:
+            ok(p, f'target-enroll-{step}-left')
+        check(reset_tree(root) == before, f'target-enroll-{step}-left-no-writes')
+
+
+@row('target-codes')
+def target_codes(r):
+    if not target_rows('target-codes'):
+        return
+    plain = r.ready('target-codes', 'lone')
+    marked = mark(r.copy(plain, 'target-codes-marked'))
+    for number, word in ((5, 'io'), (38, 'unsupported')):
+        def broken(path):
+            return {'LD_PRELOAD': str(built('watch-calls.so')), 'FAIL_FLOCK': str(path), 'FAIL_FLOCK_ERRNO': str(number)}
+        refused(verb('rescue', marked, env=broken(marked / UPDATE / 'lock')), f'target-codes-target-{word}', 1,
+                f'target-lock-{word}')
+        refused(verb('rescue', marked, place=ADMITTED, env=broken(marked / OWN_LOCK)), f'target-codes-own-{word}', 1,
+                f'lock-{word}: {OWN_LOCK}')
+        refused(verb('install', plain, *CHANGING['install'], env=broken(plain / OWN_LOCK)),
+                f'target-codes-plain-own-{word}', 1, f'lock-{word}: {OWN_LOCK}')
+        refused(verb('rescue', marked, place=f'{ADMITTED} volume=yes', env=broken(marked)), f'target-codes-claim-{word}',
+                1, f'lock-{word}: root claim')
+        empty = r.fresh(f'target-codes-init-{word}')
+        refused(verb('init', empty, *init_args(r), env=broken(empty)), f'target-codes-init-{word}', 1,
+                f'lock-{word}: root claim')
+        check(not any(empty.iterdir()), f'target-codes-init-{word}-no-writes')
+
+
+@row('target-verify-race')
+def target_verify_race(r):
+    # The writer comes and dies after verify began and before it has the lock: verify must meet what the writer left.
+    root = r.ready('target-verify-race', 'alpha')
+    proc, fifo = stopped(root, 'looked', '', 'verify')
+    crashed = pxg('install', '--root', root, 'lone', '--now', NOW, binary=FPBIN,
+                  env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
+    check(crashed.returncode == CRASH_EXIT, 'target-verify-race-writer-died', describe(crashed))
+    refused(resume(proc, fifo), 'target-verify-race', 8, 'recovery-needed')
+
+
+@row('target-raw-name')
+def target_raw_name(r):
+    root = r.ready('target-raw-name', 'alpha')
+    stray = os.fsencode(root / 'var/lib/paxage/transactions') + b'/t\xff'
+    try:
+        os.mkdir(stray, 0o700)
+    except OSError as e:
+        print(f'  skipped target-raw-name: this filesystem refuses a name that is not UTF-8 ({e.strerror})', flush=True)
+        return
+    refused(pxg('verify', '--root', root), 'target-raw-name-verify', 8, 'recovery-needed')
+    refused(pxg('install', '--root', root, 'lone', '--now', NOW), 'target-raw-name-install', 8, 'recovery-needed')
+    refused(pxg('rescue', '--root', root), 'target-raw-name-rescue', 9, 'rescue-ambiguous-generation')
+    os.rmdir(stray)
+    ok(pxg('verify', '--root', root), 'target-raw-name-gone', last='verify ok')
+
+
+@row('target-mounted-rescue')
+def target_mounted_rescue(r):
+    if not target_rows('target-mounted-rescue'):
+        return
+    # Work begun by the installed system is finished or undone from outside; no kernel reconciliation starts there.
+    base = r.ready('target-mounted-rescue', 'lone')
+    old = tree_digest(base)
+    for point, line in (('commit-renamed', 'rescue: finished t2'), ('intent', 'rescue: undone t2')):
+        root = r.copy(base, f'target-mounted-rescue-{point}')
+        crashed = pxg('install', '--root', root, 'gamma', '--now', NOW, binary=FPBIN,
+                      env={'PAXAGE_FAILPOINT': f'{point}:crash'})
+        check(crashed.returncode == CRASH_EXIT, f'target-mounted-rescue-{point}-setup', describe(crashed))
+        mark(root)
+        refused(verb('verify', root, place=ADMITTED), f'target-mounted-rescue-{point}-verify', 8, 'recovery-needed')
+        p = verb('status', root, place=ADMITTED)
+        check(p.returncode == 0 and 'recovery-needed t2' in p.stdout, f'target-mounted-rescue-{point}-status', describe(p))
+        # The lock files change after admission: nothing is written.
+        proc, fifo = stopped(root, 'read', ADMITTED, 'rescue')
+        os.chmod(root / WITNESS, 0o600)
+        before = reset_tree(root)
+        untouched(resume(proc, fifo), root, before, f'target-recheck-{point}', 1, 'target-lock-changed')
+        os.chmod(root / WITNESS, 0o644)
+        p = verb('rescue', root, place=ADMITTED)
+        check(p.returncode == 0 and line in p.stdout, f'target-mounted-rescue-{point}', describe(p))
+        for extra in (UPDATE, 'etc/pax-install'):
+            shutil.rmtree(root / extra)
+        (root / 'etc').rmdir()
+        check((tree_digest(root) == old) == (point == 'intent'), f'target-mounted-rescue-{point}-tree')
+        p = pxg('rescue', '--root', root)
+        check(p.returncode == 0 and 'nothing to do' in p.stdout, f'target-mounted-rescue-{point}-idle', describe(p))
+
+
+@row('target-shipped')
+def target_shipped(r):
+    # The shipped program knows nothing of the stand-in for the disk's answer.
+    check(b'PAXAGE_FAILPOINT_PLACE' in FPBIN.read_bytes(), 'target-shipped-control')
+    check(b'PAXAGE_FAILPOINT_PLACE' not in BIN.read_bytes(), 'target-shipped-has-no-stand-in')
+
+
 def main():
     global KEEP_GOING
     # Every row's tree digests compare modes, and the rows make directories the package must match: the caller's umask
