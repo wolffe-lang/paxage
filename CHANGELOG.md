@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `repo draft-mark` marks one listed version withdrawn or removed, with a reason, or lifts the mark, and `repo draft-index --plain NAME` also puts a batch's version into the plain list that older clients read ([Trust](docs/TRUST.md) T22 and T24).
 - `repo draft-index` writes a signed list with a package index beside the plain one, and `repo commit` refuses a list that loses or changes a version ([Trust](docs/TRUST.md) T22 to T24). No command installs from an index yet, and no published list has one.
 - An install, upgrade or removal with many files no longer needs memory that grows with the square of their number (#233). 2,000 files in one install took about 490 MB and now take about 220 MB. The record of a transaction is the same, byte for byte.
 - A replaced PAX kernel is kept for `rescue` even when the transaction's record cannot be read: its backup is found by the hash in the previous generation's manifest ([Transactions](docs/TRANSACTIONS.md) X5, #243). Until now it was lost without a word. When it cannot be kept at all, the transaction is still finished, `kernel-not-kept` names it, and the exit is the new code 10, or 0 while PAX starts ([CLI](docs/CLI.md) C2). A damaged backup used to leave every `rescue` stopped at exit 9.
