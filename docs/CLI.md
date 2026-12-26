@@ -334,11 +334,12 @@ euid 0, logical otherwise) is fixed here. Success: `init ok`.
 
 ## C13 — install, upgrade, remove, autoremove
 
-- `install --root DIR SPEC... [--tls-roots FILE] [--now UTC] [--dry-run]`: SPEC is C1's
+- `install --root DIR SPEC... [--tls-roots FILE] [--now UTC] [--budget N] [--dry-run]`: SPEC is C1's
   `NAME[OPVERSION]`. Updates trust (C9), resolves the requested packages with
   every explicit installed package against the trusted targets, stages and
-  applies the plan (X5). The solver is handed only the closure FORMAT F3 defines,
-  at most 64 packages; past that, install and upgrade refuse `snapshot-limit`.
+  applies the plan (X5). The solver gets every eligible version
+  (FORMAT F3), however many there are. Its search stops after 1,000,000 steps with
+  `budget-exceeded` (exit 4), which says to repeat the request with a larger `--budget N`.
   Neither verb implicitly downgrades an installed name, architecture and slot.
   A downgrade needs a direct version constraint matching the older version and
   excluding the installed one, such as `install --root DIR foo=1-1` or
@@ -349,7 +350,7 @@ euid 0, logical otherwise) is fixed here. Success: `init ok`.
   not asked to change (TRANSACTIONS X1): a requested installed name moves only
   when the request excludes its installed version, and a request that needs a
   held package to change refuses `live-root-held NAME` (exit 1).
-- `upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run]`: the same, for the whole
+- `upgrade --root DIR [--tls-roots FILE] [--now UTC] [--budget N] [--dry-run]`: the same, for the whole
   snapshot, with no names.
 - `remove --root DIR NAME... [--purge] [--dry-run]`: removes the named packages'
   owned paths (X9); `--purge` also deletes their residual configs. The essential
