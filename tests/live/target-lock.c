@@ -12,8 +12,9 @@
  *   release ROW                       lets that one go on, then SAID and EXIT of PROGRAM
  *   kill ROW                          kills PROGRAM alone: SAID and EXIT of it, and ORPHAN ROW: the stopped one's state
  *   letgo ROW ROOT                    lets the stopped one go on and waits: LETGO ROW: lock=X claim=X
- *   race ROW N FILE COUNT PROGRAM... PROGRAM...  N times: FILE removed, both programs started at once (the first has COUNT
- *                                     words): RACE ROW: how often each ended 0, 7 or otherwise, and how often neither 0
+ *   race ROW N FILE COUNT PROGRAM... PROGRAM...  N times: FILE removed, both programs started, each first in turn and with
+ *                                     a lead that grows by 10 ms every second time (the first has COUNT words):
+ *                                     RACE ROW: how often each ended 0, 7 or otherwise, and how often neither 0
  *   hold ROW ROOT lock|claim shared|exclusive    HELD ROW: ANSWER; kept until `drop`
  *   probe ROW ROOT                    PROBE ROW: lock=X/S claim=X/S own=X/S, each tried on a new handle and let go
  *   sum ROW PATH...                   SUM ROW: a digest of names, kinds, modes, owners, link counts and contents
@@ -264,6 +265,7 @@ static void race(const char *row, int rounds, const char *file, char **a, char *
         int zero = 0;
         unlink(file);
         p[i & 1] = start(i & 1 ? b : a, null, NULL);
+        for (int k = 0; k < i / 2 * 5; k++) nap();
         p[!(i & 1)] = start(i & 1 ? a : b, null, NULL);
         for (int k = 0; k < 2; k++) {
             int st = -1;
