@@ -2859,6 +2859,10 @@ def target_first_read(r):
         state = [f'{root}/{p}' for p in ('var/lib/paxage', 'var/cache', 'var/lib/pax-boot', 'usr', 'bin')] + ['/proc/fs']
         reads = [i for i, c in enumerate(calls) if c.startswith('open') and any(c[5:].startswith(s) for s in state)]
         check(reads and min(reads) > calls.index(order[1]), f'target-first-read-{name}', f'{calls[:12]}')
+        # Before the last lock only the way to that lock itself is opened.
+        way = {f'open {root}/var/lib/paxage', f'open {root / OWN_LOCK}'}
+        early = [calls[i] for i in reads if i < calls.index(order[2]) and calls[i] not in way]
+        check(not early, f'target-first-read-{name}-last-lock', f'{early}')
 
 
 @row('target-second-look')
