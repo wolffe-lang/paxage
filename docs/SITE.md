@@ -15,7 +15,6 @@ memory, and refuses by name before any file exists:
 | Refusal | When |
 |---|---|
 | `site-path` | a name, architecture or slot is not a single safe path segment (the manifest identity rule) |
-| `site-package-limit` | the generation offers more than 64 name/architecture/slot identities |
 | `duplicate-version` | two offered versions of one name, architecture and slot compare equal in version order |
 | `site-required-dependency-missing ID requires EDGE` | a required dependency of an offered package has no provider in the generation |
 | `site-output-limit` | the rendered tree, inventory included, would exceed 1 GiB |
@@ -23,8 +22,8 @@ memory, and refuses by name before any file exists:
 
 A refusal writes nothing. A write failure after the checks can leave a partial tree, so publish only after success.
 
-The site cap of 64 identities is the existing bound on one install closure; about 40 identities are expected at
-launch. The output cap is a fixed policy constant.
+No number of packages or versions is refused. The output cap is a fixed policy constant: it stops a run that would
+fill the disk, and it bounds bytes, not packages.
 
 Measured on macOS arm64 with the signed site-pages fixtures: the launch-size generation (41 identities, 71 versions,
 one with a 1,600-record inventory) rendered 231 files and 922,816 bytes in 86 s at a peak of 327 MB, most of that
