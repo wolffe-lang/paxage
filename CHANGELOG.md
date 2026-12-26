@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package site and the [CLI](docs/CLI.md) reference (C13) say how to go back to an older version: `upgrade`, then `install NAME=OLDER`. The site no longer says that older versions are not offered for installation.
 - `install` and `upgrade` choose from a package index when the repository's list has one, and fetch only the manifests they look at ([Trust](docs/TRUST.md) T22, T25, T26). Without an index nothing changes. A withdrawn version is installed only by its exact version, and a removed one is refused by name. No published list has an index yet.
 - `versions --root DIR NAME` prints every version the repository lists of a package, newest first ([CLI](docs/CLI.md) C19).
 - `repo draft-mark` marks one listed version withdrawn or removed, with a reason, or lifts the mark, and `repo draft-index --plain NAME` also puts a batch's version into the plain list that older clients read ([Trust](docs/TRUST.md) T22 and T24).
