@@ -37,15 +37,14 @@ fn answer(dir: str, t: package_index.Top, line: str) {
     var w = package_index.start(t, prefix, words[0] == "newest")
     var next = package_index.wants(w)
     while next != "" {
-        region one {
-            let page = trust_io.read("{dir}/index/{next}", 1048577)
-            if page.error == "not-found" {
-                package_index.absent(mut w)
-            } else {
-                package_index.give(mut w, page.bytes)
-            }
-            for e in w.entries { print(show(e)) }
+        // No region here: a walk through everything shows what reading a page leaves behind.
+        let page = trust_io.read("{dir}/index/{next}", 1048577)
+        if page.error == "not-found" {
+            package_index.absent(mut w)
+        } else {
+            package_index.give(mut w, page.bytes)
         }
+        for e in w.entries { print(show(e)) }
         next = package_index.wants(w)
     }
     let error = package_index.error(w)
