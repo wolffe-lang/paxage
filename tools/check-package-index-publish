@@ -61,9 +61,9 @@ def entries_of(docroot, targets):
 
 
 class Site:
-    def __init__(self):
-        self.keys = {n: oc.Key(n) for n in ('r1', 'r2', 'r3', 'tg', 'sn', 'ts')}
-        self.out, self.doc, self.n = WORK / 'out', WORK / 'doc', 0
+    def __init__(self, name='main'):
+        self.keys = {n: oc.Key(f'{name}-{n}') for n in ('r1', 'r2', 'r3', 'tg', 'sn', 'ts')}
+        self.name, self.out, self.doc, self.n = name, WORK / f'out-{name}', WORK / f'docroot-{name}', 0
         self.out.mkdir()
         self.doc.mkdir()
         k = self.keys
@@ -85,14 +85,16 @@ class Site:
         oc.attach(signed, [(key, key.sign(signed))], out, root=self.root)
         return out
 
-    def draft(self, verb, packages, version, previous=None, name=None):
+    def draft(self, verb, packages, version, previous=None, name=None, plain=()):
         out = self.out / f'{name or version}.targets.signed'
         args = ['repo', verb, '--repo', self.doc.as_uri(), '--version', version, '--expires', EXPIRES, '--now', NOW]
         for p in packages:
-            manifest, buildinfo = p.build(WORK / f'packages-{name or version}')
+            manifest, buildinfo = p.build(WORK / f'packages-{self.name}-{name or version}')
             args += ['--manifest', manifest, '--buildinfo', buildinfo]
         if previous:
             args += ['--previous', previous]
+        for n in plain:
+            args += ['--plain', n]
         return pxg(*args, '--out', out), out
 
     def publish(self, targets):
@@ -156,7 +158,7 @@ def rows():
     check(listed['index'] == tree.index and pages == {k: tree.pages[k] for k in gi.reachable(tree)}, 'index-publish-equal',
           f'{listed["index"]} {tree.index}')
     check(listed['targets'] == plain, 'index-publish-plain-kept')
-    check('added new 1-1' in p.stdout and re.search(r'^index added 43 changed 0 dropped 0 versions 43 new-pages \d+$',
+    check('added new 1-1' in p.stdout and re.search(r'^index added 43 marked 0 changed 0 dropped 0 versions 43 new-pages \d+$',
                                                     p.stdout, re.M), 'index-publish-says', ct.describe(p))
     ok(site.publish(two), 'index-publish-commit', last='repo commit ok')
 
@@ -284,6 +286,123 @@ def rows():
     refused(site.draft('draft-index', [ct.simple('q')], 4, unsigned, name='unsigned')[0], 'index-draft-unsigned', 1, 'threshold')
 
 
+def mark_rows():
+    """Withdrawn and removed: one version at a time, with a reason, and nothing else changes."""
+    site = Site('marks')
+    p, signed = site.draft('draft-targets', [ct.simple(n, f'{v}-1') for n in ('a', 'b', 'pxg') for v in (1, 2)], 1)
+    one = site.sign('targets', signed, '1.targets')
+    ok(site.publish(one), 'index-mark-plain-list', last='repo commit ok')
+    p, signed = site.draft('draft-index', [ct.simple('c')], 2, one)
+    two = site.sign('targets', signed, '2.targets')
+    ok(site.publish(two), 'index-mark-first', last='repo commit ok')
+
+    def listed(path):
+        index = json.loads(path.read_bytes())['signed']['index']
+        return list(gi.walk(lambda n: (site.doc / 'index' / n).read_bytes(), index))
+
+    def values(path):
+        return {(e['key'][1], e['key'][4]): e['value'] for e in listed(path) if e['key'][0] == 'package'}
+
+    def mark(version, previous, name, *args):
+        out = site.out / f'{name}.signed'
+        p = pxg('repo', 'draft-mark', '--repo', site.doc.as_uri(), '--previous', previous, '--version', version, '--expires',
+                EXPIRES, '--now', NOW, *args, '--out', out)
+        return p, out
+    words = 'It loses "data" in a\\b.'
+    p, out = mark(3, two, 'withdrawn', '--package', 'a=2-1', '--withdrawn', words)
+    ok(p, 'index-mark-withdrawn', last='repo draft-mark ok')
+    three = site.sign('targets', out, '3.targets')
+    want = copy.deepcopy(values(two))
+    want[('a', '2-1')]['withdrawn'] = words
+    check(values(three) == want and len(listed(three)) == len(listed(two)) and
+          json.loads(three.read_bytes())['signed']['targets'] == json.loads(two.read_bytes())['signed']['targets'],
+          'index-mark-withdrawn-only')
+    check('marked a 2-1 withdrawn: It loses "data"' in p.stdout, 'index-mark-says', ct.describe(p))
+    ok(site.publish(three), 'index-mark-withdrawn-commit', last='repo commit ok')
+
+    # Removed: the payload goes, by hand, after the list says so. What older clients read of every version stays.
+    p, out = mark(4, three, 'removed', '--package', 'b=1-1', '--removed', 'Its licence does not allow it.')
+    ok(p, 'index-mark-removed', last='repo draft-mark ok')
+    four = site.sign('targets', out, '4.targets')
+    ok(site.publish(four), 'index-mark-removed-commit', last='repo commit ok')
+    payload = next((site.doc / 'targets').glob('*.b-1-1.payload.tar'))
+    kept = payload.read_bytes()
+    payload.unlink()
+    p, signed = site.draft('draft-index', [ct.simple('d')], 5, four)
+    five = site.sign('targets', signed, '5.targets')
+    ok(site.publish(five), 'index-mark-publish-without-it', last='repo commit ok')
+    root = WORK / 'marks-root'
+    root.mkdir(mode=0o755)
+    ok(pxg('init', '--root', root, '--repo', site.doc.as_uri(), '--pinned-root', site.root, '--arch', 'x86_64', '--slot',
+           'default', '--now', NOW), 'index-mark-older-way-init')
+    ok(pxg('install', '--root', root, 'b', '--now', NOW), 'index-mark-older-way-install', last='install ok generation=1')
+    # Any other missing file stops a commit as before: the manifest of the same version, another version's payload, and a
+    # payload that is there and altered.
+    p, signed = site.draft('draft-index', [ct.simple('e')], 6, five)
+    six = site.sign('targets', signed, '6.targets')
+    for case, name in (('manifest', 'b-1-1.manifest'), ('other-payload', 'b-2-1.payload.tar'), ('altered', '')):
+        doc = WORK / f'marks-{case}'
+        shutil.copytree(site.doc, doc)
+        if name:
+            next((doc / 'targets').glob(f'*.{name}')).unlink()
+        else:
+            (doc / 'targets' / payload.name).write_bytes(kept[:-1] + b'x')
+        refused(site.commit(six, doc=doc), f'index-mark-missing-{case}', 1, 'commit-dangling')
+    # The mark comes off only when the payload is back, whole.
+    p, out = mark(6, five, 'lift-early', '--package', 'b=1-1', '--lift', 'removed')
+    refused(p, 'index-mark-lift-early', 1, 'paxage: commit-dangling b 1-1\n')
+    payload.write_bytes(kept)
+    p, out = mark(6, five, 'lift', '--package', 'b=1-1', '--lift', 'removed')
+    ok(p, 'index-mark-lift', last='repo draft-mark ok')
+    lifted = site.sign('targets', out, '6.lifted')
+    check('removed' not in values(lifted)[('b', '1-1')] and values(lifted)[('a', '2-1')] == want[('a', '2-1')],
+          'index-mark-lift-only')
+    ok(site.publish(lifted), 'index-mark-lift-commit', last='repo commit ok')
+
+    for case, code, said, args in (
+            ('no-reason', 2, 'empty-option-value', ('--package', 'a=1-1', '--withdrawn', '')),
+            ('nothing', 1, 'mark-one', ('--package', 'a=1-1')),
+            ('two', 1, 'mark-one', ('--package', 'a=1-1', '--withdrawn', 'x', '--removed', 'y')),
+            ('no-version', 1, 'mark-package', ('--package', 'a', '--removed', 'x')),
+            ('range', 1, 'mark-package', ('--package', 'a<2-1', '--removed', 'x')),
+            ('absent', 1, 'not-listed a 9-1', ('--package', 'a=9-1', '--removed', 'x')),
+            ('same', 1, 'mark-unchanged a 2-1', ('--package', 'a=2-1', '--withdrawn', words)),
+            ('not-set', 1, 'mark-unchanged a 1-1', ('--package', 'a=1-1', '--lift', 'withdrawn')),
+            ('lift-what', 1, 'mark-one', ('--package', 'a=1-1', '--lift', 'files')),
+            ('control', 1, 'mark-reason', ('--package', 'a=1-1', '--withdrawn', 'two\nlines')),
+            ('long', 1, 'mark-reason', ('--package', 'a=1-1', '--withdrawn', 'x' * 513))):
+        p, out = mark(7, lifted, f'bad-{case}', *args)
+        refused(p, f'index-mark-refused-{case}', code, said)
+        check(not out.exists(), f'index-mark-refused-{case}-no-list')
+    refused(mark(7, one, 'no-index', '--package', 'a=1-1', '--withdrawn', 'x')[0], 'index-mark-refused-no-index', 1,
+            'mark-no-index')
+
+
+def plain_rows():
+    """Versions that older clients must see go into the plain list too, by name."""
+    site = Site('plain')
+    p, signed = site.draft('draft-targets', [ct.simple('a'), ct.simple('pxg')], 1)
+    one = site.sign('targets', signed, '1.targets')
+    site.publish(one)
+    p, signed = site.draft('draft-index', [ct.simple('b'), ct.simple('pxg', '2-1')], 2, one, plain=['pxg'])
+    ok(p, 'index-plain-draft', last='repo draft-index ok')
+    two = site.sign('targets', signed, '2.targets')
+    before, after = (json.loads(f.read_bytes())['signed']['targets'] for f in (one, two))
+    added = {k for k in after if k not in before}
+    check(added == {f'pxg-2-1.{k}' for k in ('manifest', 'payload.tar', 'buildinfo')} and
+          all(after[k] == v for k, v in before.items()), 'index-plain-only-that', repr(sorted(added)))
+    ok(site.publish(two), 'index-plain-commit', last='repo commit ok')
+    root = WORK / 'plain-root'
+    root.mkdir(mode=0o755)
+    pxg('init', '--root', root, '--repo', site.doc.as_uri(), '--pinned-root', site.root, '--arch', 'x86_64', '--slot',
+        'default', '--now', NOW)
+    p = pxg('install', '--root', root, 'pxg', '--now', NOW)
+    check(p.returncode == 0 and 'install pxg 2-1 (explicit)' in p.stdout, 'index-plain-older-way', ct.describe(p))
+    p, out = site.draft('draft-index', [ct.simple('c')], 3, two, name='absent', plain=['pxg'])
+    refused(p, 'index-plain-not-in-batch', 1, 'plain-name pxg')
+    check(not out.exists(), 'index-plain-not-in-batch-no-list')
+
+
 def main():
     if WORK.exists():
         shutil.rmtree(WORK)
@@ -291,7 +410,8 @@ def main():
     oc.TOOL, version = fx.openssl_binary()
     print(f'package-index-publish: {version}', flush=True)
     try:
-        rows()
+        for part in rows, mark_rows, plain_rows:
+            part()
     except Exception as error:
         check(False, 'index-publish-setup', f'{type(error).__name__}: {error}')
     if ct.FAILED:
