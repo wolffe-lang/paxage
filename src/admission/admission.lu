@@ -269,7 +269,7 @@ pub fn stop(fp: failpoint.Fail, point: str) {
 /// not for an installed system mounted elsewhere, or "". A refusal is left in the root's error and code.
 pub fn enter(mut r: walk.Root, verb: str, option: str, fp: failpoint.Fail, place: Place) {
     let running = r.running
-    if !running && claims(r, verb, place) {
+    if running || claims(r, verb, place) {
         let why = try_lock(r.fd, reader(verb))
         if why == "busy" {
             refuse(mut r, 7, "locked: root claim: another program holds {r.path}")
