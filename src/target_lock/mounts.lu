@@ -97,7 +97,7 @@ pub fn mount(table: List[byte], device: str) -> Mount {
 
 /// Decimal digits and one LF, small enough that the size in bytes fits; -1 otherwise.
 fn sectors(b: List[byte]) -> int {
-    let bound = 18014398509481983
+    let bound: int = 18014398509481983
     if b.len < 2 || b[b.len - 1] != 10 as byte { return -1 }
     var n = 0
     for i in 0..b.len - 1 {

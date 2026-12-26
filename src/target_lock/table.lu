@@ -47,7 +47,7 @@ fn zero(b: List[byte], from: int, to: int) -> bool {
 
 /// CRC-32 as the UEFI specification uses it. A header is summed with its own CRC field as zero.
 fn crc32(b: List[byte], size: int, own: int) -> int {
-    var c = 4294967295
+    var c: int = 4294967295
     for i in 0..size {
         if own < 0 || i < own || i >= own + 4 { c = c ^ b[i] as int }
         for _ in 0..8 {
@@ -161,7 +161,7 @@ fn protective(b: List[byte], last: int) -> bool {
         at = slot
     }
     if at < 0 || b[at] != 0 as byte || b[at + 4] != 238 as byte { return false }
-    let covers = if last > 4294967295 { 4294967295 } else { last }
+    let covers: int = if last > 4294967295 { 4294967295 } else { last }
     le(b, at + 8, 4) == 1 && le(b, at + 12, 4) == covers
 }
 
