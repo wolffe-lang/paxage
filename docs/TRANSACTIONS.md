@@ -285,17 +285,32 @@ kernel package has now, every other package unchanged, as one transaction:
 
     rescue: reconciled pax-kernel V to V' at generation N: PAX rolled back the kernel trial (/var/log/pax-boot.log)
 
-Otherwise it prints one line and exits 0, so the boot continues on the running
-kernel:
+Otherwise, with nothing changed, it prints one line and exits 0, so the boot
+continues on the running kernel:
 
     rescue: kernel not reconciled: REASON; at the maintenance prompt run: install pax-kernel=V'
 
 REASON is `kernel-unmeasured`, `running-not-default`, `no-earlier-manifest`,
 `no-reserve`, `reserve-digest` (a reserve that does not stage to its manifest,
-before anything is written) or `transaction ERROR`. An unread record names no
+before anything is written) or `transaction ERROR`, a transaction that failed and
+was rolled back whole. An unread record names no
 command (`rescue: kernel not reconciled: state-version`) and is printed only
 when the measured running kernel is not the installed one. `confirmed` is not
 consulted. A kernel package replaced before the reserve existed has none.
+
+Rescue exits 0 after work of its own only once nothing is left to recover. Still
+under the lock, it reads `transactions/` again and checks that `current` names
+the complete generation the work ended at. If the reconciliation's transaction
+is still there (its rollback was refused, or it committed and could not finish),
+rescue prints no advice, leaves the evidence and exits 9, which keeps a boot at
+the rescue prompt:
+
+    paxage: recovery-needed: t<N> pending; kernel not reconciled: transaction ERROR
+
+A `transactions/` it cannot read gives `pending-unreadable PATH` in the same
+place, and a pointer or generation that does not verify gives
+`rescue-ambiguous-generation`. A later rescue finishes or undoes the transaction
+once the cause is gone.
 
 Rescue's own steps have hooks (`rescue:undo:<i>`, `rescue:relink:<i>`,
 `rescue:generation`, `rescue:cleanup:*`) and tolerate a crash at any of them. A

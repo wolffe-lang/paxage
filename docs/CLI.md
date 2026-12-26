@@ -414,7 +414,9 @@ nothing to do`, `rescue: finished t<N>`, `rescue: discarded t<N>` or `rescue:
 undone t<N>`. It refuses, exit 9, with `rescue-unknown-state PATH`,
 `rescue-missing-backup PATH`, `rescue-malformed-intent`,
 `rescue-ambiguous-generation` or, when the `transactions/` directory cannot be read,
-`pending-unreadable PATH`. A refused rescue may be repeated.
+`pending-unreadable PATH`. It refuses the same way, with `recovery-needed: t<N>
+pending`, when its own kernel reconciliation leaves a transaction behind (X6). A
+refused rescue may be repeated.
 
 ## C16 — The test-only failpoint executable
 
