@@ -3187,6 +3187,281 @@ def running_recheck(r):
               f'running-recheck-{name}-no-writes')
 
 
+# The record that a root was once set up, etc/pax-install/package-state, and what losing or damaging it means.
+
+RECORD = b'pax-package-state 1\ninitialized\n'
+DAMAGED = ('warning: package-state-invalid etc/pax-install/package-state\n'
+           'warning: package and boot updates are refused until it is repaired\n')
+RECORDED = f'{ADMITTED} volume=yes'
+
+
+def record_of(root):
+    """good, absent, or what is there instead."""
+    p = root / EVIDENCE
+    if not os.path.lexists(p):
+        return 'absent'
+    st = p.lstat()
+    good = (stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o644 and (st.st_uid, st.st_gid, st.st_nlink) == (0, 0, 1)
+            and p.read_bytes() == RECORD)
+    return 'good' if good else f'{oct(st.st_mode)} {st.st_uid}:{st.st_gid} {st.st_size}'
+
+
+def recorded(root):
+    put(root / EVIDENCE, RECORD, 0o644)
+    return root
+
+
+@row('evidence-init')
+def evidence_init(r):
+    if not target_rows('evidence-init'):
+        return
+    args = running_init(r)
+    root = bootable(r.fresh('evidence-init'))
+    ok(running('init', root, *args), 'evidence-init', last='init ok')
+    check(record_of(root) == 'good' and not (root / (EVIDENCE + '.new')).exists(), 'evidence-init-recorded', record_of(root))
+    plain = r.ready('evidence-init-plain')
+    check(not (plain / 'etc').exists(), 'evidence-init-ordinary-root-has-none')
+    # Cut anywhere, init leaves either no state at all or good state, and the next command says the rest.
+    for point in ('init-before-publish', 'init-after-publish', 'evidence-made', 'evidence-renamed'):
+        root = bootable(r.fresh(f'evidence-cut-{point}'))
+        p = running('init', root, *args, env={'PAXAGE_FAILPOINT': f'{point}:crash'})
+        check(p.returncode == CRASH_EXIT, f'evidence-cut-{point}-cut', describe(p))
+        if point == 'init-before-publish':
+            check(record_of(root) == 'absent' and not (root / 'var/lib/paxage').exists(), f'evidence-cut-{point}-nothing')
+            ok(running('init', root, *args), f'evidence-cut-{point}-again', last='init ok')
+        else:
+            refused(running('init', root, *args), f'evidence-cut-{point}-init-refuses', 1, 'state-exists')
+            ok(running('rescue', root), f'evidence-cut-{point}-rescue')
+        check(record_of(root) == 'good' and not (root / (EVIDENCE + '.new')).exists(), f'evidence-cut-{point}', record_of(root))
+        ok(running('verify', root), f'evidence-cut-{point}-verify', last='verify ok')
+    root = bootable(r.fresh('evidence-init-fails'))
+    p = running('init', root, *args, env={'PAXAGE_FAILPOINT': 'evidence-made:enospc'})
+    refused(p, 'evidence-init-fails', 1, 'the package database is good')
+    check('init ok' not in p.stdout and record_of(root) == 'absent', 'evidence-init-fails-says-so', describe(p))
+    ok(running('rescue', root), 'evidence-init-fails-rescue')
+    check(record_of(root) == 'good', 'evidence-init-fails-healed', record_of(root))
+
+
+@row('evidence-heal')
+def evidence_heal(r):
+    if not target_rows('evidence-heal'):
+        return
+    base = mark(r.ready('evidence-heal', 'lone'))
+    temporary = EVIDENCE + '.new'
+    left = {'none': None, 'empty': (b'', 0o600), 'prefix': (RECORD[:9], 0o600), 'whole': (RECORD, 0o644)}
+    for label, made in left.items():
+        root = r.copy(base, f'evidence-heal-{label}')
+        if made:
+            put(root / temporary, *made)
+        p = verb('rescue', root, place=RECORDED)
+        check(p.returncode == 0 and p.stderr == '' and record_of(root) == 'good' and not (root / temporary).exists(),
+              f'evidence-heal-{label}', f'{record_of(root)} {describe(p)}')
+        before = reset_tree(root)
+        ok(verb('rescue', root, place=RECORDED), f'evidence-heal-{label}-again')
+        check(reset_tree(root) == before, f'evidence-heal-{label}-only-once')
+    # Good state without the record is good state: what stands in the way is named and left alone.
+    root = r.copy(base, 'evidence-heal-strange')
+    put(root / temporary, b'not ours\n', 0o640)
+    before = reset_tree(root)
+    p = verb('rescue', root, place=RECORDED)
+    check(p.returncode == 0 and 'warning: package-state-missing' in p.stderr, 'evidence-heal-strange', describe(p))
+    check(reset_tree(root) == before, 'evidence-heal-strange-kept')
+    root = r.copy(base, 'evidence-heal-no-directory')
+    shutil.rmtree(root / 'etc')
+    p = verb('rescue', root, place=RECORDED)
+    check(p.returncode == 0 and 'warning: package-state-missing' in p.stderr and not (root / 'etc').exists(),
+          'evidence-heal-no-directory', describe(p))
+    # No other command writes it.
+    for name in READERS:
+        root = r.copy(base, f'evidence-heal-not-{name}')
+        ok(verb(name, root, place=RECORDED), f'evidence-heal-not-by-{name}')
+        check(record_of(root) == 'absent', f'evidence-heal-not-by-{name}-unwritten')
+    # Work that was left is finished first, and only then is the root recorded as whole.
+    root = r.ready('evidence-heal-work', 'lone')
+    p = pxg('install', '--root', root, 'gamma', '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
+    check(p.returncode == CRASH_EXIT, 'evidence-heal-work-setup', describe(p))
+    p = verb('rescue', mark(root), place=RECORDED)
+    check(p.returncode == 0 and 'rescue: finished t2' in p.stdout and record_of(root) == 'good', 'evidence-heal-work', describe(p))
+
+
+DAMAGE = {
+    'bytes': lambda p: put(p, b'pax-package-state 1\nbroken\n', 0o644),
+    'empty': lambda p: put(p, b'', 0o644),
+    'mode': lambda p: put(p, RECORD, 0o666),
+    'owner': lambda p: os.chown(put(p, RECORD, 0o644), 1, 1),
+    'link': lambda p: os.symlink('target-lock', p),
+    'directory': lambda p: p.mkdir(mode=0o755),
+    'unreadable': lambda p: put(p, RECORD, 0o644),
+}
+
+
+@row('evidence-damaged')
+def evidence_damaged(r):
+    if not target_rows('evidence-damaged'):
+        return
+    base = bootable(r.ready('evidence-damaged', 'lone'))
+    for label, damage in DAMAGE.items():
+        root = r.copy(base, f'evidence-damaged-{label}')
+        damage(root / EVIDENCE)
+        env = {}
+        if label == 'unreadable':
+            env = {'LD_PRELOAD': built('watch-calls.c'), 'FAIL_OPEN': str(root / EVIDENCE)}
+        before = reset_tree(root)
+        for place in (RECORDED, LIVE):
+            kind = 'running' if place == LIVE else 'mounted'
+            for name in ('status', 'rescue'):
+                p = running(name, root, place=place, env=env)
+                check(p.returncode == 0 and p.stderr == DAMAGED, f'evidence-damaged-{label}-{kind}-{name}', describe(p))
+            p = running('verify', root, place=place, env=env)
+            refused(p, f'evidence-damaged-{label}-{kind}-verify', 1, 'package-state-invalid')
+        for name, args in CHANGES.items():
+            refused(running(name, root, *args, env=env), f'evidence-damaged-{label}-{name}', 1, 'package-state-invalid')
+        check(reset_tree(root) == before, f'evidence-damaged-{label}-no-writes')
+    # The machine-readable answer stays clean, and work that was left is still finished.
+    root = r.copy(base, 'evidence-damaged-work')
+    p = running('install', root, 'gamma', env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
+    check(p.returncode == CRASH_EXIT, 'evidence-damaged-work-setup', describe(p))
+    DAMAGE['bytes'](root / EVIDENCE)
+    p = running('status', root, '--json')
+    check(p.returncode == 0 and json.loads(p.stdout)['pending'] == 't2' and p.stderr == DAMAGED,
+          'evidence-damaged-work-status', describe(p))
+    p = running('rescue', root, place=f'{ADMITTED} phase=recovering')
+    check(p.returncode == 0 and p.stdout == 'rescue: finished t2\n' and p.stderr == DAMAGED, 'evidence-damaged-work', describe(p))
+    # Good or missing evidence gives no warning.
+    for label, change in (('good', recorded), ('missing', lambda d: d)):
+        root = change(r.copy(base, f'evidence-{label}'))
+        p = running('status', root)
+        check(p.returncode == 0 and p.stderr == '', f'evidence-{label}-status-is-quiet', describe(p))
+
+
+@row('evidence-kernel')
+def evidence_kernel(r):
+    if not target_rows('evidence-kernel'):
+        return
+    # PAX went back to the older kernel. A damaged record defers the package's return; a good or missing one does not.
+    try:
+        for label in ('damaged', 'missing'):
+            root, _ = reconcile_result(r, f'evidence-kernel-{label}')
+            bootable(root)
+            if label == 'damaged':
+                DAMAGE['bytes'](root / EVIDENCE)
+            before = reset_tree(root)
+            p = running('rescue', root, place=f'{ADMITTED} phase=recovering')
+            if label == 'damaged':
+                check(p.returncode == 0 and p.stderr == DAMAGED and p.stdout.startswith('rescue: kernel not reconciled: package-state-invalid')
+                      and 'install pax-kernel' not in p.stdout, 'evidence-kernel-deferred', describe(p))
+                check(reset_tree(root) == before, 'evidence-kernel-deferred-no-writes')
+            else:
+                check(p.returncode == 0 and 'rescue: reconciled pax-kernel' in p.stdout and record_of(root) == 'good',
+                      'evidence-kernel-reconciled', describe(p))
+    finally:
+        r.repo.publish(universe())
+
+
+@row('evidence-lost-state')
+def evidence_lost_state(r):
+    if not target_rows('evidence-lost-state'):
+        return
+    base = bootable(r.ready('evidence-lost-state', 'lone'))
+    shutil.rmtree(base / 'var/lib/paxage')
+    shutil.rmtree(base / 'var/cache')
+
+    def cached(root):
+        d = root / 'var/cache/paxage/objects/sha256'
+        d.mkdir(parents=True, mode=0o700)
+        (d / ('0' * 64)).write_bytes(b'x')
+
+    def kernel(root):
+        (root / 'usr/lib/pax/kernel').mkdir(parents=True)
+    traces = {'evidence': recorded, 'damaged': lambda d: DAMAGE['bytes'](d / EVIDENCE),
+              'temporary': lambda d: put(d / (EVIDENCE + '.new'), b'', 0o600), 'cache': cached, 'kernel': kernel}
+    for label, leave in traces.items():
+        root = r.copy(base, f'evidence-lost-{label}')
+        leave(root)
+        before = reset_tree(root)
+        for name, args in {**MOUNTED, **CHANGES, 'init': running_init(r)}.items():
+            untouched(running(name, root, *args), root, before, f'evidence-lost-{label}-{name}', 1, 'state-lost')
+    # Nothing at all, or only the empty directories a cut init leaves: never set up.
+    root = r.copy(base, 'evidence-never')
+    (root / 'var/cache/paxage/objects/sha256').mkdir(parents=True, mode=0o700)
+    for name in MOUNTED:
+        refused(running(name, root), f'evidence-never-{name}', 1, 'no-state')
+    ok(running('init', root, *running_init(r)), 'evidence-never-init', last='init ok')
+
+
+@row('reserved-plan')
+def reserved_plan(r):
+    names = ('target-lock', 'target-lock.new', 'package-state', 'package-state.new')
+    try:
+        for name in names:
+            r.repo.publish(universe() + [simple('thief', path=f'etc/pax-install/{name}')])
+            root = r.ready(f'reserved-plan-{name}', 'lone')
+            before = reset_tree(root, package_only=True)
+            p = pxg('install', '--root', root, 'thief', '--now', NOW)
+            refused(p, f'reserved-plan-{name}', 1, f'reserved-path etc/pax-install/{name}')
+            check(reset_tree(root, package_only=True) == before, f'reserved-plan-{name}-no-writes')
+        r.repo.publish(universe() + [simple('thief', path='etc/pax-install/package-state-notes')])
+        root = r.ready('reserved-plan-neighbour')
+        ok(pxg('install', '--root', root, 'thief', '--now', NOW), 'reserved-plan-neighbour')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('reserved-standalone')
+def reserved_standalone(r):
+    # As the fixture's own user: these commands refuse root anyway.
+    home = fixture_dir(WORK / 'fixture' / f'reserved-{time.monotonic_ns()}')
+
+    def tree(path):
+        d = home / path
+        subprocess.run(['mkdir', '-p', str(d)], check=True, preexec_fn=as_fixture if PRIVILEGED else no_core)
+        return d
+    lib, conf = tree('disk/var/lib'), tree('disk/etc/pax-install')
+    os.symlink('disk/var', home / 'alias')
+    missing, below, alias = lib / 'pax-update', lib / 'pax-update/keys', home / 'alias/lib/pax-update.new'
+    commands = {
+        'keygen': lambda d: ('repo', 'keygen', '--keys', d, '--now', NOW),
+        'repo-init': lambda d: ('repo', 'init', '--repo', Path(d).as_uri(), '--keys', r.repo.keys, '--now', NOW),
+        'bootstrap': lambda d: ('bootstrap', '--repo', r.repo.url, '--root', r.repo.pinned, '--state', d, '--now', NOW),
+        'pack': lambda d: ('pack', home, home / 'template', d, '--epoch', '100'),
+        'stage': lambda d: ('stage', home / 'payload', '--length', '0', '--manifest', home / 'm', '--sha256', '0' * 64, '--into', d),
+        'root': lambda d: ('status', '--root', d),
+    }
+    before = reset_tree(home)
+    for label, args in commands.items():
+        for kind, path in (('missing', missing), ('below', below), ('alias', alias), ('record', conf / 'package-state')):
+            p = pxg(*args(path), fixture=True)
+            refused(p, f'reserved-standalone-{label}-{kind}', 1, 'reserved-path')
+    check(reset_tree(home) == before, 'reserved-standalone-nothing-made')
+    near = lib / 'pax-updates'
+    ok(pxg('repo', 'keygen', '--keys', near, '--now', NOW, fixture=True), 'reserved-standalone-neighbour')
+
+
+@row('root-makes-nothing')
+def root_makes_nothing(r):
+    if not PRIVILEGED:
+        print('  skipped root-makes-nothing: only the root user is refused here', flush=True)
+        return
+    top = r.fresh('root-makes-nothing')
+    for label, args in (('keygen', ('repo', 'keygen', '--keys', top / 'keys', '--now', NOW)),
+                        ('bootstrap', ('bootstrap', '--repo', r.repo.url, '--root', r.repo.pinned, '--state', top / 'state',
+                                       '--now', NOW))):
+        refused(pxg(*args), f'root-makes-nothing-{label}', 1, 'privileged-trust-refused')
+        check(not any(top.iterdir()), f'root-makes-nothing-{label}-made', f'{list(top.iterdir())}')
+
+
+@row('verify-unowned-lock')
+def verify_unowned_lock(r):
+    if not target_rows('verify-unowned-lock'):
+        return
+    root = recorded(mark(r.ready('verify-unowned-lock', 'lone', 'allow-files')))
+    exactly(verb('verify', root, '--unowned', place=ADMITTED), 'verify-unowned-lock', 0, stdout='verify ok\n')
+    put(root / UPDATE / 'notes', b'x', 0o600)
+    put(root / 'etc/pax-install/other', b'x', 0o644)
+    exactly(verb('verify', root, '--unowned', place=ADMITTED), 'verify-unowned-lock-neighbours', 1,
+            stderr=unowned_err(['etc/pax-install/other', UPDATE + '/notes']))
+
+
 @row('target-shipped')
 def target_shipped(r):
     # The shipped program knows nothing of the stand-in for the disk's answer.
