@@ -20,7 +20,9 @@ the repository, reading trust or requiring a working ordinary client. In
 maintenance, a client and recovery copy that are
 linked, differ or are not root-owned single files refuse `live-root-pair`, a
 protected path or package action refuses `live-root-policy PATH`, and unsafe
-state directories refuse `live-root-state PATH`. A root is
+state directories refuse `live-root-state PATH`. The running root, and any root that
+carries PAX's update lock, is an installed PAX system: X13's locks and refusals come
+before its package state is read. A root is
 initialized once (`init`) as *privileged* (euid 0: manifest owners are applied by
 handle) or *logical* (any other caller, on a root that caller owns; owners and
 FORMAT F5.1's set-ID bits are recorded but never applied, as staging does). The mode is fixed at init; using a root
@@ -41,8 +43,8 @@ root:root, on the root device. A TLS roots override or a repository or pin
 override after enrollment refuses `live-root-repository`. TRUST T12–T16 and
 T21 apply. Updated trust and verified cache entries may survive a failed
 transfer; neither authorizes a stale fallback. All payloads are fetched before
-transaction creation. The client checks the boot phase, matched pair and
-journal again after transfer. HTTPS plans cannot change the image trust inputs
+transaction creation. The client checks the boot phase, matched pair,
+journal and update lock (X13) again after transfer. HTTPS plans cannot change the image trust inputs
 or network settings. Under `usr/lib/pax/kernel` they may change only the
 `pax-kernel` package from one version to another: an operation strictly below
 the tree is admitted when the installed and the planned set both hold
@@ -112,7 +114,9 @@ or non-ordered reports refuse `unqualified-filesystem`; the existing ext-family
 refusal text is retained. Read-only mounts, plain ext2 and aborted journals have
 no live report in PAX. Qualification is checked again at each normal transaction;
 I/O or sync failure during a transaction still fails that operation. No result is
-cached across remount or failure. This does not enable `/`.
+cached across remount or failure. This does not enable `/`. A `rescue` of an installed
+PAX system that is mounted but not running (X13) needs the same live journal before it
+writes.
 
 Linux's existing predicate checks the journal entry, not its mode or abort state;
 its power-cut witness below covers ordered mode. PAX's additional parser is
@@ -161,8 +165,10 @@ process-wide working directory is sound.
 `ROOT/var/lib/paxage/` (0700, one filesystem with the root):
 
 - `lock`: the persistent lock inode, made once by init, never unlinked or
-  recreated, no PID inside. Each writer opens it with `O_NOFOLLOW` and takes an
-  exclusive non-blocking `flock`. Contention exits 7 `locked`. The lock dies with
+  recreated, no PID inside. Each writer, and `verify`, opens it with `O_NOFOLLOW` and
+  takes an exclusive non-blocking `flock`. On a root with PAX's update lock (X13)
+  `status` takes it too, and `status` and `verify` share it. Contention exits 7
+  `locked`; a lock that cannot be taken for another reason exits 1. The lock dies with
   its holder however the holder ends. A missing lock refuses `lock-missing`; a link
   or non-file refuses `lock-inode`.
 - `current`: the commit decision, F2 `current { schema, features, generation,
@@ -247,7 +253,9 @@ While `transactions/` holds anything, `install`, `remove`, `upgrade`,
 read-only. A `transactions/` that cannot be read (opened or listed) is never read as
 empty: every verb above, and `status`, refuses `pending-unreadable PATH` (exit 1),
 and `rescue` refuses it with exit 9; only a `transactions/` that is absent counts as
-nothing pending. Only `rescue` acts:
+nothing pending. A name in it that is not UTF-8 counts as pending work, and `rescue`
+refuses it. `verify` looks for pending work under the lock: it exits 7 while a writer
+runs and 8 after one was cut. Only `rescue` acts:
 
 - Nothing pending: `rescue: nothing to do`, zero writes, exit 0, unless PAX
   rolled back a failed trial of the installed kernel (below).
@@ -379,6 +387,9 @@ The shipped `paxage` passes an inert hook set. The test-only `paxage-failpoint`
 - `NAME:eio` and `NAME:enospc` fail the step at NAME with `io` or `no-space`.
 - `NAME:pause` prints `PAUSED NAME` and waits on `PAXAGE_FAILPOINT_FIFO`. The
   word `crash` there traps.
+- `looked` and `read` are two more points to stop at: after the first look at a root's
+  lock files, and under the last lock before any state is read. They are not
+  transitions, so a trace does not list them.
 - `mark` writes one 512-byte record, `MARK <name> [detail]`, at offset 0 of
   `PAXAGE_FAILPOINT_MARK` at every hook. It fsyncs the record and prints it on
   stderr. On a block device served by the power-cut recorder (X11), each record
@@ -510,6 +521,10 @@ reports every path nothing accounts for. A path is fine when one of these holds:
   rewrites them whole (X7).
 - **paxage's own.** `var/lib/paxage` and `var/cache/paxage`, and everything below
   them. This rule is built in and does not depend on the list.
+- **The update lock's.** On a root with PAX's update lock (X13), `var/lib/pax-update` with
+  its `lock` and `target`, `etc/pax-install/target-lock`, and
+  `etc/pax-install/package-state` while it is valid. Another name beside them is judged
+  like any other.
 - **Implied.** It is a directory above a recorded path, above paxage's own, or
   above what an allow-list pattern matches. A file at such a name is not.
 - **Allowed.** A pattern of the allow-list matches it.
@@ -561,3 +576,93 @@ counts follow, `verify: N drifted paths` and `verify: M unowned paths`, each onl
 when nonzero, and the exit is 1. With nothing to report it prints `verify ok`
 and exits 0. Every refusal also exits 1. `verify` without `--unowned` is
 unchanged.
+
+## X13 — Installed PAX systems and their update lock
+
+PAX's boot-partition tool, its image updater and its installer change the same disk as
+paxage. They and paxage take one lock, `var/lib/pax-update/lock`. Beside it,
+`var/lib/pax-update/target` names the partition the lock belongs to, and
+`etc/pax-install/target-lock` is a copy of that. PAX makes these files. paxage only reads
+them: it never creates, changes, repairs or removes one.
+
+**What counts.** The running PAX root is an installed system, with or without the lock
+files. Any other root is one when a single one of the lock's names, or the record of
+package set-up (below), exists on it. A root without any trace of them that is not running
+is an ordinary root and works as the sections above say.
+
+**The order.** Each lock is tried once. None is waited for, or given up and taken again
+in another kind. `status` and `verify` share the first two; every other command has them
+alone.
+
+1. **The root directory itself**, when the root is mounted below a running system or in
+   PAX's rescue or installer session, and for `init` on any root that is not running. It
+   stands in for the lock on a disk that has none yet. The running root's own directory is
+   never taken.
+2. **The update lock**, when the root has one.
+3. **The disk.** The lock must name the partition that really is mounted there (below).
+4. On the running root, the disk's journal and paxage's two copies (X1). A boot or image
+   update may replace them, and it holds the update lock while it does.
+5. **paxage's own lock** (X4).
+
+Then paxage looks at every name that decided the kind of root once more, and refuses
+`target-lock-changed` if anything differs. It looks again, at the disk too, before the
+first change to packages or state.
+
+**What works where.** On an installed system that is mounted but not running, only
+`status`, `verify` and `rescue` work; any other command, and an option that is not for
+such a system, refuses `offline-target`. A root with the lock's files needs the root user:
+`needs-root`.
+
+**The disk.** The mounted volume must be the second partition of its disk, mounted as a
+whole, with the size the kernel reports for it. Both copies of the partition table must
+be sound and agree. A damaged copy is named, and the other is never used in its place. A
+disk that was made larger afterwards is accepted. The partition's id must be the one the
+lock names.
+
+**The refusals.** 7 means only that another program holds a lock now.
+
+| Words | Exit | Meaning |
+|---|---|---|
+| `locked: root claim` | 7 | another program holds the root directory: one of PAX's tools or another paxage |
+| `locked: target lock` | 7 | another program holds the update lock |
+| `locked: another paxage holds` | 7 | another paxage holds this root's own lock |
+| `lock-io`, `lock-unsupported` | 1 | the root directory or paxage's own lock cannot be taken, and nobody is known to hold it |
+| `target-lock-io`, `target-lock-unsupported` | 1 | the same for the update lock |
+| `target-lock-incomplete` | 1 | giving this system its lock was cut short |
+| `target-lock-malformed` | 1 | the lock files are damaged or disagree, or they are lost while the record of package set-up is there |
+| `target-lock-version` | 1 | the lock files are of a version this paxage does not know |
+| `target-lock-unreadable` | 1 | one of the names cannot be looked at |
+| `target-lock-foreign` | 1 | the lock names another partition: this is a copy of another system |
+| `target-lock-changed` | 1 | the root, its lock or its disk changed while the command ran |
+| `target-disk-unproven` | 1 | the disk could not be proved; the reason follows |
+| `mount-table-cut` | 1 | the kernel's mount table does not fit its page, so it proves nothing |
+| `offline-target` | 1 | this command or option is not for a system that is mounted but not running |
+| `needs-root` | 1 | the root has the lock's files, and the caller is not the root user |
+| `state-lost` | 1 | the package database is gone, but something shows that there was one |
+| `package-state-invalid` | 1 | the record of package set-up is damaged |
+| `reserved-path` | 1 | a package or an option names one of the lock's paths |
+
+**The record of package set-up.** On a root with the lock, `init` writes
+`etc/pax-install/package-state` once the new state is published, and `rescue` writes it
+when it is missing and nothing is left to recover. If `rescue` cannot write it, it warns
+`package-state-missing` and still exits 0. The record is two fixed lines in a regular
+file, 0644, root:root, one link. It is written to `package-state.new`, synced and renamed.
+
+- **Without `var/lib/paxage`**, the record, its `.new` name, an object in the package
+  cache or a packaged kernel shows that the database was lost. Every command refuses
+  `state-lost`, `init` included, so that no empty database is built over a full system.
+- **A damaged record beside a whole database** is never repaired or replaced here.
+  `rescue` finishes work that was begun, starts no kernel reconciliation, prints
+  `warning: package-state-invalid` and exits 0, so that the machine starts. `status`
+  prints the same warning. `verify` and every command that changes packages refuse. A
+  record that cannot be opened or read is damaged.
+
+**Reserved paths.** On any kind of root, a package that holds
+`etc/pax-install/target-lock`, `etc/pax-install/package-state`, `var/lib/pax-update` or a
+`.new` name of one of them, or a path below, refuses `reserved-path PATH` before anything
+is written. So does a command whose `--root`, `--state`, `--keys`, `--cache`, `--repo`,
+`--stage`, `--out` or `--into`, or whose `pack` output, is such a path, at any depth of any
+tree, with links followed.
+
+A paxage from before this section knows only its own lock. It keeps out other paxage
+processes, but not PAX's tools.
