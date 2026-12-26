@@ -1,0 +1,67 @@
+//! Rows for the self-test: the shipped inputs pass, and one wrong input fails exactly its own check. The answers were
+//! worked out apart from this client: FIPS 180-4's example, RFC 8032's TEST 2 and a digest made with Python's hashlib.
+
+use self_check
+use std.str as text
+
+fn row(ok: bool, name: str) -> bool {
+    if ok { print("PASS {name}") } else { eprint("FAIL {name}") }
+    ok
+}
+
+fn expect(got: str, want: str, name: str) -> bool {
+    if got != want { eprint("want '{want}', got '{got}'") }
+    row(got == want, name)
+}
+
+fn failed(k: self_check.Known) -> str { text.join(",", self_check.failures(k)) }
+
+fn main() -> int {
+    var ok = true
+    let good = self_check.known()
+    if !expect(
+        text.join(",", self_check.names()),
+        "sha256,ed25519,manifest,metadata,database,intent,client-record",
+        "SELF-names",
+    ) {
+        ok = false
+    }
+    if !row(good.text != "" && failed(good) == "", "SELF-shipped") { ok = false }
+    var k = copy good
+    k.text = "abd"
+    if !expect(failed(k), "sha256", "SELF-hash") { ok = false }
+    k = copy good
+    k.message = "73"
+    if !expect(failed(k), "ed25519", "SELF-signature-message") { ok = false }
+    k = copy good
+    k.signature = ""
+    if !expect(failed(k), "ed25519", "SELF-signature-empty") { ok = false }
+    k = copy good
+    k.manifest = text.replace(good.manifest, "slot", "slat")
+    if !expect(failed(k), "manifest", "SELF-manifest") { ok = false }
+    k = copy good
+    k.metadata = text.replace(good.metadata, "timestamp", "snapshot")
+    if !expect(failed(k), "metadata", "SELF-metadata") { ok = false }
+    k = copy good
+    k.database = text.replace(good.database, "privileged", "borrowed")
+    if !expect(failed(k), "database", "SELF-database") { ok = false }
+    k = copy good
+    k.pointer = text.replace(good.pointer, "current", "currant")
+    if !expect(failed(k), "database", "SELF-pointer") { ok = false }
+    k = copy good
+    k.intent = text.replace(good.intent, "to\t1", "to\t2")
+    if !expect(failed(k), "intent", "SELF-intent") { ok = false }
+    k = copy good
+    k.record = text.replace(good.record, "attempt 1", "attempt 2")
+    if !expect(failed(k), "client-record", "SELF-record") { ok = false }
+    if !expect(
+        text.join(";", self_check.reads()),
+        "reads manifest 1;reads feature setid;reads metadata 1.0.37;reads database 1;reads intent 1;reads client-record 1",
+        "SELF-reads",
+    ) {
+        ok = false
+    }
+    if !ok { return 1 }
+    print("unit-self_check ok")
+    0
+}

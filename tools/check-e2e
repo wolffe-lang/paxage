@@ -25,7 +25,7 @@ def run(args,code=0,out=None,err=None,binary=BINARY):
     if err is not None: assert p.stderr==err.encode(), (args,'stderr',p.stderr,err)
     return p
 
-usage='Usage: paxage (pxg) version | check-manifest FILE | compare V1 V2 | resolve --snapshot DIR --want SPEC... [--json]\nPayload: pack SOURCE TEMPLATE OUTDIR --epoch N | verify-payload FILE --length N [--manifest FILE] | list-payload FILE --length N [--json] | stage FILE --length N --sha256 HEX --manifest FILE --into DIR\nTrust: repo keygen|init|rotate|publish ... | repo key-id --public FILE | repo draft-root ... | repo attach ... | repo draft-targets ... | repo draft-snapshot ... | repo draft-timestamp ... | repo commit ... | repo verify ... | repo index ... | repo inspect --file FILE [--root FILE] [--now UTC] | bootstrap --repo URL --root FILE --state DIR | update --repo URL --state DIR | fetch --repo URL --state DIR --cache DIR --target NAME [--stage DIR] [--tls-roots FILE] [--now UTC]\nRoot: init --root DIR --repo URL --pinned-root FILE --arch A --slot S | install --root DIR SPEC... [--tls-roots FILE] | remove --root DIR NAME... [--purge] | upgrade --root DIR | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR [--unowned] | rescue --root DIR | trust reset --root DIR --pinned-root FILE [--now UTC]\n'
+usage='Usage: paxage (pxg) version | self-test [--expect RELEASE] | check-manifest FILE | compare V1 V2 | resolve --snapshot DIR --want SPEC... [--json]\nPayload: pack SOURCE TEMPLATE OUTDIR --epoch N | verify-payload FILE --length N [--manifest FILE] | list-payload FILE --length N [--json] | stage FILE --length N --sha256 HEX --manifest FILE --into DIR\nTrust: repo keygen|init|rotate|publish ... | repo key-id --public FILE | repo draft-root ... | repo attach ... | repo draft-targets ... | repo draft-snapshot ... | repo draft-timestamp ... | repo commit ... | repo verify ... | repo index ... | repo inspect --file FILE [--root FILE] [--now UTC] | bootstrap --repo URL --root FILE --state DIR | update --repo URL --state DIR | fetch --repo URL --state DIR --cache DIR --target NAME [--stage DIR] [--tls-roots FILE] [--now UTC]\nRoot: init --root DIR --repo URL --pinned-root FILE --arch A --slot S | install --root DIR SPEC... [--tls-roots FILE] | remove --root DIR NAME... [--purge] | upgrade --root DIR | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR [--unowned] | rescue --root DIR | trust reset --root DIR --pinned-root FILE [--now UTC]\n'
 # CLI C14: the usage names verify --unowned; without a root, or on another verb, it is a usage error that touches nothing.
 def verify_unowned_usage(binary):
     try:
@@ -47,6 +47,16 @@ for binary in [BINARY,LINK]:
     run(['version'],out='paxage 0.5.0 (pxg; format v1, file trust, pack and stage, linux transactions)\n',err='',binary=binary)
     run(['--version'],out='paxage 0.5.0 (pxg; format v1, file trust, pack and stage, linux transactions)\n',err='',binary=binary)
     run(['--help'],out=usage,err='',binary=binary)
+    # C18: the self-test names its release, every check and every format, and needs no root directory.
+    said='self-test paxage 0.5.0\n'
+    checks=''.join(f'check {n} ok\n' for n in ['sha256','ed25519','manifest','metadata','database','intent','client-record'])
+    reads='reads manifest 1\nreads feature setid\nreads metadata 1.0.37\nreads database 1\nreads intent 1\nreads client-record 1\n'
+    for args in [['self-test'],['self-test','--expect','0.5.0']]:
+        run(args,out=said+checks+reads+'self-test ok\n',err='',binary=binary)
+    run(['self-test','--expect','0.5.1'],1,out=said,err='paxage: self-test-release: this is 0.5.0, not 0.5.1\n',binary=binary)
+    for args in [['self-test','--expect'],['self-test','--expect',''],['self-test','extra'],['self-test','--root','/do-not-touch']]:
+        run(args,2,out='',err='paxage: self-test takes nothing, or --expect RELEASE\n',binary=binary)
+    print(f'PASS C18-self-test-{binary.name}')
     # C2: sync stays refused by name; the root verbs never touch the live root or a missing one.
     run(['sync','--root','/do-not-touch'],6,out='',err='paxage: sync refused: upgrade is the one refresh-and-upgrade operation\n',binary=binary)
     for verb in ['install','remove','upgrade']:
