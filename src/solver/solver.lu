@@ -1,10 +1,8 @@
-//! Complete bounded obligation-driven backtracking. No checker code is imported.
+//! Complete obligation-driven backtracking, bounded only by the budget. No checker code is imported.
 //!
-//! Every relation the search asks about (does package q satisfy need n, do p and q share a
-//! slot, does p conflict with or replace q) is computed once per resolve into flat tables;
-//! the search itself then only reads integers and booleans and keeps the chosen packages in
-//! one preallocated list, so a node allocates nothing and a search's memory does not grow
-//! with the nodes it visits. Order, node counts, plans and explanations are unchanged.
+//! The snapshot is indexed by name once per resolve, and the search looks only at packages that can meet the obligation
+//! at hand. When everything tried for an obligation fails, it goes back to the last choice that has a part in the
+//! failure, not to the last choice. Order, plans and the explanation of a refusal are those of S2's plain search.
 
 use model
 use version
@@ -23,22 +21,6 @@ struct Work {
     found: bool,
     selected: List[int],
     first: str,
-}
-
-/// The relations of one snapshot, indexed by package (p packages; pairs at a * p + b).
-/// Needs are the wants first, then each package's requirements from req_base[i].
-struct Tables {
-    p: int,
-    order: List[int],
-    req_base: List[int],
-    sat: List[bool],
-    same: List[bool],
-    conflicts: List[bool],
-    replaces: List[bool],
-    arch_ok: List[bool],
-    installed_at: List[int],
-    installed_id: List[bool],
-    held_id: List[bool],
 }
 
 fn constraint(v: str, n: model.Need) -> bool {
@@ -101,6 +83,31 @@ fn compatible(s: model.Snapshot, chosen: List[int], candidate: int) -> str {
     ""
 }
 
+/// The snapshot as numbers, so that the search looks only at packages that can matter, compares no text and allocates
+/// nothing for a node. Every list of packages is in S2's candidate order, and place[i] is package i's place in it.
+///
+/// Equal needs share one number, and the packages that meet a need are found once, when the search first asks. A need
+/// with own set is a replacement's: it means packages of that name, not those that provide it.
+struct Index {
+    names: Map[str, int],
+    offers: List[List[int]],
+    stands: List[List[int]],
+    place: List[int],
+    slots: List[int],
+    installed: List[int],
+    keeps: List[List[int]],
+    was: List[bool],
+    holds: List[int],
+    numbers: Map[str, int],
+    needs: List[model.Need],
+    own: List[bool],
+    known: List[bool],
+    meets: List[List[int]],
+    requires: List[List[int]],
+    conflicts: List[List[int]],
+    replaces: List[List[int]],
+}
+
 fn before(p: model.Package, q: model.Package) -> bool {
     let v = version.compare(p.version, q.version)
     if v != 0 { return v > 0 }
@@ -111,105 +118,231 @@ fn before(p: model.Package, q: model.Package) -> bool {
     version.lexical(p.slot, q.slot) < 0
 }
 
+/// Every package in S2's order: a merge of ever longer sorted runs.
 fn candidates(s: model.Snapshot) -> List[int] {
-    var order = List[int]()
-    for i in 0..s.packages.len { (mut order).push(i) }
-    for i in 0..order.len {
-        var j = i
-        while j > 0 && before(s.packages[order[j]], s.packages[order[j - 1]]) {
-            let old = order[j - 1]
-            order[j - 1] = order[j]
-            order[j] = old
-            j -= 1
+    let n = s.packages.len
+    var from = List[int]()
+    for i in 0..n { (mut from).push(i) }
+    var to = copy from
+    var run = 1
+    while run < n {
+        var start = 0
+        while start < n {
+            let middle = if start + run < n then start + run else n
+            let end = if middle + run < n then middle + run else n
+            var a = start
+            var b = middle
+            for at in start..end {
+                if b >= end || a < middle && !before(s.packages[from[b]], s.packages[from[a]]) {
+                    to[at] = from[a]
+                    a += 1
+                } else {
+                    to[at] = from[b]
+                    b += 1
+                }
+            }
+            start = end
         }
+        let done = from
+        from = to
+        to = done
+        run *= 2
     }
-    order
+    from
 }
 
-fn tables(s: model.Snapshot, wants: List[model.Need]) -> Tables {
-    let p = s.packages.len
-    var req_base = List[int]()
-    var needs = wants.len
-    for i in 0..p {
-        (mut req_base).push(needs)
-        needs += s.packages[i].requires.len
+/// The number of a name, given out on first use.
+fn number(mut x: Index, name: str) -> int {
+    let known = x.names[name] else -1
+    if known >= 0 { return known }
+    let id = x.offers.len
+    x.names[name] = id
+    (mut x.offers).push(List[int]())
+    (mut x.stands).push(List[int]())
+    id
+}
+
+fn add(mut lists: List[List[int]], id: int, i: int) {
+    let last = lists[id].len
+    if last > 0 && lists[id][last - 1] == i { return }
+    (mut lists[id]).push(i)
+}
+
+/// The number of a need, given out on first use.
+fn need(mut x: Index, n: model.Need, own: bool) -> int {
+    let key = "{own} {n.op} {n.name}@{n.arch}/{n.slot} {n.version}"
+    let known = x.numbers[key] else -1
+    if known >= 0 { return known }
+    let id = x.needs.len
+    x.numbers[key] = id
+    (mut x.needs).push(copy n)
+    (mut x.own).push(own)
+    (mut x.known).push(false)
+    (mut x.meets).push(List[int]())
+    id
+}
+
+/// Finds the packages that meet need n, unless they are known.
+fn find(s: model.Snapshot, mut x: Index, n: int) {
+    if x.known[n] { return }
+    x.known[n] = true
+    let name = x.names[x.needs[n].name] else -1
+    if name < 0 { return }
+    for o in 0..x.offers[name].len {
+        let i = x.offers[name][o]
+        let good = if x.own[n] {
+            direct(s.packages[i], x.needs[n])
+        } else {
+            satisfies(s.packages[i], x.needs[n])
+        }
+        if good { (mut x.meets[n]).push(i) }
     }
-    var sat = List[bool]()
-    for w in 0..wants.len {
-        for q in 0..p { (mut sat).push(satisfies(s.packages[q], wants[w])) }
+}
+
+/// Whether package i meets need n: a search by halves, for the list is in order.
+fn meeting(s: model.Snapshot, mut x: Index, n: int, i: int) -> bool {
+    find(s, mut x, n)
+    var low = 0
+    var high = x.meets[n].len
+    while low < high {
+        let middle = (low + high) / 2
+        if x.place[x.meets[n][middle]] < x.place[i] { low = middle + 1 } else { high = middle }
     }
-    for i in 0..p {
-        for r in 0..s.packages[i].requires.len {
-            for q in 0..p { (mut sat).push(satisfies(s.packages[q], s.packages[i].requires[r])) }
+    low < x.meets[n].len && x.meets[n][low] == i
+}
+
+/// Whether package a conflicts with package b.
+fn against(s: model.Snapshot, mut x: Index, a: int, b: int) -> bool {
+    for k in 0..x.conflicts[a].len {
+        let n = x.conflicts[a][k]
+        if meeting(s, mut x, n, b) { return true }
+    }
+    false
+}
+
+/// Whether package a replaces package b.
+fn instead(s: model.Snapshot, mut x: Index, a: int, b: int) -> bool {
+    for k in 0..x.replaces[a].len {
+        let n = x.replaces[a][k]
+        if meeting(s, mut x, n, b) { return true }
+    }
+    false
+}
+
+fn index(s: model.Snapshot) -> Index {
+    var x = Index {
+        names: Map[str, int](),
+        offers: List[List[int]](),
+        stands: List[List[int]](),
+        place: List[int](),
+        slots: List[int](),
+        installed: List[int](),
+        keeps: List[List[int]](),
+        was: List[bool](),
+        holds: List[int](),
+        numbers: Map[str, int](),
+        needs: List[model.Need](),
+        own: List[bool](),
+        known: List[bool](),
+        meets: List[List[int]](),
+        requires: List[List[int]](),
+        conflicts: List[List[int]](),
+        replaces: List[List[int]](),
+    }
+    var ids = Map[str, int]()
+    var slots = Map[str, int]()
+    var count = 0
+    for p in s.packages {
+        (mut x.was).push(false)
+        (mut x.place).push(0)
+        let slot = "{p.name}@{p.arch}/{p.slot}"
+        let known = slots[slot] else -1
+        if known >= 0 {
+            (mut x.slots).push(known)
+        } else {
+            slots[slot] = count
+            (mut x.slots).push(count)
+            count += 1
+        }
+        var requires = List[int]()
+        for n in p.requires { (mut requires).push(need(mut x, n, false)) }
+        (mut x.requires).push(requires)
+        var conflicts = List[int]()
+        for n in p.conflicts { (mut conflicts).push(need(mut x, n, false)) }
+        (mut x.conflicts).push(conflicts)
+        var replaces = List[int]()
+        for n in p.replaces { (mut replaces).push(need(mut x, n, true)) }
+        (mut x.replaces).push(replaces)
+    }
+    var at = 0
+    for i in candidates(s) {
+        x.place[i] = at
+        at += 1
+        let own = number(mut x, s.packages[i].name)
+        add(mut x.offers, own, i)
+        add(mut x.stands, own, i)
+        for o in s.packages[i].provides {
+            let id = number(mut x, o.name)
+            add(mut x.offers, id, i)
+        }
+        for r in s.packages[i].replaces {
+            let id = number(mut x, r.name)
+            add(mut x.stands, id, i)
         }
     }
-    var same = List[bool]()
-    var conflicts = List[bool]()
-    var replaces = List[bool]()
-    var arch_ok = List[bool]()
-    for a in 0..p {
-        (mut arch_ok).push(s.packages[a].arch == s.arch)
-        for b in 0..p {
-            (mut same).push(same_slot(s.packages[a], s.packages[b]))
-            (mut conflicts).push(conflicting(s.packages[a], s.packages[b]))
-            (mut replaces).push(replaced(s.packages[a], s.packages[b]))
-        }
-    }
-    var installed_at = List[int]()
-    var installed_id = List[bool]()
+    for i in 0..s.packages.len { ids[model.id(s.packages[i])] = i }
     for old in s.installed {
-        var at = -1
-        for q in 0..p {
-            let matches = model.id(s.packages[q]) == old
-            if matches { at = q }
-            (mut installed_id).push(matches)
-        }
-        (mut installed_at).push(at)
-    }
-    var held_id = List[bool]()
-    for h in s.holds {
-        for q in 0..p { (mut held_id).push(model.id(s.packages[q]) == h) }
-    }
-    Tables {
-        p,
-        order: candidates(s),
-        req_base,
-        sat,
-        same,
-        conflicts,
-        replaces,
-        arch_ok,
-        installed_at,
-        installed_id,
-        held_id,
-    }
-}
-
-fn met(t: Tables, chosen: List[int], depth: int, need: int) -> bool {
-    for d in 0..depth { if t.sat[need * t.p + chosen[d]] { return true } }
-    false
-}
-
-fn chosen_already(chosen: List[int], depth: int, candidate: int) -> bool {
-    for d in 0..depth { if chosen[d] == candidate { return true } }
-    false
-}
-
-/// compatible() as a yes or no, from the tables alone.
-fn fits_with(t: Tables, chosen: List[int], depth: int, c: int) -> bool {
-    if !t.arch_ok[c] { return false }
-    for d in 0..depth {
-        let q = chosen[d]
-        if t.same[c * t.p + q] { return false }
-        if t.conflicts[c * t.p + q] || t.conflicts[q * t.p + c] { return false }
-        for k in 0..t.installed_at.len {
-            if t.installed_id[k * t.p + q] && t.replaces[c * t.p + q] ||
-                t.installed_id[k * t.p + c] && t.replaces[q * t.p + c] {
-                return false
+        let i = ids[old] else -1
+        (mut x.installed).push(i)
+        var keeps = List[int]()
+        if i >= 0 {
+            x.was[i] = true
+            let name = number(mut x, s.packages[i].name)
+            for k in 0..x.stands[name].len {
+                // Another version in its slot, or a package that replaces it.
+                let a = x.stands[name][k]
+                if x.slots[a] == x.slots[i] || replaced(s.packages[a], s.packages[i]) {
+                    (mut keeps).push(a)
+                }
             }
         }
+        (mut x.keeps).push(keeps)
     }
-    true
+    for h in s.holds { (mut x.holds).push(ids[h] else -1) }
+    x
+}
+
+/// Where the search stands. `chosen` and `blame` grow to the deepest node reached and are used again after that, so a
+/// node allocates nothing. blame[d][e] says that choice e has a part in the failure of everything tried at depth d.
+struct Search {
+    chosen: List[int],
+    blame: List[List[bool]],
+}
+
+/// How far the obligations of a node's parent were met; choices are only added below, so they stay met.
+struct Met { holds: int, wants: int, owner: int, need: int, installed: int }
+
+/// Whether a choice meets need n.
+fn met(s: model.Snapshot, mut ix: Index, x: Search, depth: int, n: int) -> bool {
+    for d in 0..depth { if meeting(s, mut ix, n, x.chosen[d]) { return true } }
+    false
+}
+
+/// The first choice package c cannot stand beside, -1 for none, or -2 when c is for another architecture. This is
+/// compatible() as a place in the search.
+fn clash(s: model.Snapshot, mut ix: Index, x: Search, depth: int, c: int) -> int {
+    if s.packages[c].arch != s.arch { return -2 }
+    for d in 0..depth {
+        let q = x.chosen[d]
+        if ix.slots[c] == ix.slots[q] ||
+            against(s, mut ix, c, q) ||
+            against(s, mut ix, q, c) ||
+            ix.was[q] && instead(s, mut ix, c, q) ||
+            ix.was[c] && instead(s, mut ix, q, c) {
+            return d
+        }
+    }
+    -1
 }
 
 fn prefix(chosen: List[int], depth: int) -> List[int] {
@@ -236,107 +369,130 @@ fn untried(
     "dependency {model.id(s.packages[owner])} {n.name}@{n.arch}/{n.slot}{n.op}{n.version}"
 }
 
-// kind: 1 hold, 2 want, 3 dependency, 4 installed. `which` is the hold, the want (its need
-// index too), the dependency's need index, or the installed entry.
+// kind: 1 hold, 2 want, 3 dependency, 4 installed. A failed node leaves in blame[depth] the choices that made it fail:
+// the owner of the dependency it could not meet, the choices its candidates clash with, and what its children blame.
+// While none of a later choice's failures blame an earlier one, other versions of that one cannot help, and the search
+// goes straight back to one that can. It skips only subtrees without a plan, so the first plan found is the same one.
 fn walk(
-    t: Tables,
     s: model.Snapshot,
     wants: List[model.Need],
-    mut chosen: List[int],
+    asked: List[int],
+    mut ix: Index,
+    mut x: Search,
     depth: int,
+    parent: Met,
     mut w: Work,
 ) {
     if w.nodes >= s.budget { w.exceeded = true; return }
     w.nodes += 1
+    while x.blame.len <= depth { (mut x.blame).push(List[bool]()) }
+    while x.blame[depth].len < depth { (mut x.blame[depth]).push(false) }
+    for d in 0..depth { x.blame[depth][d] = false }
+    var at = copy parent
     var kind = 0
-    var which = -1
-    var owner = -1
-    var req = -1
-    for k in 0..s.holds.len {
+    while kind == 0 && at.holds < ix.holds.len {
         var present = false
-        for d in 0..depth { if t.held_id[k * t.p + chosen[d]] { present = true } }
-        if !present {
-            kind = 1
-            which = k
-            break
+        for d in 0..depth { if x.chosen[d] == ix.holds[at.holds] { present = true } }
+        if present { at.holds += 1 } else { kind = 1 }
+    }
+    while kind == 0 && at.wants < wants.len {
+        if met(s, mut ix, x, depth, asked[at.wants]) { at.wants += 1 } else { kind = 2 }
+    }
+    while kind == 0 && at.owner < depth {
+        let i = x.chosen[at.owner]
+        if at.need >= ix.requires[i].len {
+            at.owner += 1
+            at.need = 0
+        } else if met(s, mut ix, x, depth, ix.requires[i][at.need]) {
+            at.need += 1
+        } else {
+            kind = 3
         }
     }
-    if kind == 0 {
-        for i in 0..wants.len {
-            if !met(t, chosen, depth, i) {
-                kind = 2
-                which = i
-                break
-            }
-        }
-    }
-    if kind == 0 {
+    while kind == 0 && at.installed < ix.installed.len {
+        var kept = false
         for d in 0..depth {
-            let i = chosen[d]
-            for r in 0..s.packages[i].requires.len {
-                if !met(t, chosen, depth, t.req_base[i] + r) {
-                    kind = 3
-                    which = t.req_base[i] + r
-                    owner = i
-                    req = r
-                    break
-                }
-            }
-            if kind != 0 { break }
-        }
-    }
-    if kind == 0 {
-        for k in 0..t.installed_at.len {
-            let at = t.installed_at[k]
-            var kept = false
-            for d in 0..depth {
-                let i = chosen[d]
-                if t.same[i * t.p + at] || t.replaces[i * t.p + at] { kept = true }
-            }
-            if !kept {
-                kind = 4
-                which = k
-                break
+            for k in 0..ix.keeps[at.installed].len {
+                if ix.keeps[at.installed][k] == x.chosen[d] { kept = true }
             }
         }
+        if kept { at.installed += 1 } else { kind = 4 }
     }
     if kind == 0 {
         w.found = true
-        w.selected = prefix(chosen, depth)
+        w.selected = prefix(x.chosen, depth)
         return
     }
+    var list = 1
+    var which = at.holds
+    var owner = -1
+    var asks = -1
+    if kind == 2 {
+        which = at.wants
+        asks = asked[which]
+    }
+    if kind == 3 {
+        owner = x.chosen[at.owner]
+        x.blame[depth][at.owner] = true
+        asks = ix.requires[owner][at.need]
+    }
+    if kind == 4 {
+        which = at.installed
+        list = ix.keeps[which].len
+    }
+    if asks >= 0 {
+        find(s, mut ix, asks)
+        list = ix.meets[asks].len
+    }
     var tried = false
-    for o in 0..t.order.len {
-        let candidate = t.order[o]
-        var fits = false
+    for o in 0..list {
+        var candidate = -1
         if kind == 1 {
-            fits = t.held_id[which * t.p + candidate]
+            candidate = ix.holds[which]
         } else if kind == 4 {
-            let at = t.installed_at[which]
-            fits = t.same[candidate * t.p + at] || t.replaces[candidate * t.p + at]
+            candidate = ix.keeps[which][o]
         } else {
-            fits = t.sat[which * t.p + candidate]
+            candidate = ix.meets[asks][o]
         }
-        if !fits || chosen_already(chosen, depth, candidate) { continue }
+        if candidate < 0 { continue }
         tried = true
-        if !fits_with(t, chosen, depth, candidate) {
-            if w.first == "" { w.first = compatible(s, prefix(chosen, depth), candidate) }
+        let other = clash(s, mut ix, x, depth, candidate)
+        if other != -1 {
+            if other >= 0 { x.blame[depth][other] = true }
+            if w.first == "" { w.first = compatible(s, prefix(x.chosen, depth), candidate) }
             continue
         }
-        chosen[depth] = candidate
-        walk(t, s, wants, mut chosen, depth + 1, mut w)
+        if x.chosen.len <= depth { (mut x.chosen).push(-1) }
+        x.chosen[depth] = candidate
+        walk(s, wants, asked, mut ix, mut x, depth + 1, at, mut w)
         if w.found || w.exceeded { return }
+        if !x.blame[depth + 1][depth] {
+            // This choice has no part in it, so no other candidate here can help either.
+            for d in 0..depth { x.blame[depth][d] = x.blame[depth + 1][d] }
+            return
+        }
+        for d in 0..depth { if x.blame[depth + 1][d] { x.blame[depth][d] = true } }
     }
-    if !tried && w.first == "" { w.first = untried(s, wants, kind, which, owner, req) }
+    if !tried && w.first == "" { w.first = untried(s, wants, kind, which, owner, at.need) }
 }
 
 /// Resolve the exact immutable snapshot; never returns a partial plan on refusal.
 pub fn resolve(s: model.Snapshot, wants: List[model.Need]) -> Plan {
     var w = Work { nodes: 0, exceeded: false, found: false, selected: List[int](), first: "" }
-    let t = tables(s, wants)
-    var chosen = List[int]()
-    for _i in 0..s.packages.len { (mut chosen).push(-1) }
-    walk(t, s, wants, mut chosen, 0, mut w)
+    var ix = index(s)
+    var asked = List[int]()
+    for n in wants { (mut asked).push(need(mut ix, n, false)) }
+    var x = Search { chosen: List[int](), blame: List[List[bool]]() }
+    walk(
+        s,
+        wants,
+        asked,
+        mut ix,
+        mut x,
+        0,
+        Met { holds: 0, wants: 0, owner: 0, need: 0, installed: 0 },
+        mut w,
+    )
     var status = "unsatisfiable"
     if w.found { status = "solved" } else if w.exceeded { status = "budget-exceeded" }
     var explanation = "exhaustive proof; {w.first}"
