@@ -1508,6 +1508,8 @@ fn rebased(g: db.Db, next: db.Db) -> db.Db {
 
 // ------------------------------------------------------------------ read-only verbs
 
+/// It says everything it can read, and exits 1 when something it says keeps packages from being changed: work that was
+/// cut, or a damaged record of package set-up. A script then sees it without reading the words.
 fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     let c = open_root(opts, fp, "status", place)
     if c.root.error != "" { return denied(c) }
@@ -1543,7 +1545,9 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
         if o.g.error != "" { return finish_open(o, 1, o.g.error) }
     }
     let g = copy o.g
-    if damaged(c) { warn_damaged() }
+    var code = 0
+    if waiting != "" { code = 1 }
+    if damaged(c) { warn_damaged(); code = 1 }
     release(o)
     if opts.as_json {
         var s = "{{\"generation\":{g.generation},\"pending\":{quote(waiting)},\"ownership\":{quote(g.ownership)},\"packages\":["
@@ -1575,7 +1579,7 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
             s += "{{\"kind\":{quote(a.kind)},\"name\":{quote(a.name)},\"package\":{quote(a.package)}}}"
         }
         print(s + "]}}")
-        return 0
+        return code
     }
     print("generation {g.generation} ({g.ownership})")
     if waiting != "" { print("recovery-needed {waiting}") }
@@ -1583,7 +1587,7 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     for r in g.residuals { print("residual {r.path} {r.package}") }
     for p in g.proposals { print("proposal {p.path} {p.package}") }
     for a in g.pending { print("pending {a.kind} {a.name} {a.package}") }
-    0
+    code
 }
 
 fn verify(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
