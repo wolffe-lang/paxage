@@ -183,8 +183,8 @@ pub fn root_id(mbr: List[byte], primary: Gpt, backup: Gpt, extent: Extent) -> Ro
     if !primary.head.sound || primary.head.other >= extent.disk { return refuse("primary") }
     if !protective(mbr, primary.head.other) { return refuse("mbr") }
     if !primary.sound && !backup.sound { return refuse("both") }
-    if !primary.sound { return refuse("primary") }
-    if !backup.sound { return refuse("backup") }
+    if !primary.sound { return root_id(mbr, backup, backup, extent) }
+    if !backup.sound { return root_id(mbr, primary, primary, extent) }
     if !agree(primary, backup) { return refuse("differ") }
     // The installed layout: the boot partition starts at sector 4096 and the root follows it.
     var boot = false
