@@ -304,12 +304,13 @@ def snapshot_400(e):
 @row('bound-newer')
 def newer(e):
     """Installed packages with thousands of newer versions listed. SHAPE, names, newer versions of each, the most search
-    nodes, and what must be chosen. The probe holds the snapshot in memory: a list file cannot name so many yet."""
+    nodes, and what must be chosen. Going back costs one look at each other name for each newer version, not a product of
+    versions: 17 x 3 + 18 nodes. The probe holds the snapshot in memory: a list file cannot name so many yet."""
     probe = ROOT / 'target/bin/solver-probe'
     for shape, names, versions, nodes, last in (
             ('newer', 17, 3, 18, 'n0=4-1'), ('newer', 17, 300, 18, 'n0=301-1'), ('newer', 2, 5000, 3, 'n0=5001-1'),
             ('newer', 256, 20, 257, 'n0=21-1'),
-            ('back', 17, 3, 40, 'n0=1-1'), ('back', 17, 300, 5200, 'n0=1-1'),
+            ('back', 17, 3, 69, 'n0=1-1'), ('back', 17, 300, 5118, 'n0=1-1'),
             ('broken', 17, 300, 5200, 'n0=1-1'), ('chain', 20, 100, 200, 'c19=1-1')):
         name = f'bound-newer-{shape}-{names}x{versions}'
         started = time.monotonic()
