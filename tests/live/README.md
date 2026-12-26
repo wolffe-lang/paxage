@@ -158,7 +158,7 @@ python3 -I tests/live/pax_boot.py --pax "$PAX" --tools "$TOOLS" --stick "$STICK"
 `TOOLS` holds static builds of that tree's `pax-boot`, `paxfat`, `paxgpt` and `pax-rescue`. `both` stops `pax-boot` while its
 real `paxfat` writes the boot partition and asks the client, then the other way round. `killed` kills `pax-boot` there,
 so only the lock its `paxfat` still holds keeps the client out; `killed-unmarked` does that on a disk without the update
-lock. `loop` starts both at once, many times. After each guest the host checks both partitions. In a rescue session the
+lock. `loop` starts both together many times, each first in turn and with a growing lead. After each guest the host checks both partitions. In a rescue session the
 disk is mounted by PAX's `pax-rescue mount`.
 
 ## Public-site rows
