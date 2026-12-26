@@ -29,7 +29,10 @@ OFFLINE = {'offline-' + k: k for k in ('idle', 'discard', 'undo', 'finish', 'bad
 OFFLINE['offline-other'] = 'idle'
 ENROLL = ('enroll', 'pair-link', 'pair-mismatch')
 # A kernel trial PAX rolled back: the database still names the failed kernel. kernel-reconcile boots its disk twice.
-KERNEL = ('kernel-reconcile', 'kernel-no-reserve')
+# kernel-unsettled holds a directory among the reserves: the reconciliation commits, its cleanup stops, and startup must
+# not go on. With the directory gone, the next boot finishes it and the one after is idle.
+KERNEL = ('kernel-reconcile', 'kernel-no-reserve', 'kernel-unsettled')
+STRAY = 'var/lib/paxage/kernel-reserve/stray'
 KERNEL_FILE = 'usr/lib/pax/kernel/{}/pax'
 NO_RESERVE = 'rescue: kernel not reconciled: no-reserve; at the maintenance prompt run: install pax-kernel=1-1'
 MAINT = 'Package maintenance> '
@@ -89,9 +92,11 @@ def kernel_history(ct, top, root, elf, case):
     if case == 'kernel-no-reserve':
         # A kernel replaced before the reserve existed.
         shutil.rmtree(state / 'kernel-reserve', ignore_errors=True)
+    if case == 'kernel-unsettled':
+        (root / STRAY).mkdir()
     (root / 'var/lib/pax-boot').mkdir(parents=True)
     (root / 'var/lib/pax-boot/state').write_text(ct.BOOT_STATE.format(d=d, f=f, e='e' * 64))
-    keep, gone = ('1-1', '2-1') if case == 'kernel-reconcile' else ('2-1', '1-1')
+    keep, gone = ('1-1', '2-1') if case != 'kernel-no-reserve' else ('2-1', '1-1')
     return {'kernel': elf if keep == '1-1' else two, 'kernel-path': ('/' + KERNEL_FILE.format(keep)).encode(),
             'kernel-gone': f'/usr/lib/pax/kernel/{gone}'.encode()}
 
@@ -270,6 +275,14 @@ def boot(opts, ct, repo, case, console):
     return [('BOOT-' + case.upper(), ok, cause)]
 
 
+def clear_stray(disk):
+    """Offline: replay the stopped disk's journal, then take the directory away."""
+    p = subprocess.run(['e2fsck', '-fy', str(disk)], capture_output=True, timeout=180)
+    need(p.returncode in (0, 1), f'offline replay: {p.returncode}')
+    run('debugfs', '-w', '-R', f'rmdir /{STRAY}', disk)
+    run('e2fsck', '-fn', disk)
+
+
 def kernel_boots(opts, ct, repo, case, console):
     """Boot the rolled-back root: the recovery copy reconciles, or says why not, before any service starts. The
     guest kernel measures the file it booted, and that file is pax-kernel 1-1's."""
@@ -278,10 +291,16 @@ def kernel_boots(opts, ct, repo, case, console):
     iso, disk = image(opts, ct, repo, case, top, None)
     elf = opts.elf.read_bytes()
     texts = []
-    for out in [top] + ([top / 'second'] if case == 'kernel-reconcile' else []):
+    later = {'kernel-reconcile': ['second'], 'kernel-unsettled': ['second', 'third']}.get(case, [])
+    for out in [top] + [top / name for name in later]:
+        if case == 'kernel-unsettled' and out.name == 'second':
+            clear_stray(disk)
         con = console(out, iso, disk)
         try:
             need(con.wait('pax login: |Package rescue> ', 120), 'no gate outcome')
+            if RESCUE.encode() in con.seen:
+                con.type('status')
+                need(con.wait(RESCUE, 30), 'no second rescue prompt')
         finally:
             con.quit()
         text = normalized((out / 'serial.log').read_bytes())
@@ -297,6 +316,12 @@ def kernel_boots(opts, ct, repo, case, console):
         return key, FX['order'](text, first, 'kernel'), f'saw {seen}'
     if case == 'kernel-no-reserve':
         return [outcome('KERNEL-NO-RESERVE', texts[0], NO_RESERVE)]
+    if case == 'kernel-unsettled':
+        first = [s for s in texts[0].splitlines() if s.startswith(('paxage: ', 'rescue: ', 'STATE ', 'pax login: ',
+                                                                   'Recovery blocked'))]
+        return [('KERNEL-UNSETTLED', FX['blocked'](texts[0], 'recovery-needed: t3 pending; '), f'saw {first}'),
+                outcome('KERNEL-UNSETTLED-FINISHED', texts[1], 'rescue: finished t3'),
+                outcome('KERNEL-UNSETTLED-IDLE', texts[2], 'rescue: nothing to do')]
     return [outcome('KERNEL-RECONCILE', texts[0], ct.RECONCILED),
             outcome('KERNEL-IDLE', texts[1], 'rescue: nothing to do')]
 
