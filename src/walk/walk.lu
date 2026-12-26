@@ -10,8 +10,27 @@ use payload
 use std.str as text
 use std.x.crypto.sha2 as sha2
 
-/// The held synthetic root: its canonical path, handle and identity.
-pub struct Root { path: str, fd: int, dev: int, ino: int, cwd: str, error: str }
+/// The held root: its canonical path, handle and identity, and what admission found and took.
+/// marked: it is an installed PAX system. target: the held lock file every PAX writer shares, or -1. A lock on
+/// the root directory itself is on fd. seen and proof are what a second look must find again. stand is the
+/// test-only program's answer for the disk. code is the exit status that goes with error; 0 means 1.
+pub struct Root {
+    path: str,
+    fd: int,
+    dev: int,
+    ino: int,
+    cwd: str,
+    error: str,
+    code: int,
+    marked: bool,
+    target: int,
+    seen: str,
+    proof: str,
+    stand: str,
+}
+
+/// Whether the root is an installed PAX system: the running one, or one that carries its lock files.
+pub fn installed(r: Root) -> bool { r.path == "/" || r.marked }
 
 /// A held directory reached by the walk, with every level's identity for pinning.
 pub struct Dir { fd: int, rel: str, names: List[str], devs: List[int], inos: List[int], error: str }
@@ -91,7 +110,20 @@ pub fn absolute(r: Root, rel: str) -> str {
 /// Hold the root. The caller's path is canonicalized once; afterwards only the
 /// handle and its identity are trusted.
 pub fn open_root(path: str) -> Root {
-    var r = Root { path: "", fd: -1, dev: 0, ino: 0, cwd: "", error: "" }
+    var r = Root {
+        path: "",
+        fd: -1,
+        dev: 0,
+        ino: 0,
+        cwd: "",
+        error: "",
+        code: 0,
+        marked: false,
+        target: -1,
+        seen: "none",
+        proof: "",
+        stand: "",
+    }
     let cwd = os_cwd() else |_| { r.error = "root-cwd"; return r }
     r.cwd = cwd
     let real = fs_realpath(path) else |_| { r.error = "root-missing"; return r }
@@ -113,9 +145,11 @@ pub fn open_root(path: str) -> Root {
     r
 }
 
-/// Release the root handle and return to the caller's working directory.
+/// Release the target lock, then the root handle with any lock on the directory, and return to the caller's
+/// working directory.
 pub fn close_root(r: Root) {
     os_chdir(r.cwd) else |_| {}
+    if r.target >= 0 { fs_close(r.target) else |_| {} }
     if r.fd >= 0 { fs_close(r.fd) else |_| {} }
 }
 
@@ -339,19 +373,21 @@ pub fn look_path(r: Root, rel: str, hash: bool) -> Ident {
 }
 
 /// The entry names of a directory and why they could not be read: an empty list with an empty error is an empty directory.
-pub struct Names { list: List[str], error: str }
+/// odd counts the names that are not UTF-8: they are entries, but no caller can use their text.
+pub struct Names { list: List[str], odd: int, error: str }
 
 /// Entry names of a held directory, in host order.
 pub fn names(d: Dir) -> Names {
     var out = List[str]()
     let rows = fs_read_dir_entries_at(d.fd) else |_| {
-        return Names { list: out, error: "walk-read {d.rel}" }
+        return Names { list: out, odd: 0, error: "walk-read {d.rel}" }
     }
+    var odd: int = 0
     for row in rows {
-        let n = str_from_utf8(row[1..row.len]) else |_| { continue }
+        let n = str_from_utf8(row[1..row.len]) else |_| { odd += 1; continue }
         (mut out).push(n)
     }
-    Names { list: out, error: "" }
+    Names { list: out, odd, error: "" }
 }
 
 fn remove_fd(parent: int, name: str, depth: int) -> str {
