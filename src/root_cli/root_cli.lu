@@ -532,6 +532,7 @@ fn enroll(c: txn.Ctx, g: db.Db, trust: state.State) -> str {
     if synced != "" { return synced }
     let moved = admission.still(c.root)
     if moved != "" { return moved }
+    if c.root.marked { let _early = admission.write_record(c.root, c.fail) }
     let before = failpoint.hit(c.fail, "init-before-publish", "")
     if before != "" { return "init-before-publish: {before}" }
     let guard = gate.recheck(c.root, "init")
