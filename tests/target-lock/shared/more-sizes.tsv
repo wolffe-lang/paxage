@@ -1,0 +1,14 @@
+number	good	262144\n	34\n	1\n
+zero	refused	0\n	34\n	1\n
+largest	good	18014398509481983\n	34\n	1\n
+one-too-large	refused	18014398509481984\n	34\n	1\n
+thirty-digits	refused	111111111111111111111111111111\n	34\n	1\n
+no-newline	refused	262144	34\n	1\n
+two-newlines	refused	262144\n\n	34\n	1\n
+empty	refused		34\n	1\n
+only-newline	refused	\n	34\n	1\n
+plus	refused	+1\n	34\n	1\n
+minus	refused	-1\n	34\n	1\n
+space	refused	1 \n	34\n	1\n
+leading-zero	refused	01\n	34\n	1\n
+hexadecimal	refused	0x10\n	34\n	1\n

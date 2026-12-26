@@ -8,6 +8,7 @@ Run as container root for the ownership rows, as a plain user for the logical
 rows. --all keeps going after a FAIL so a red take names every red row.
 """
 import argparse
+import fcntl
 import resource
 import hashlib
 import tarfile
@@ -2587,40 +2588,60 @@ def mark(root, ident=TARGET_ID, upto='witness'):
     return root
 
 
-def built(name):
+def built(source):
     """One of the two C programs these rows need, made once a take."""
-    out = WORK / name
+    out = WORK / Path(source).stem
     if not out.exists():
-        shared = ['-shared', '-fPIC'] if name.endswith('.so') else []
-        source = ROOT / 'tests' / (name.removesuffix('.so') + '.c')
-        cc = subprocess.run([os.environ.get('CC', 'cc'), *shared, '-Wall', '-Werror', '-o', str(out), str(source)],
-                            capture_output=True, text=True)
+        kind = ['-shared', '-fPIC'] if 'watch' in source else []
+        cc = subprocess.run([os.environ.get('CC', 'cc'), *kind, '-Wall', '-Werror', '-o', str(out),
+                             str(ROOT / 'tests' / source)], capture_output=True, text=True)
         if cc.returncode != 0:
-            raise SystemExit(f'FAIL build-{name} {describe(cc)}')
-    return out
-
-
-def probe(path, kind='exclusive'):
-    p = subprocess.run([str(built('target-lock-holder')), 'probe', kind, str(path)], capture_output=True, text=True)
-    return {0: 'free', 7: 'busy'}.get(p.returncode, describe(p))
+            raise SystemExit(f'FAIL build-{source} {describe(cc)}')
+    return str(out)
 
 
 class Holding:
-    """The independent holder of one lock for the length of a with block."""
+    """The one lock holder PAX's own tests use, for the length of a with block: it has the lock file or the claim on the
+    directory, never both, and says who has the other one."""
 
-    def __init__(self, kind, path, how='hold'):
-        self.args = [str(built('target-lock-holder')), how, kind, str(path)]
+    def __init__(self, kind, root, which='lock'):
+        self.args = [built('target-lock/holder.c'), str(root), which, kind]
+
+    def start(self):
+        self.proc = subprocess.Popen(self.args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     text=True)
+        return self.proc.stdout.readline().strip() == 'held'
+
+    def other(self):
+        self.proc.stdin.write('\n')
+        self.proc.stdin.flush()
+        return self.proc.stdout.readline().strip()
 
     def __enter__(self):
-        self.proc = subprocess.Popen(self.args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        line = self.proc.stdout.readline().strip()
-        if line != 'held':
-            raise OSError(f'the holder answered {line!r}: {self.args}')
+        if not self.start():
+            raise OSError(f'the holder did not get its lock: {self.proc.communicate()[1]}')
         return self
 
     def __exit__(self, *exc):
         self.proc.communicate()
         return False
+
+
+def probe(root, which, kind='exclusive'):
+    """Whether the lock file, the claim or the client's own lock can be had now."""
+    if which == 'own':
+        with open(Path(root) / OWN_LOCK) as f:
+            try:
+                fcntl.flock(f, (fcntl.LOCK_EX if kind == 'exclusive' else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 'busy'
+            return 'free'
+    h = Holding(kind, root, which)
+    held = h.start()
+    err = h.proc.communicate()[1]
+    if held:
+        return 'free'
+    return 'busy' if err.startswith('holder: the lock to hold: ') else err
 
 
 def at(place):
@@ -2756,23 +2777,23 @@ def target_busy(r):
     if not target_rows('target-busy'):
         return
     root = mark(r.ready('target-busy', 'lone'))
-    lock, before = root / UPDATE / 'lock', reset_tree(root)
-    with Holding('exclusive', lock):
+    before = reset_tree(root)
+    with Holding('exclusive', root) as h:
         # Nobody has the directory: only the lock file can be what refuses here.
-        check(probe(root) == 'free', 'target-busy-directory-is-free')
         for name in MOUNTED:
+            check(h.other() == 'free', f'target-busy-directory-is-free-{name}')
             untouched(verb(name, root), root, before, f'target-busy-{name}', 7, 'locked: target lock')
             untouched(verb(name, root, place=f'{ADMITTED} volume=yes'), root, before, f'target-busy-{name}-volume', 7,
                       'locked: target lock')
-    with Holding('shared', lock):
-        check(probe(root) == 'free', 'target-busy-shared-directory-is-free')
+    with Holding('shared', root) as h:
+        check(h.other() == 'free', 'target-busy-shared-directory-is-free')
         untouched(verb('rescue', root), root, before, 'target-busy-shared-rescue', 7, 'locked: target lock')
         for name in READERS:
             ok(verb(name, root, place=ADMITTED), f'target-busy-shared-{name}')
     # A busy lock is the answer whatever the state behind it is like: nothing of it was looked at.
     (root / 'var/lib/paxage/current').write_bytes(b'damaged\n')
     before = reset_tree(root)
-    with Holding('exclusive', lock):
+    with Holding('exclusive', root):
         for name in MOUNTED:
             untouched(verb(name, root, place=ADMITTED), root, before, f'target-busy-before-state-{name}', 7,
                       'locked: target lock')
@@ -2826,18 +2847,18 @@ def target_reverse(r):
     if not target_rows('target-reverse'):
         return
     root = mark(r.ready('target-reverse', 'lone'))
-    lock, own = root / UPDATE / 'lock', root / OWN_LOCK
     for name in MOUNTED:
         # Stopped before its first read of the state, and killed there: the independent program meets every lock.
         for end in ('go', 'crash'):
             proc, fifo = stopped(root, 'read', f'{ADMITTED} volume=yes', name)
             reader = name in READERS
-            seen = {(label, kind): probe(path, kind) for label, path in (('target', lock), ('claim', root), ('own', own))
+            seen = {(which, kind): probe(root, which, kind) for which in ('lock', 'claim', 'own')
                     for kind in ('exclusive', 'shared')}
             want = {key: 'free' if reader and key[1] == 'shared' else 'busy' for key in seen}
             resume(proc, fifo, end)
             check(seen == want, f'target-reverse-{name}-{end}', f'{seen}')
-            check([probe(p) for p in (lock, root, own)] == ['free'] * 3, f'target-reverse-{name}-{end}-released')
+            check([probe(root, w) for w in ('lock', 'claim', 'own')] == ['free'] * 3,
+                  f'target-reverse-{name}-{end}-released')
 
 
 @row('target-first-read')
@@ -2849,7 +2870,7 @@ def target_first_read(r):
     for name in MOUNTED:
         log.unlink(missing_ok=True)
         p = verb(name, root, place=f'{ADMITTED} volume=yes',
-                 env={'LD_PRELOAD': str(built('watch-calls.so')), 'WATCH_CALLS': str(log)})
+                 env={'LD_PRELOAD': built('watch-calls.c'), 'WATCH_CALLS': str(log)})
         ok(p, f'target-first-read-{name}')
         calls = log.read_text().splitlines() if log.exists() else []
         kind = 'shared' if name in READERS else 'exclusive'
@@ -2936,7 +2957,7 @@ def target_codes(r):
     marked = mark(r.copy(plain, 'target-codes-marked'))
     for number, word in ((5, 'io'), (38, 'unsupported')):
         def broken(path):
-            return {'LD_PRELOAD': str(built('watch-calls.so')), 'FAIL_FLOCK': str(path), 'FAIL_FLOCK_ERRNO': str(number)}
+            return {'LD_PRELOAD': built('watch-calls.c'), 'FAIL_FLOCK': str(path), 'FAIL_FLOCK_ERRNO': str(number)}
         refused(verb('rescue', marked, env=broken(marked / UPDATE / 'lock')), f'target-codes-target-{word}', 1,
                 f'target-lock-{word}')
         refused(verb('rescue', marked, place=ADMITTED, env=broken(marked / OWN_LOCK)), f'target-codes-own-{word}', 1,
