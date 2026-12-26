@@ -117,6 +117,152 @@ fn draw(mut state: int, bound: int) -> int {
     state / 65536 % bound
 }
 
+/// S2 read literally: the first unmet obligation, its candidates in order, and back one choice at a time. The solver may
+/// skip only what holds no plan, so both must find the same plan, or none, on every graph small enough for this one.
+fn plain(
+    s: model.Snapshot,
+    wants: List[model.Need],
+    order: List[int],
+    chosen: List[int],
+    mut out: List[int],
+) -> bool {
+    var found = List[bool]()
+    var tested = false
+    for h in s.holds {
+        var kept = false
+        for i in chosen { if model.id(s.packages[i]) == h { kept = true } }
+        if kept || tested { continue }
+        tested = true
+        for i in order { (mut found).push(model.id(s.packages[i]) == h) }
+    }
+    var needs = copy wants
+    for i in chosen { for n in s.packages[i].requires { (mut needs).push(copy n) } }
+    for n in needs {
+        if tested { break }
+        var kept = false
+        for i in chosen { if solver.satisfies(s.packages[i], n) { kept = true } }
+        if kept { continue }
+        tested = true
+        for i in order { (mut found).push(solver.satisfies(s.packages[i], n)) }
+    }
+    for old in s.installed {
+        if tested { break }
+        var was = 0
+        for i in order { if model.id(s.packages[i]) == old { was = i } }
+        var kept = false
+        for i in chosen { if takes_place(s.packages[i], s.packages[was]) { kept = true } }
+        if kept { continue }
+        tested = true
+        for i in order { (mut found).push(takes_place(s.packages[i], s.packages[was])) }
+    }
+    if !tested {
+        for i in chosen { (mut out).push(i) }
+        return true
+    }
+    for k in 0..order.len {
+        if !found[k] || !beside(s, chosen, order[k]) { continue }
+        var next = copy chosen
+        (mut next).push(order[k])
+        if plain(s, wants, order, next, mut out) { return true }
+    }
+    false
+}
+
+fn names(p: model.Package, n: model.Need) -> bool {
+    p.name == n.name && solver.satisfies(p, n)
+}
+
+fn takes_place(p: model.Package, old: model.Package) -> bool {
+    if p.name == old.name && p.arch == old.arch && p.slot == old.slot { return true }
+    for r in p.replaces { if names(old, r) { return true } }
+    false
+}
+
+fn beside(s: model.Snapshot, chosen: List[int], c: int) -> bool {
+    let p = copy s.packages[c]
+    if p.arch != s.arch { return false }
+    for i in chosen {
+        let q = copy s.packages[i]
+        if p.name == q.name && p.arch == q.arch && p.slot == q.slot { return false }
+        for n in p.conflicts { if solver.satisfies(q, n) { return false } }
+        for n in q.conflicts { if solver.satisfies(p, n) { return false } }
+        for old in s.installed {
+            if model.id(q) == old { for n in p.replaces { if names(q, n) { return false } } }
+            if model.id(p) == old { for n in q.replaces { if names(p, n) { return false } } }
+        }
+    }
+    true
+}
+
+/// 10,000 larger graphs, with several wants, dependencies and versions a name, against plain().
+fn same_plans() -> bool {
+    let seed = 905340117
+    print("solver same-plan seed={seed} graphs=10000")
+    var rng = seed
+    var solved = 0
+    for graph in 0..10000 {
+        var ps = List[model.Package]()
+        // Version 3 of every name first, so that the order here is S2's order: version, then name.
+        for v in 0..3 {
+            for f in 0..4 {
+                var p = package(Vertex {
+                    family: f,
+                    revision: 3 - v,
+                    abi: 0,
+                    foreign: draw(mut rng, 12) == 0,
+                    dependency: draw(mut rng, 6) - 2,
+                    minimum: draw(mut rng, 3) + 1,
+                    offer: draw(mut rng, 12) - 8,
+                    offered: draw(mut rng, 3) + 1,
+                    conflict: draw(mut rng, 12) - 8,
+                    replacement: draw(mut rng, 16) - 12,
+                })
+                p.optional = List[model.Need]()
+                if draw(mut rng, 3) == 0 { (mut p.requires).push(need(draw(mut rng, 5), 2)) }
+                (mut ps).push(p)
+            }
+        }
+        var old = List[str]()
+        var holds = List[str]()
+        for f in 0..4 {
+            let p = copy ps[(draw(mut rng, 2) + 1) * 4 + f]
+            if p.arch != "x86_64" || draw(mut rng, 2) == 0 { continue }
+            (mut old).push(model.id(p))
+            if draw(mut rng, 4) == 0 { (mut holds).push(model.id(p)) }
+        }
+        var order = List[int]()
+        // Of equal versions and names the architecture decides, and no two here share a name and a version.
+        for i in 0..ps.len { (mut order).push(i) }
+        let s = model.Snapshot {
+            packages: ps,
+            installed: old,
+            holds,
+            arch: "x86_64",
+            slot: "s0",
+            budget: 1000000,
+        }
+        let wants = [
+            any(0),
+            any(1 + draw(mut rng, 3)),
+            need(draw(mut rng, 4), draw(mut rng, 3) + 1),
+        ]
+        var want = List[int]()
+        let exists = plain(s, wants, order, List[int](), mut want)
+        let got = solver.resolve(s, wants)
+        var same = (got.status == "solved") == exists &&
+            got.status != "budget-exceeded" &&
+            got.selected.len == want.len
+        if same { for i in 0..want.len { if got.selected[i] != want[i] { same = false } } }
+        if !check_row(same, "S2-same-plan graph={graph} seed={seed} status={got.status}") {
+            return false
+        }
+        if exists { solved += 1 }
+    }
+    // Both answers must be common, or the comparison says little.
+    print("PASS solver-same-plan-10000 solved={solved}")
+    check_row(solved > 2000 && solved < 8000, "S2-same-plan-mix solved={solved}")
+}
+
 fn main() -> int {
     let seed = 1347240241
     print("solver exhaustive seed={seed} graphs=10000 subsets-per-graph=64")
@@ -262,6 +408,7 @@ fn main() -> int {
     ) {
         return 1
     }
+    if !same_plans() { return 1 }
     print("PASS solver-exhaustive-10000 exit=0")
     print("PASS held-package-refused exit=0")
     0
