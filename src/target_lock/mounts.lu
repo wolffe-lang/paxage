@@ -98,7 +98,26 @@ pub fn mount(table: List[byte], device: str) -> Mount {
 /// Whether the running system is PAX's installer or rescue session: its / is the memory file system.
 /// Only PAX has one. There, a table that was not read or does not answer counts as one.
 pub fn installer(system: str, read: bool, table: List[byte]) -> bool {
-    system == "" && read && table.len == 0
+    if system != "pax" { return false }
+    if !read || table.len == 0 || table.len == 4096 || table[table.len - 1] != 10 as byte {
+        return true
+    }
+    // The last line for / is the one on top.
+    var memory = true
+    var start = 0
+    for i in 0..table.len {
+        if table[i] != 10 as byte { continue }
+        let f = fields(table, start, i)
+        start = i + 1
+        if f.len < 5 || !is(f[4], "/") { continue }
+        memory = true
+        for k in 6..f.len {
+            if !is(f[k], "-") { continue }
+            memory = k + 1 >= f.len || is(f[k + 1], "rootfs")
+            break
+        }
+    }
+    memory
 }
 
 /// Decimal digits and one LF, small enough that the size in bytes fits; -1 otherwise.
