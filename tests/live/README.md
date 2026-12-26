@@ -130,6 +130,27 @@ prompt accepts `upgrade`. Use `--case NAME` for a single row. Do not export the 
 directory: it contains disposable test identities. These are not public-site,
 full-disk or physical power-cut tests.
 
+## The update lock on real disks
+
+`tests/live/target_lock.py` runs the shipped client on partitions that its own disk proof has to accept, in guests of
+a PAX live stick's kernel. It needs both static executables of `tools/build --static`, KVM, mtools, e2fsprogs, OVMF, a
+static `cc` and the stick's image, which is only read:
+
+```sh
+python3 -I tests/live/target_lock.py --stick "$STICK" --pax "$PAX" --bin "$BIN" --elf "$ELF" --out "$OUT"
+```
+
+Each group boots its own fresh disks, on ext3 and ext4, under BIOS and UEFI. In `installed`, `/` is the first disk and a
+second one is mounted beside it; in `rescue`, `/` is memory. `proof` offers the right disk, a larger one, a copied tree,
+a nested copy and disks with one damaged table copy. `busy` holds one of the two locks alone, so an answer can only be
+about that one. `reverse` stops the client under its locks and asks what others can have. `evidence` damages, removes
+and restores the record of package set-up. `live` and `live-reverse` do the same on the running root, whose boot phase
+the guest's first program, `target-lock.c`, writes as PAX's init does. `boot` uses PAX's own init: a maintenance
+session, an ordinary start, and a start with a damaged record. `--group`, `--session`, `--fs` and `--leg` select rows.
+
+These rows do not run PAX's own boot tool against the client, and do not mount through PAX's rescue tool. A lock held
+by a test program shows what the client does, not that the two programs agree.
+
 ## Public-site rows
 
 `tests/live/public.py` runs against the public package site with the image's
