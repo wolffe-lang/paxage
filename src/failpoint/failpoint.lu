@@ -23,6 +23,14 @@ pub fn parse(spec: str, fifo: str) -> Fail {
     Fail { name, action, trace: false, fifo, mark: "" }
 }
 
+/// The value of KEY=VALUE among a specification's words, or "".
+pub fn word(spec: str, key: str) -> str {
+    for w in spec.words() {
+        if text.starts_with(w, "{key}=") { return w[key.len + 1..] }
+    }
+    ""
+}
+
 /// The mark action's target: a block device (the recorder's mark export) or a file.
 pub fn marked(f: Fail, path: str) -> Fail {
     Fail { name: f.name, action: f.action, trace: f.trace, fifo: f.fifo, mark: path }
