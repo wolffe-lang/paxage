@@ -1631,9 +1631,40 @@ def unread_held_back(r):
         before = tree_digest(root)
         exactly(older('upgrade', '--root', root, '--now', NOW), 'U-held-back', 0,
                 stdout='ignored auth 0.1-2: needs feature setid\n'
-                       'held-back auth: installed 0.1-1, newer 0.1-2 needs feature setid; upgrade paxage first\n'
+                       'held-back auth: installed 0.1-1, newer 0.1-2 needs feature setid; upgrade pxg first\n'
                        'upgrade ok nothing to do\n')
         check(installed(root) == {'auth': ('0.1-1', 'explicit')} and tree_digest(root) == before, 'U-held-back-kept')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('install-client-path')
+def install_client_path(r):
+    # Only the package pxg may own the directory the client takes its next version from. Another package is refused
+    # before anything is written, asked for by name or only needed by one that is; pxg installs, upgrades and leaves.
+    def carrier(name, version):
+        return Package(name, version, {'usr': ('dir', 0o755), 'usr/lib': ('dir', 0o755), 'usr/lib/paxage': ('dir', 0o755),
+                                       'usr/lib/paxage/pxg': ('file', 0o755, f'{name} {version}\n'.encode())})
+
+    needs = Package('shaded', '1-1', {'usr': ('dir', 0o755), 'usr/shaded': ('file', 0o644, b'shaded\n')},
+                    requires=[dep('shade')])
+    r.repo.publish(universe() + [carrier('shade', '1-1'), needs, carrier('pxg', '0.1-1')])
+    try:
+        root = r.ready('client-path', 'alpha')
+        before = tree_digest(root)
+        for name in ('shade', 'shaded'):
+            refused(pxg('install', '--root', root, name, '--now', NOW), f'install-client-path-{name}', 1,
+                    'client-path usr/lib/paxage')
+        check(tree_digest(root) == before, 'install-client-path-no-writes')
+        for version in ('0.1-1', '0.2-1'):
+            r.repo.publish(universe() + [carrier('pxg', v) for v in ('0.1-1', '0.2-1') if v <= version])
+            p = pxg('install', '--root', root, f'pxg={version}', '--now', NOW)
+            held = root / 'usr/lib/paxage/pxg'
+            check(p.returncode == 0 and held.read_bytes() == f'pxg {version}\n'.encode(),
+                  f'install-client-path-pxg-{version}', describe(p))
+        p = pxg('remove', '--root', root, 'pxg')
+        check(p.returncode == 0 and not (root / 'usr/lib/paxage').exists() and (root / 'usr/bin/alpha').exists(),
+              'install-client-path-removed', describe(p))
     finally:
         r.repo.publish(universe())
 
