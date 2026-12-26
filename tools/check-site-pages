@@ -612,13 +612,14 @@ def main():
 
     def row_plan(row):
         """Every case of the public plan the site-pages vector set signs, rendered unsigned first: a plan defect
-        shows here, before any signed fixture is made."""
+        shows here, before any signed fixture is made. The signed set is pinned to the plan's bytes, so its case of 65
+        packages still names the refusal it once had; it renders like any other."""
         plan = json.loads((ROOT / 'tests/site/site-pages-plan.json').read_bytes())
         verdicts = {}
         for case in plan['cases']:
             # The launch-size case holds a 1,600-record manifest, whose schema check alone takes about a minute.
             p, out = render(f"{row}-{case['name']}", [plan_package(spec) for spec in case['packages']], timeout=900)
-            if case['refusal'] is None:
+            if case['refusal'] in (None, 'site-package-limit'):
                 rows_ = first_table(out / 'packages/index.html') if p.returncode == 0 else []
                 identities = {(s['name'], s['arch'], s['slot']) for s in case['packages']}
                 verdicts[case['name']] = p.returncode == 0 and len(rows_) == len(identities) + 1
