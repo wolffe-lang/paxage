@@ -192,6 +192,16 @@ def reference(value):
             HASH.fullmatch(value['sha256']) is not None)
 
 
+def package_value(value):
+    """Whether a package's value has T22's fields."""
+    files = value.get('files')
+    return (integer(value.get('schema')) and value['schema'] > 0 and isinstance(value.get('features'), list) and
+            all(isinstance(f, str) and f for f in value['features']) and isinstance(files, dict) and
+            all(reference(files.get(k)) for k in ('manifest', 'payload', 'buildinfo')) and
+            ('site-data' not in files or reference(files['site-data'])) and
+            all(isinstance(value[k], str) and value[k] for k in ('withdrawn', 'removed') if k in value))
+
+
 def index_field(index):
     if not isinstance(index, dict) or not integer(index.get('format')):
         raise Refused('index-field')
@@ -227,12 +237,13 @@ def read_page(fetch, ref, height, low, high):
         for e in entries:
             if height == 1:
                 key, good = e['key'], isinstance(e['value'], dict)
+                good = good and (key[0] != 'package' or package_value(e['value']))
             else:
                 key, good = e['first'], reference(e) and integer(e['versions'])
             if not good or not isinstance(key, list):
                 raise ValueError
             keys.append(sort_key(key))
-    except (ValueError, KeyError, TypeError, Refused) as error:
+    except (ValueError, KeyError, TypeError, IndexError, Refused) as error:
         raise Refused('index-page') from error
     if not entries and (height > 1 or low is not None):
         raise Refused('index-page')
