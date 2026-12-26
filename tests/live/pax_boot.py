@@ -12,7 +12,7 @@ running system; in `rescue` it is the only one, and PAX's own `pax-rescue mount`
     both             pax-boot stopped while its real paxfat writes, the client beside it; then the other way round
     killed           pax-boot killed there: only the update lock, held by paxfat, is left to keep the client out
     killed-unmarked  the same on a disk that has no update lock yet, where paxfat holds the root directory
-    loop             both started at once, many times: supporting evidence, not a proof
+    loop             both started together, each first in turn and with a growing lead: supporting evidence, not a proof
 """
 import argparse
 import os
@@ -135,23 +135,25 @@ GROUPS = {'both': both, 'killed': lambda s: orphan(s, True), 'killed-unmarked': 
 
 
 def package_tree(ct, work, pb):
-    """A root the client set up: a kernel package newer than the boot partition's kernel, and the loader's."""
+    """A root the client set up, with a kernel package newer than the boot partition's kernel. The loader's files come with
+    the image, as in PAX's own rows: the client does not work on an installed system where a package owns them."""
     top = ct.fixture_dir(work / 'boot-inputs')
     ct.fixture_dir(top / 'packages')
     repo = ct.Repo(top)
     repo.setup()
     kernels, efi, bios = (pb['blob']('kernel 1-1', 1 << 20), pb['blob']('kernel 2-1', 12 << 20)), \
         pb['blob']('efi', 65536), pb['blob']('bios', 65536)
-    repo.publish([ct.Package('pax-kernel', '2-1', {KERNEL: ('file', 0o644, kernels[1])}),
-                  ct.Package('limine', '1-1', {'usr/lib/limine/BOOTX64.EFI': ('file', 0o644, efi),
-                                               'usr/lib/limine/limine-bios.sys': ('file', 0o644, bios)})])
+    repo.publish([ct.Package('pax-kernel', '2-1', {KERNEL: ('file', 0o644, kernels[1])})])
     root = work / 'boot-tree'
     root.mkdir(mode=0o755)
     for args in (('init', '--repo', repo.url, '--pinned-root', repo.pinned, '--arch', ct.ARCH, '--slot', ct.SLOT),
-                 ('install', 'pax-kernel', 'limine')):
+                 ('install', 'pax-kernel')):
         p = ct.pxg(args[0], '--root', root, *args[1:], '--now', ct.NOW)
         need(p.returncode == 0, f'{args[0]}: {ct.describe(p)}')
     need((root / KERNEL).read_bytes() == kernels[1], 'the kernel package is not in place')
+    (root / 'usr/lib/limine').mkdir(mode=0o755)
+    for name, data in (('BOOTX64.EFI', efi), ('limine-bios.sys', bios)):
+        ct.put(root / 'usr/lib/limine' / name, data, 0o644)
     return root, kernels, efi, bios
 
 
