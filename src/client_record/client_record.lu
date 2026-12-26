@@ -1,6 +1,16 @@
-//! The record of the client's own replacement. Nothing is decided yet: every row over this is red.
+//! The record of the client's own replacement, and what the next recovery pass does about it.
+//!
+//! The package `pxg` never owns the client. The client copies that package's file over itself, and the recovery copy
+//! follows only after the new client has passed a trial. This record says how far that has come. Nothing here reads or
+//! writes a file: a caller gives the bytes, and the digests of the two copies as they are now.
 
-/// Not written yet.
+use schema
+use version
+use std.str as text
+
+/// The client that was accepted, the one on trial, whether its trial was started, and the last one that failed with
+/// its reason. `error` is "" for a sound record, `client-record-absent` for no bytes at all, `client-record-version`
+/// for the record of a later client and `client-record-malformed` for anything else.
 pub struct Record {
     active: str,
     active_sha: str,
@@ -13,7 +23,7 @@ pub struct Record {
     error: str,
 }
 
-fn blank() -> Record {
+fn blank(error: str) -> Record {
     Record {
         active: "",
         active_sha: "",
@@ -23,38 +33,165 @@ fn blank() -> Record {
         failed: "",
         failed_sha: "",
         reason: "",
-        error: "unwritten",
+        error,
     }
 }
 
-/// Not written yet.
-pub fn parse(_bytes: List[byte]) -> Record { blank() }
+/// A release (`0.6.0`, all that an image's client knows of itself) or a package version (`0.6.0-1`).
+fn version_word(w: str) -> bool { version.valid(w) || version.valid("{w}-1") }
 
-/// Not written yet.
-pub fn render(_r: Record) -> str { "" }
-
-/// Not written yet.
-pub fn private(_kind: str, _uid: int, _gid: int, _mode: int, _links: int, _home: bool) -> bool {
-    false
+/// Lowercase letters, digits and `-`: `exit-1`, `signal-11`, `no-result`.
+fn reason_word(w: str) -> bool {
+    if w == "" || w == "-" { return false }
+    for c in w.bytes() {
+        let n = c as int
+        if !(n >= 97 && n <= 122 || n >= 48 && n <= 57 || n == 45) { return false }
+    }
+    true
 }
 
-/// Not written yet.
-pub fn decide(_r: Record, _client: str, _recovery: str) -> str { "" }
+/// The first line of a later record: `paxage-client N` with N a plain number above 1.
+fn later(line: str) -> bool {
+    let words = text.split(line, " ")
+    if words.len != 2 || words[0] != "paxage-client" { return false }
+    let n = words[1].to_int() else |_| { return false }
+    n > 1 && "{n}" == words[1]
+}
 
-/// Not written yet.
-pub fn adopted(_version: str, _sha: str) -> Record { blank() }
+/// Read a record. Only the spelling `render` gives is sound, so that two records that mean the same are the same bytes.
+pub fn parse(bytes: List[byte]) -> Record {
+    if bytes.len == 0 { return blank("client-record-absent") }
+    let bad = blank("client-record-malformed")
+    let whole = str_from_utf8(bytes) else |_| { return bad }
+    let lines = text.split(whole, "\n")
+    if lines.len < 2 { return bad }
+    if later(lines[0]) { return blank("client-record-version") }
+    if lines.len != 6 || lines[0] != "paxage-client 1" || lines[5] != "" { return bad }
+    var r = blank("")
+    let keys = ["active", "trial", "attempt", "failed"]
+    for i in 0..keys.len {
+        let w = text.split(lines[i + 1], " ")
+        if w[0] != keys[i] || w.len < 2 { return bad }
+        if keys[i] == "attempt" {
+            if w.len != 2 || w[1] != "0" && w[1] != "1" { return bad }
+            if w[1] == "1" { r.attempt = 1 }
+            continue
+        }
+        if keys[i] != "active" && w.len == 2 && w[1] == "-" { continue }
+        let want = if keys[i] == "failed" then 4 else 3
+        if w.len != want || !version_word(w[1]) || !schema.digest(w[2]) { return bad }
+        if keys[i] == "active" { r.active = w[1]; r.active_sha = w[2] }
+        if keys[i] == "trial" { r.trial = w[1]; r.trial_sha = w[2] }
+        if keys[i] == "failed" {
+            if !reason_word(w[3]) { return bad }
+            r.failed = w[1]
+            r.failed_sha = w[2]
+            r.reason = w[3]
+        }
+    }
+    // One client is never two of these at once, and only a client on trial has an attempt.
+    if r.trial == "" && r.attempt != 0 ||
+        r.trial_sha == r.active_sha ||
+        r.failed_sha == r.active_sha ||
+        r.failed != "" && r.failed_sha == r.trial_sha {
+        return bad
+    }
+    r
+}
 
-/// Not written yet.
-pub fn opened(_r: Record, _version: str, _sha: str) -> Record { blank() }
+/// A sound record's one spelling.
+pub fn render(r: Record) -> str {
+    let trial = if r.trial == "" { "-" } else { "{r.trial} {r.trial_sha}" }
+    let failed = if r.failed == "" { "-" } else { "{r.failed} {r.failed_sha} {r.reason}" }
+    "paxage-client 1\nactive {r.active} {r.active_sha}\ntrial {trial}\nattempt {r.attempt}\nfailed {failed}\n"
+}
 
-/// Not written yet.
-pub fn started(_r: Record) -> Record { blank() }
+/// Whether what holds the record is a file only root can have written: regular, root's, 0600, one name, and on the
+/// root's own volume (`home`). Any other file is treated as damaged, whatever it says.
+pub fn private(kind: str, uid: int, gid: int, mode: int, links: int, home: bool) -> bool {
+    kind == "file" && uid == 0 && gid == 0 && mode == 384 && links == 1 && home
+}
 
-/// Not written yet.
-pub fn accepted(_r: Record) -> Record { blank() }
+/// What the recovery pass does, from the record and the digests of `bin/pxg` and of the recovery copy as they are now
+/// ("" for one that is missing or not a plain program of root's):
+///
+/// - `none`: both are the accepted client and nothing is open;
+/// - `clear`: a replacement stopped before the client changed, so forget it;
+/// - `trial`: the new client is in place and untried;
+/// - `restore`: its trial was started and left no result, so put the recovery copy back as the client;
+/// - `record-failed`: that was done but not written down;
+/// - `accept`: the recovery copy has followed but that was not written down;
+/// - `adopt`: both are one program that nothing here put there (an image upgrade, or somebody by hand);
+/// - `repair`: the client is none of the known ones and the recovery copy is the accepted one;
+/// - `unpaired`: the recovery copy is not the accepted client, so nothing can be concluded and nothing is changed;
+/// - `newer`: the record is a later client's, and only that client may judge it.
+pub fn decide(r: Record, client: str, recovery: str) -> str {
+    if r.error == "client-record-version" { return "newer" }
+    let pair = client != "" && client == recovery
+    if r.error != "" { return if pair then "adopt" else "unpaired" }
+    if pair && client == r.active_sha {
+        if r.trial == "" { return "none" }
+        return if r.attempt == 0 then "clear" else "record-failed"
+    }
+    if pair {
+        return if r.trial != "" && client == r.trial_sha && r.attempt == 1 {
+            "accept"
+        } else {
+            "adopt"
+        }
+    }
+    if recovery != r.active_sha { return "unpaired" }
+    if r.trial != "" && client == r.trial_sha {
+        return if r.attempt == 0 then "trial" else "restore"
+    }
+    "repair"
+}
 
-/// Not written yet.
-pub fn rejected(_r: Record, _reason: str) -> Record { blank() }
+/// Both copies are this client and nothing is open.
+pub fn adopted(release: str, sha: str) -> Record {
+    var r = blank("")
+    r.active = release
+    r.active_sha = sha
+    r
+}
 
-/// Not written yet.
-pub fn cleared(_r: Record) -> Record { blank() }
+/// A new client is about to take the client's place. Asking for the one that failed last forgets that failure.
+pub fn opened(r: Record, release: str, sha: str) -> Record {
+    var next = cleared(r)
+    next.trial = release
+    next.trial_sha = sha
+    if next.failed_sha == sha {
+        next.failed = ""
+        next.failed_sha = ""
+        next.reason = ""
+    }
+    next
+}
+
+/// Its trial begins. Written before the trial, so that a cut in the middle of it is known.
+pub fn started(r: Record) -> Record {
+    var next = copy r
+    next.attempt = 1
+    next
+}
+
+/// It passed, and the recovery copy is that client now.
+pub fn accepted(r: Record) -> Record { adopted(r.trial, r.trial_sha) }
+
+/// It failed, and the client is the accepted one again.
+pub fn rejected(r: Record, reason: str) -> Record {
+    var next = cleared(r)
+    next.failed = r.trial
+    next.failed_sha = r.trial_sha
+    next.reason = reason
+    next
+}
+
+/// No client is on trial.
+pub fn cleared(r: Record) -> Record {
+    var next = copy r
+    next.trial = ""
+    next.trial_sha = ""
+    next.attempt = 0
+    next
+}
