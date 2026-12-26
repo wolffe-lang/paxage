@@ -107,7 +107,6 @@ pub fn state(n: Names) -> str {
     }
     if n.directory == "absent" {
         if n.witness != "absent" { return "malformed" }
-        if n.evidence != "absent" || n.evidence_new != "absent" { return "malformed" }
         if n.directory_new != "absent" || n.witness_new != "absent" { return "incomplete" }
         return "absent"
     }
