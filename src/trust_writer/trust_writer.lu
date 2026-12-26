@@ -183,9 +183,9 @@ pub fn reference(role: str, version: int, expires: int, ref: meta.Entry, signer:
     envelope(signed, [signer])
 }
 
-/// Build targets over sorted logical names with F3 identity fields and SHA-256 bindings.
-pub fn targets_signed(entries: List[meta.Entry], version: int, expires: int) -> str {
-    if version < 1 || entries.len > 768 || date(expires) == "" { return "" }
+/// The entries of a targets list as one canonical object, sorted by logical name; empty when one cannot be written.
+pub fn plain(entries: List[meta.Entry]) -> str {
+    if entries.len > 768 { return "" }
     var order = List[int]()
     for i in 0..entries.len { (mut order).push(i) }
     for i in 0..order.len {
@@ -211,8 +211,14 @@ pub fn targets_signed(entries: List[meta.Entry], version: int, expires: int) -> 
         if objects != "" { objects += "," }
         objects += "{path}:{{\"custom\":{{\"architecture\":{arch},\"kind\":{kind},\"name\":{name},\"version\":{package_version}}},\"hashes\":{{\"sha256\":\"{e.digest}\"}},\"length\":{e.length}}}"
     }
-    let signed = "{{\"_type\":\"targets\",\"expires\":\"{date(expires)}\",\"spec_version\":\"1.0.37\",\"targets\":{{{objects}}},\"version\":{version}}}"
-    signed
+    "{{{objects}}}"
+}
+
+/// Build targets over sorted logical names with F3 identity fields and SHA-256 bindings.
+pub fn targets_signed(entries: List[meta.Entry], version: int, expires: int) -> str {
+    let objects = plain(entries)
+    if version < 1 || objects == "" || date(expires) == "" { return "" }
+    "{{\"_type\":\"targets\",\"expires\":\"{date(expires)}\",\"spec_version\":\"1.0.37\",\"targets\":{objects},\"version\":{version}}}"
 }
 
 /// Targets with an index beside the plain list, both canonical already (TRUST T22).
