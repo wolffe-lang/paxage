@@ -1852,9 +1852,6 @@ pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
     }
     let opts = parse(args)
     if opts.error != "" { return usage(opts.error) }
-    if opts.budget != 0 && verb != "install" && verb != "upgrade" {
-        return usage("--budget is only for install and upgrade")
-    }
     if verb == "trust" {
         if opts.names.len != 0 ||
             opts.repo != "" ||
@@ -1865,11 +1862,15 @@ pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
             opts.purge ||
             opts.yes ||
             opts.as_json ||
-            opts.unowned {
+            opts.unowned ||
+            opts.budget != 0 {
             return usage("trust reset accepts only --root, --pinned-root and --now")
         }
         if opts.pinned == "" { return usage("trust reset needs --pinned-root") }
         return reset_trust(opts, fp, k)
+    }
+    if opts.budget != 0 && verb != "install" && verb != "upgrade" {
+        return usage("--budget is only for install and upgrade")
     }
     if opts.unowned && verb != "verify" { return usage("--unowned is only for verify") }
     if verb == "init" { return init(opts, fp, k) }
