@@ -15,8 +15,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True  # loaded modules leave no __pycache__ in the checkout
 
@@ -40,9 +43,10 @@ NOW = ct.NOW
 ARCH, SLOT = ct.ARCH, ct.SLOT
 ZERO = ct.ZERO
 
-SNAPSHOT_LIMIT = 64  # the most packages the solver is handed
+SMALL = 64  # the size of the small fixtures; the solver has no limit of its own
 TARGET_PACKAGES = 256  # 768 targets: a manifest, a payload and a buildinfo each
-BUDGET = 1000000  # the budget root_cli hands the solver
+BUDGET = 1000000  # the budget root_cli hands the solver unless --budget says otherwise
+PIGEONS = 11  # 10! assignments, past the budget; 10 names would end just under it
 
 ROWS = []
 
@@ -145,19 +149,14 @@ def reached(entries, wants, seed=0x5EED):
     return sorted(out)
 
 
-def adversarial(entries):
-    """A graph that fails only at its last obligation, so the search visits every combination.
-
-    One `top` requires k names of two versions each and `last`; `last` requires a name nothing
-    provides. Every assignment of the k names is tried before the search can stop, far past the
-    budget for k near 30."""
-    k = (entries - 2) // 2
-    names = [f'a{i:03d}' for i in range(k)]
-    packages = [manifest('top', '1-1', [need(n) for n in names] + [need('last')])]
-    for name in names:
-        packages.append(manifest(name, '2-1'))
-        packages.append(manifest(name, '1-1'))
-    packages.append(manifest('last', '1-1', [need('nowhere')]))
+def adversarial(pigeons):
+    """A snapshot only the budget can stop: `top` requires each of the names, a name has one version fewer than there
+    are names, and no two names may share a version. Only trying nearly every assignment shows that none fits."""
+    names = [f'a{i:02d}' for i in range(pigeons)]
+    packages = [manifest('top', '1-1', [need(n) for n in names])]
+    for i, name in enumerate(names):
+        for v in range(1, pigeons):
+            packages.append(manifest(name, f'{v}-1', conflicts=[need(n, '=', f'{v}-1') for n in names[i + 1:]]))
     return packages
 
 
@@ -221,10 +220,10 @@ class Chain:
         self.repo = ct.Repo(fixture)
         self.repo.setup()
         packages = []
-        for i in range(SNAPSHOT_LIMIT):
-            requires = [ct.dep(f'c{i + 1:02d}')] if i < SNAPSHOT_LIMIT - 1 else []
+        for i in range(SMALL):
+            requires = [ct.dep(f'c{i + 1:02d}')] if i < SMALL - 1 else []
             packages.append(ct.simple(f'c{i:02d}', requires=requires))
-        for i in range(100 - SNAPSHOT_LIMIT):
+        for i in range(100 - SMALL):
             packages.append(ct.simple(f'u{i:02d}'))
         self.repo.publish(packages)
         self.count = 0
@@ -263,13 +262,13 @@ class Env:
 
 @row('bound-snapshot-64')
 def snapshot_64(e):
-    packages, names, apps, _ = layered(SNAPSHOT_LIMIT)
+    packages, names, apps, _ = layered(SMALL)
     d = write_snapshot(e.scratch('snapshot-64'), snapshot_text(packages))
     p = resolve(d, apps)
     data = plan(p)
     good = p.returncode == 0 and data is not None and data['status'] == 'solved'
     ct.check(good, 'bound-snapshot-64', '' if good else ct.describe(p))
-    want = [ident(n, '2-1') for n in reached(SNAPSHOT_LIMIT, apps)]
+    want = [ident(n, '2-1') for n in reached(SMALL, apps)]
     ct.check(sorted(data['selected']) == want, 'bound-snapshot-64-plan',
              f'selected={len(data["selected"])} want={len(want)}')
     print(f'  bound-snapshot-64: packages={len(packages)} wants={len(apps)} nodes={data["nodes"]}', flush=True)
@@ -277,7 +276,7 @@ def snapshot_64(e):
 
 @row('bound-snapshot-64-upgrade')
 def snapshot_64_upgrade(e):
-    packages, names, apps, installed = layered(SNAPSHOT_LIMIT)
+    packages, names, apps, installed = layered(SMALL)
     d = write_snapshot(e.scratch('snapshot-64-upgrade'), snapshot_text(packages, installed))
     p = resolve(d, apps)
     data = plan(p)
@@ -289,18 +288,50 @@ def snapshot_64_upgrade(e):
           f'nodes={data["nodes"]}', flush=True)
 
 
-@row('bound-snapshot-65-refused')
-def snapshot_65(e):
-    packages, _, apps, _ = layered(SNAPSHOT_LIMIT)
-    packages.append(manifest('extra', '1-1'))
-    d = write_snapshot(e.scratch('snapshot-65'), snapshot_text(packages))
-    ct.refused(resolve(d, apps), 'bound-snapshot-65-refused', 1, 'snapshot-limit')
+@row('bound-snapshot-400')
+def snapshot_400(e):
+    """No count of packages is refused: 400 of them, and the same plan as without the ones nothing asks for."""
+    packages, _, apps, _ = layered(SMALL)
+    packages += [manifest(f'extra{i:03d}', '1-1') for i in range(400 - SMALL)]
+    d = write_snapshot(e.scratch('snapshot-400'), snapshot_text(packages))
+    p = resolve(d, apps)
+    data = plan(p)
+    good = p.returncode == 0 and data is not None and data['status'] == 'solved'
+    ct.check(good, 'bound-snapshot-400', '' if good else ct.describe(p))
+    ct.check(sorted(data['selected']) == [ident(n, '2-1') for n in reached(SMALL, apps)], 'bound-snapshot-400-plan')
+
+
+@row('bound-newer')
+def newer(e):
+    """Installed packages with thousands of newer versions listed. SHAPE, names, newer versions of each, the most search
+    nodes, and what must be chosen. The probe holds the snapshot in memory: a list file cannot name so many yet."""
+    probe = ROOT / 'target/bin/solver-probe'
+    for shape, names, versions, nodes, last in (
+            ('newer', 17, 3, 18, 'n0=4-1'), ('newer', 17, 300, 18, 'n0=301-1'), ('newer', 2, 5000, 3, 'n0=5001-1'),
+            ('newer', 256, 20, 257, 'n0=21-1'),
+            ('back', 17, 3, 40, 'n0=1-1'), ('back', 17, 300, 5200, 'n0=1-1'),
+            ('broken', 17, 300, 5200, 'n0=1-1'), ('chain', 20, 100, 200, 'c19=1-1')):
+        name = f'bound-newer-{shape}-{names}x{versions}'
+        started = time.monotonic()
+        try:
+            # 60 s: the slowest of these takes a few seconds, and a search that must be stopped here has failed the row.
+            p = subprocess.run([str(probe), shape, str(names), str(versions), str(BUDGET)], capture_output=True, text=True,
+                               timeout=60, preexec_fn=ct.no_core)
+        except subprocess.TimeoutExpired:
+            p = subprocess.CompletedProcess([], -1, 'no answer in 60 s', '')
+        m = re.search(r'status=(\S+) nodes=(\d+) selected=(\d+) (\S+)$', p.stdout.strip())
+        good = p.returncode == 0 and m and m[1] == 'solved' and int(m[2]) <= nodes and int(m[3]) == names and m[4] == last
+        try:
+            ct.check(bool(good), name, f'exit={p.returncode} {p.stdout.strip()[-200:]} {p.stderr[-100:]}')
+        except ct.RowFailed:
+            continue
+        print(f'  {name}: nodes={m[2]} secs={time.monotonic() - started:.2f}', flush=True)
 
 
 @row('bound-budget-refusal')
 def budget_refusal(e):
-    """An adversarial 64-package snapshot at the shipped budget refuses by name (the gauntlet caps it at 2 GiB)."""
-    d = write_snapshot(e.scratch('budget-64'), snapshot_text(adversarial(SNAPSHOT_LIMIT), budget=BUDGET))
+    """An adversarial snapshot at the shipped budget refuses by name (the gauntlet caps it at 2 GiB)."""
+    d = write_snapshot(e.scratch('budget'), snapshot_text(adversarial(PIGEONS), budget=BUDGET))
     p = resolve(d, ['top'])
     data = plan(p)
     good = p.returncode == 4 and data is not None and data['status'] == 'budget-exceeded' and \
@@ -335,23 +366,22 @@ def publish_257(e):
 
 @row('bound-closure-64')
 def closure_64(e):
-    """install hands the solver only the closure: 64 of a 100-package repository, then upgrade at 64; one more
-    package past it refuses snapshot-limit and changes nothing, and the verbs that need no solver still work."""
+    """install hands the solver only the closure: 64 of a 100-package repository, then upgrade at 64, and
+    one more package past it, which older clients refused."""
     c = e.chain()
     root, p = c.root('closure')
     ct.ok(p, 'bound-closure-64-init')
     p = ct.pxg('install', '--root', root, 'c00', '--now', NOW, timeout=600)
     ct.ok(p, 'bound-closure-64-install')
     names = sorted(pkg['name'] for pkg in (ct.status(root) or {}).get('packages', []))
-    ct.check(names == [f'c{i:02d}' for i in range(SNAPSHOT_LIMIT)], 'bound-closure-64', f'installed={len(names)}')
+    ct.check(names == [f'c{i:02d}' for i in range(SMALL)], 'bound-closure-64', f'installed={len(names)}')
     ct.ok(ct.pxg('upgrade', '--root', root, '--now', NOW, timeout=600), 'bound-closure-64-upgrade')
-    before = ct.tree_digest(root)
     p = ct.pxg('install', '--root', root, 'u00', '--now', NOW, timeout=600)
-    ct.refused(p, 'bound-closure-65-refused', 1, 'paxage: snapshot-limit')
-    ct.check(ct.tree_digest(root) == before, 'bound-closure-65-no-writes')
-    ct.ok(ct.pxg('status', '--root', root, '--json'), 'bound-closure-65-status')
+    ct.ok(p, 'bound-closure-65-install')
+    names = sorted(pkg['name'] for pkg in (ct.status(root) or {}).get('packages', []))
+    ct.check(len(names) == SMALL + 1 and names[-1] == 'u00', 'bound-closure-65', f'installed={len(names)}')
+    ct.ok(ct.pxg('upgrade', '--root', root, '--now', NOW, timeout=600), 'bound-closure-65-upgrade')
     ct.ok(ct.pxg('verify', '--root', root), 'bound-closure-65-verify')
-    ct.ok(ct.pxg('remove', '--root', root, 'c00', '--dry-run'), 'bound-closure-65-remove')
 
 
 def main():
