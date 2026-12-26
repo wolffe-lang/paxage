@@ -428,6 +428,10 @@ The shipped `paxage` passes an inert hook set. The test-only `paxage-failpoint`
   whether another package owns it or none does; a directory the same package
   owned before is changed to the new metadata by an upgrade. There is no
   overwrite option.
+- **The client's directory.** Only the package `pxg` may own `usr/lib/paxage` or anything
+  below it: the client is to take its own next version from there. An install or upgrade
+  whose result holds another package with such a path refuses `client-path PATH` (exit 1)
+  before it prints or writes anything. Removing such a package stays possible.
 - **Configs.** Each `configs` path keeps a baseline B (the packaged digest).
   Upgrade compares the live digest L with B and the new packaged digest N:
   - L absent: the file stays absent;

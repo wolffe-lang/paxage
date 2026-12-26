@@ -384,7 +384,7 @@ X13). Success: `init ok`.
 
 A signed manifest this client cannot read (FORMAT F3) is left out of the closure, and
 install and upgrade first print `ignored NAME VERSION: needs feature F` for it. upgrade
-then prints `held-back NAME: installed V, newer W needs feature F; upgrade paxage
+then prints `held-back NAME: installed V, newer W needs feature F; upgrade pxg
 first` for each package it leaves at V below such a version W, naming the newest W,
 and goes on with the rest (exit 0). When a readable package replaces an explicitly
 installed one, upgrade on a directory root solves once more without that package's
