@@ -1,0 +1,120 @@
+//! The proof that a mounted root is the second partition of the disk its lock names. It opens, reads and stats, starts
+//! nothing, and takes no answer from a configuration file. Every table is judged by target_lock's pure readers.
+
+use walk
+use target_lock
+use qualify
+use trust_io as io
+
+/// The proved disk: the root partition's id and every fact, or why there is no proof.
+pub struct Proof { id: str, facts: str, error: str }
+
+fn unproven(why: str) -> Proof {
+    Proof { id: "", facts: "", error: "target-disk-unproven: {why}" }
+}
+
+/// A one-line file of the kernel's, without its line end; "" when there is none.
+fn line(path: str) -> str {
+    let f = io.read(path, 4096)
+    if f.error != "" || f.bytes.len < 2 || f.bytes[f.bytes.len - 1] != 10 as byte { return "" }
+    str_from_utf8(f.bytes[0..f.bytes.len - 1]) else |_| { "" }
+}
+
+/// Whether a mount point, reached one component at a time, is the held root and the top of its volume.
+fn mounted_at(r: walk.Root, point: str) -> bool {
+    var cur = fs_open_mode("/", 48) else |_| { return false }
+    for name in walk.components(point[1..]) {
+        let next = fs_open_at(cur, name, 48, 0) else |_| { -1 }
+        fs_close(cur) else |_| {}
+        if next < 0 { return false }
+        cur = next
+    }
+    let s = fs_fstat_record(cur) else |_| {
+        fs_close(cur) else |_| {}
+        return false
+    }
+    fs_close(cur) else |_| {}
+    s[9] == r.dev && s[10] == r.ino && r.ino == 2
+}
+
+/// The disk and partition names whose partition has this device number: exactly one, or two empty names.
+fn partition(number: str) -> List[str] {
+    var found = List[str]()
+    let disks = fs_read_dir("/sys/block") else |_| { List[str]() }
+    for disk in disks {
+        let parts = fs_read_dir("/sys/block/{disk}") else |_| { List[str]() }
+        for part in parts {
+            if part.starts_with(disk) && line("/sys/block/{disk}/{part}/dev") == number {
+                (mut found).push(disk)
+                (mut found).push(part)
+            }
+        }
+    }
+    if found.len != 2 { return ["", ""] }
+    found
+}
+
+/// Exactly n bytes at an offset, or fewer when the disk does not give them: then no check below accepts them.
+fn piece(fd: int, at: int, n: int) -> List[byte] {
+    var out = List[byte]()
+    while out.len < n {
+        let chunk = fs_read_at(fd, at + out.len, n - out.len) else |_| { break }
+        if chunk.len == 0 { break }
+        for b in chunk { (mut out).push(b) }
+    }
+    out
+}
+
+fn table_copy(fd: int, head: target_lock.Header) -> target_lock.Gpt {
+    target_lock.entries(head, piece(fd, head.array * 512, head.count * 128))
+}
+
+/// Prove which partition of which disk the held root is. The stand-in answers only for the test-only program.
+pub fn prove(r: walk.Root) -> Proof {
+    if r.stand != "" { return Proof { id: r.stand, facts: r.stand, error: "" } }
+    let number = qualify.number(r.dev)
+    let table = io.read("/proc/self/mountinfo", 1048576)
+    if table.error != "" { return unproven("the mount table cannot be read") }
+    let m = target_lock.mount(table.bytes, number)
+    if m.error == "cut" {
+        return Proof {
+            id: "",
+            facts: "",
+            error: "mount-table-cut: /proc/self/mountinfo fills its page",
+        }
+    }
+    if m.error != "" { return unproven("{r.path} is not the top of a mounted volume") }
+    if !mounted_at(r, m.point) { return unproven("root-not-mount-point {r.path}") }
+    let names = partition(number)
+    let disk = names[0]
+    let part = names[1]
+    if disk == "" { return unproven("no partition is {number}") }
+    let link = fs_read_link("/sys/dev/block/{number}") else |_| { List[byte]() }
+    let named = str_from_utf8(link) else |_| { "" }
+    if walk.base_of(named) != part || line("/sys/class/block/{part}/partition") != "2" {
+        return unproven("{part} is not the second partition of {disk}")
+    }
+    let sys = "/sys/block/{disk}"
+    let e = target_lock.extent(
+        io.read("{sys}/size", 64).bytes,
+        io.read("{sys}/{part}/start", 64).bytes,
+        io.read("{sys}/{part}/size", 64).bytes,
+    )
+    if e.error != "" { return unproven("the sizes of {part} do not fit {disk}") }
+    let node = fs_lstat("/dev/{part}") else |_| { return unproven("/dev/{part}") }
+    if node[0] != 7 || qualify.number(node[11]) != number { return unproven("/dev/{part}") }
+    let fd = fs_open_mode("/dev/{disk}", 21) else |_| { return unproven("/dev/{disk}") }
+    defer fs_close(fd) else |_| {}
+    let held = fs_fstat_record(fd) else |_| { return unproven("/dev/{disk}") }
+    let whole = line("{sys}/dev")
+    if held[0] != 7 || whole == "" || qualify.number(held[11]) != whole {
+        return unproven("/dev/{disk}")
+    }
+    let one = target_lock.header(piece(fd, 512, 512), true, e.disk - 1)
+    let place = one.other
+    let two = target_lock.header(piece(fd, place * 512, 512), false, place)
+    let id = target_lock.root_id(piece(fd, 0, 512), table_copy(fd, one), table_copy(fd, two), e)
+    if id.error != "" { return unproven("partition table of /dev/{disk}: {id.error}") }
+    let facts = "{number} {m.point} {part} {disk} {whole} {e.disk} {e.start} {e.size} {id.id}"
+    Proof { id: id.id, facts, error: "" }
+}
