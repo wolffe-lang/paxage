@@ -22,6 +22,30 @@ want = {'live-root-unsupported', 'privileged-staging-refused', 'privileged-trust
 for name in sorted(want - set(found)):
     print(f'FAIL docs-code {name} is not defined in src/')
     failed = True
+# Words the sources build around a path or a reason, so they are listed here: each must still be printed by the
+# sources and explained in the page about installed systems.
+SOURCES = '\n'.join(p.read_text(encoding='utf-8') for p in sorted((root / 'src').rglob('*.lu'))
+                    if not p.name.endswith('_test.lu'))
+LOCK_WORDS = {
+    'locked: root claim': '"locked: root claim: ', 'locked: target lock': '"locked: target lock: ',
+    'locked: another paxage holds': '"locked: another paxage holds ', 'lock-io': '"lock-{why}: ',
+    'lock-unsupported': '"lock-{why}: ', 'target-lock-incomplete': '"incomplete"', 'target-lock-malformed': '"malformed"',
+    'target-lock-version': '"version"', 'target-lock-unreadable': '"unreadable"', 'target-lock-foreign': '"target-lock-foreign: ',
+    'target-lock-changed': '"target-lock-changed: ', 'target-lock-io': '"target-lock-{why}: ',
+    'target-lock-unsupported': '"target-lock-{why}: ', 'target-disk-unproven': '"target-disk-unproven: ',
+    'mount-table-cut': '"mount-table-cut: ', 'offline-target': '"offline-target {', 'needs-root': '"needs-root: ',
+    'state-lost': '"state-lost: ', 'package-state-invalid': '"package-state-invalid {', 'reserved-path': '"reserved-path {',
+    'package-state-missing': '"warning: package-state-missing {',
+}
+page = (root / 'docs/TRANSACTIONS.md').read_text(encoding='utf-8')
+section = page[page.find('## X13'):] if '## X13' in page else ''
+for word, printed in LOCK_WORDS.items():
+    if printed not in SOURCES:
+        print(f'FAIL docs-lock-word {word} is not printed by the sources any more')
+        failed = True
+    if f'`{word}' not in section:
+        print(f'FAIL docs-lock-word {word} is not explained in TRANSACTIONS X13')
+        failed = True
 # Reviewed public bootstrap identity, independent of the page being checked.
 # This is a documentation pin, not a runtime trust-anchor selection mechanism.
 LIVE_ROOT_SHA256 = 'c770e228533144c436ae8e5ee8d62de0a74f56c5bf9e7aade0259701b7b2b0f3'
