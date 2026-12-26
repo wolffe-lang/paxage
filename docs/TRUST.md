@@ -454,3 +454,101 @@ Every network read happens before a transaction's first durable step: trust
 state advances only with verified metadata (T13, T14), and payloads reach the
 cache, after a free-space check that refuses `cache-space`, before the
 transaction opens.
+
+## T22 — Package index
+
+No released client reads or writes an index yet. T22 and T23 fix its format first, and
+`tools/generate-package-index` is written from this text alone, to check a client against.
+
+The targets list (T9) names every file of every version in one object, so it has a
+ceiling (T1) and a client must read all of it. An index has neither. It is a tree of
+small pages; each page names those below it by SHA-256, and the signed targets list names
+the top one. One signature therefore covers every version, however many there are, and a
+client reads only the pages on the way to a package. This is not a TUF delegation: the
+targets role signs all of it, and no other key takes part.
+
+The signed part of the targets list may have the field `index`:
+
+    "index":{"format":1,"height":3,"root":{"length":1530,"sha256":"..."},"versions":20000}
+
+`height` is the number of pages from the top one to an entry, at least 1. `versions` is the
+number of package versions in the tree. A field that does not have this shape refuses
+`index-field`. A `format` other than 1 refuses `index-later`, whatever else the field has:
+the repository is newer than the client.
+
+**Pages.** A page is the file `index/SHA256`, named after its own hash and never changed.
+Its bytes are canonical (T3) and hold one object:
+
+    {"entries":[...],"format":1,"height":1}
+
+At height 1 a page is a leaf, and an entry is `{"key":[...],"value":{...}}`. Higher up, an
+entry names a page one lower: `{"first":[...],"length":N,"sha256":"...","versions":N}`,
+where `first` is the first key in or below that page and `versions` the package versions
+there. Unknown fields are kept and ignored. Only an empty index has a page without entries,
+its one leaf.
+
+**Keys.** A key is a list of strings; the first is its kind.
+
+| Key | Value |
+|---|---|
+| `["package",NAME,ARCH,SLOT,VERSION]` | one version of a package |
+| `["provides",CAPABILITY,NAME]` | `{}`: some version of NAME provides the capability |
+| `["replaces",OLD,NAME]` | `{}`: some version of NAME replaces OLD |
+
+Names, architectures and slots obey F3, and versions V2. Keys sort by kind, then part by
+part as bytes, but the VERSION of a package by V1; so the versions of a package lie
+together, oldest first. Two versions V1 calls equal have the same place, and only one may
+be listed. A client skips an entry of a kind it does not know. Its parts sort as bytes.
+
+A package's value has `schema` and `features`, the manifest's own (F3), so that a client
+can tell what it cannot read without fetching it; and `files`, with `length` and `sha256`
+for `manifest`, `payload`, `buildinfo` and, if there is one, `site-data`. The files keep
+their places and names (T10). Two more fields may be there, each a nonempty text giving the
+reason:
+
+- `withdrawn`: the version is faulty. It is never chosen unless its exact version is asked
+  for; then the reason is printed and the install goes on.
+- `removed`: the files may no longer be distributed, and are gone. An install refuses
+  `version-removed`, with the reason, before it fetches anything.
+
+Neither takes a version out of the index. No version ever leaves it.
+
+**Reading.** For each page a client checks, in this order, and refuses at the first fault:
+
+| Check | Refusal |
+|---|---|
+| the length its parent gives is at most 1,048,576 | `index-page` |
+| the file is there | `index-missing` |
+| its length and SHA-256 are what the parent gives | `index-hash` |
+| it obeys T2, is canonical, and is a page of format 1 | `index-page` |
+| its height is one less than its parent's; the top one's is the index's | `index-height` |
+| every entry has the shape and key given above, and only an empty index's leaf has none | `index-page` |
+| each key is greater than the one before it | `index-order` |
+| the first key is the one the parent gives, and the last is less than the parent's next | `index-range` |
+| the package versions add up to what the parent gives | `index-count` |
+
+To find a key, take the last entry whose key is not greater, and go down. When the leaf does
+not have it, the index does not: the checks leave no page that could hold it unseen. A
+mirror can withhold a page, which refuses, but cannot hide a version. Every step goes down
+by one, so a search ends however the pages were made.
+
+## T23 — Writing the package index
+
+A tree follows from the tree before it and the set of entries added or changed, not from
+their order, so two writers given the same make the same bytes.
+
+1. Sort the entries by key. Two with one key refuse `index-order`; one longer than 8,192
+   bytes in canonical form refuses `index-entry`.
+2. In a leaf, put each entry in its place, instead of the entry with that key if there is
+   one. In a higher page, give each entry to the child whose range holds it, one before all
+   of them to the first child, and put what comes back in that child's place. A child that
+   is given nothing is not read.
+3. A page of at most 12,288 bytes stays one page. A longer one is cut: entries go into a page
+   in order until the next one would take it past 9,216 bytes, and then into a new page. A
+   page takes at least one entry.
+4. While more than one page is left at the top, a page one higher is made over them, and cut
+   in the same way.
+
+Pages are never joined, since nothing leaves the index. A new version without capabilities
+writes at most two pages a level, and one more when the tree becomes higher. A reader does
+not depend on 12,288, 9,216 or 8,192: a later writer may cut elsewhere.
