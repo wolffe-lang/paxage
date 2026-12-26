@@ -21,6 +21,7 @@ use literal
 use schema
 use version as program_version
 use std.hex as hex
+use std.str as text
 use std.x.crypto.curve25519 as curve
 
 /// Loaded test-only signing material, never accepted without its marker and mode.
@@ -586,47 +587,45 @@ fn draft_targets(repo: str, o: options.Options, now: int) -> str {
     ""
 }
 
-/// Draft the next list from the last one, with an index: only the batch is read, and the pages on its way. The plain list
-/// stays as it is. When the last list has no index yet, everything it lists is put into the first one.
-fn draft_index(repo: str, o: options.Options, now: int) -> str {
-    let version = options.integer(options.flag_value(o, "--version"))
-    if version < 1 { return "metadata-version" }
-    let expires = meta.utc(options.flag_value(o, "--expires"))
-    if expires < 0 { return "metadata-time" }
-    if o.manifests.len != o.buildinfos.len || o.manifests.len == 0 { return "target-incomplete" }
-    let out = options.flag_value(o, "--out")
+/// What every draft that follows a signed list begins with: that list, checked, and the new one's numbers.
+struct Next { old: index_repo.Listed, version: int, expires: int, error: str }
+
+fn next_list(repo: str, o: options.Options) -> Next {
+    var out = Next {
+        old: index_repo.nothing(),
+        version: options.integer(options.flag_value(o, "--version")),
+        expires: meta.utc(options.flag_value(o, "--expires")),
+        error: "",
+    }
     let previous = options.flag_value(o, "--previous")
-    if out == "" || previous == "" { return "missing-option-value" }
+    if out.version < 1 { out.error = "metadata-version"; return out }
+    if out.expires < 0 { out.error = "metadata-time"; return out }
+    if previous == "" || options.flag_value(o, "--out") == "" {
+        out.error = "missing-option-value"
+        return out
+    }
     let input = io.read(previous, 1048576 + 65536)
-    if input.error != "" { return input.error }
+    if input.error != "" { out.error = input.error; return out }
     let root = latest_root(repo)
-    if root.error != "" { return root.error }
-    let auth = meta.verify(meta.parse(input.bytes, "targets"), root, "targets")
-    if auth != "" { return auth }
-    let old = index_repo.read(input.bytes)
-    if old.error != "" { return old.error }
-    if version <= old.version { return "publish-version" }
-    let sites = site_entries(o, now)
-    if sites.error != "" { return sites.error }
-    let staged = stage_entries(repo, o)
-    if staged.error != "" { return staged.error }
-    var entries = copy staged.entries
-    for i in 0..sites.entries.len {
-        let copied = add_file(repo, sites.paths[i], sites.entries[i])
-        if copied != "" { return copied }
-        (mut entries).push(copy sites.entries[i])
-    }
-    fs_sync_dir("{repo}/targets") else |_| { return "state-dir-sync" }
-    var items = List[index_tree.Item]()
-    if old.top.height == 0 {
-        let all = index_repo.items(repo, old.entries)
-        if all.error != "" { return all.error }
-        items = copy all.items
-    }
-    let batch = index_repo.items(repo, entries)
-    if batch.error != "" { return batch.error }
-    for i in batch.items { (mut items).push(copy i) }
-    let t = index_tree.apply("{repo}/index", old.top, index_tree.gather(items))
+    if root.error != "" { out.error = root.error; return out }
+    out.error = meta.verify(meta.parse(input.bytes, "targets"), root, "targets")
+    if out.error != "" { return out }
+    out.old = index_repo.read(input.bytes)
+    out.error = copy out.old.error
+    if out.error == "" && out.version <= out.old.version { out.error = "publish-version" }
+    out
+}
+
+/// Put the items into the index of the last list and write the bytes of the next one, after the comparison a commit
+/// makes: nobody is asked to sign a list that would be refused.
+fn finish_list(
+    repo: str,
+    o: options.Options,
+    n: Next,
+    plain: str,
+    items: List[index_tree.Item],
+) -> str {
+    let t = index_tree.apply("{repo}/index", n.old.top, index_tree.gather(items))
     if t.error != "" { return t.error }
     var made = 0
     for p in t.pages {
@@ -638,21 +637,110 @@ fn draft_index(repo: str, o: options.Options, now: int) -> str {
         made += 1
     }
     fs_sync_dir("{repo}/index") else |_| { return "state-dir-sync" }
-    let signed = writer.listed_signed(old.plain, index_tree.field(t.top), version, expires)
+    let signed = writer.listed_signed(plain, index_tree.field(t.top), n.version, n.expires)
     if signed == "" { return "metadata-encoding" }
     let bytes = signed.bytes()
-    let new = index_repo.read(wrap(bytes))
-    // The comparison a commit makes, here before anybody signs.
-    let c = index_repo.follows(repo, old, new)
+    let c = index_repo.follows(repo, n.old, index_repo.read(wrap(bytes)))
     if c.error != "" { return c.error }
-    let error = io.create(out, bytes)
+    let error = io.create(options.flag_value(o, "--out"), bytes)
     if error != "" { return error }
     for line in c.lines { print(line) }
-    print("index added {c.added} changed 0 dropped 0 versions {c.versions} new-pages {made}")
-    print("version {version}")
-    print("expires {writer.date(expires)}")
+    print(
+        "index added {c.added} marked {c.marked} changed 0 dropped 0 versions {c.versions} new-pages {made}",
+    )
+    print("version {n.version}")
+    print("expires {writer.date(n.expires)}")
     print("sha256 {meta.digest(bytes)}")
     ""
+}
+
+/// Draft the next list from the last one, with an index: only the batch is read, and the pages on its way. The plain list
+/// keeps what it has, and gets the batch's versions of each name given with --plain. When the last list has no index yet,
+/// everything it lists is put into the first one.
+fn draft_index(repo: str, o: options.Options, now: int) -> str {
+    let n = next_list(repo, o)
+    if n.error != "" { return n.error }
+    if o.manifests.len != o.buildinfos.len || o.manifests.len == 0 { return "target-incomplete" }
+    let sites = site_entries(o, now)
+    if sites.error != "" { return sites.error }
+    let staged = stage_entries(repo, o)
+    if staged.error != "" { return staged.error }
+    var entries = copy staged.entries
+    for i in 0..sites.entries.len {
+        let copied = add_file(repo, sites.paths[i], sites.entries[i])
+        if copied != "" { return copied }
+        (mut entries).push(copy sites.entries[i])
+    }
+    fs_sync_dir("{repo}/targets") else |_| { return "state-dir-sync" }
+    var plain = copy n.old.plain
+    if o.plain.len > 0 {
+        // Written anew, so it must be a list this program writes: nothing in it may be lost on the way.
+        if writer.plain(n.old.entries) != plain { return "plain-fields" }
+        var all = copy n.old.entries
+        for name in o.plain {
+            var found = false
+            for e in entries { if e.name == name { found = true; (mut all).push(copy e) } }
+            if !found { return "plain-name {name}" }
+        }
+        plain = writer.plain(all)
+        if plain == "" { return "target-limit" }
+    }
+    var items = List[index_tree.Item]()
+    if n.old.top.height == 0 {
+        let all = index_repo.items(repo, n.old.entries)
+        if all.error != "" { return all.error }
+        items = copy all.items
+    }
+    let batch = index_repo.items(repo, entries)
+    if batch.error != "" { return batch.error }
+    for i in batch.items { (mut items).push(copy i) }
+    finish_list(repo, o, n, plain, items)
+}
+
+/// Draft a list in which one version, named exactly, is marked withdrawn or removed, or a mark is lifted. One version a
+/// list, each with its reason: there is no form for a range.
+fn draft_mark(repo: str, o: options.Options) -> str {
+    let n = next_list(repo, o)
+    if n.error != "" { return n.error }
+    if n.old.top.height == 0 { return "mark-no-index" }
+    var field = options.flag_value(o, "--lift")
+    var reason = ""
+    var given = 0
+    if field != "" { given += 1 }
+    for name in ["withdrawn", "removed"] {
+        let words = options.flag_value(o, "--{name}")
+        if words != "" {
+            given += 1
+            field = name
+            reason = words
+        }
+    }
+    if given != 1 || field != "withdrawn" && field != "removed" { return "mark-one" }
+    if reason.len > 512 || reason != "" && writer.quote(reason) == "" { return "mark-reason" }
+    let spec = text.split(options.flag_value(o, "--package"), "=")
+    if spec.len != 2 { return "mark-package" }
+    let name = spec[0]
+    let v = spec[1]
+    if !schema.identity(name) || !program_version.valid(v) { return "mark-package" }
+    let found = index_repo.versions(repo, n.old, name, v)
+    if found.error != "" { return found.error }
+    let arch = options.flag_value(o, "--arch")
+    let slot = options.flag_value(o, "--slot")
+    var key = List[str]()
+    var count = 0
+    for e in found.entries {
+        if arch != "" && e.key[2] != arch || slot != "" && e.key[3] != slot { continue }
+        key = copy e.key
+        count += 1
+    }
+    if count == 0 { return "not-listed {name} {v}" }
+    if count > 1 { return "mark-ambiguous {name} {v}: give --arch and --slot" }
+    let held = index_tree.raw("{repo}/index", n.old.top, key)
+    if held.error != "" { return held.error }
+    let item = index_tree.with_field(held.text, field, reason)
+    if item.text == "" { return "mark-reason" }
+    if item.text == held.text { return "mark-unchanged {name} {v}" }
+    finish_list(repo, o, n, n.old.plain, [item])
 }
 
 /// The list clients are given now, through the timestamp and the snapshot; no list when nothing is published yet.
@@ -838,12 +926,17 @@ fn commit(repo: str, o: options.Options, now: int, f: failpoint.Fail) -> str {
             let held = place(repo, role, m.version, items[i].bytes)
             if held != "" && held != "same" { return held }
             if role == "targets" {
+                let list = index_repo.read(items[i].bytes)
                 for e in m.entries {
                     let path = "{repo}/targets/{e.digest}.{e.path}"
                     let measured = cache.measure(path, e.length)
                     if measured.error != "" ||
                         measured.length != e.length ||
                         measured.digest != e.digest {
+                        // The payload of a version marked removed may be gone; altered it may not be.
+                        if !fs_exists(path) && index_repo.payload_removed(repo, list, e) {
+                            continue
+                        }
                         return "commit-dangling"
                     }
                 }
@@ -1303,9 +1396,13 @@ pub fn run_with(verb: str, o: options.Options, now: int, f: failpoint.Fail) -> s
         result = cache.directory("{repo}/{child}")
         if result != "" { break }
     }
-    if result == "" && verb == "draft-index" { result = cache.directory("{repo}/index") }
+    if result == "" && (verb == "draft-index" || verb == "draft-mark") {
+        result = cache.directory("{repo}/index")
+    }
     if result == "" && verb == "draft-index" {
         result = draft_index(repo, o, now)
+    } else if result == "" && verb == "draft-mark" {
+        result = draft_mark(repo, o)
     } else if result == "" && verb == "draft-targets" {
         result = draft_targets(repo, o, now)
     } else if result == "" && verb == "commit" {

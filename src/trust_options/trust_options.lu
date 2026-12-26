@@ -13,6 +13,7 @@ pub struct Options {
     root_keys: List[str],
     signatures: List[str],
     adds: List[str],
+    plain: List[str],
     error: str,
 }
 
@@ -29,6 +30,7 @@ pub fn parse(args: List[str], start: int) -> Options {
         root_keys: List[str](),
         signatures: List[str](),
         adds: List[str](),
+        plain: List[str](),
         error: "",
     }
     var i = start
@@ -73,6 +75,13 @@ pub fn parse(args: List[str], start: int) -> Options {
             "--base",
             "--targets-version",
             "--snapshot-version",
+            "--plain",
+            "--package",
+            "--arch",
+            "--slot",
+            "--withdrawn",
+            "--removed",
+            "--lift",
         ] {
             if name == allowed { known = true }
         }
@@ -84,6 +93,8 @@ pub fn parse(args: List[str], start: int) -> Options {
             (mut o.signatures).push(value)
         } else if name == "--add" {
             (mut o.adds).push(value)
+        } else if name == "--plain" {
+            (mut o.plain).push(value)
         } else if name == "--manifest" {
             (mut o.manifests).push(value)
         } else if name == "--buildinfo" {
