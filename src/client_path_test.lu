@@ -1,0 +1,34 @@
+//! Rows for the directory only the package `pxg` may own.
+
+use client_path
+
+fn main() -> int {
+    // PACKAGE, PATH, the answer.
+    let cases = [
+        ["pxg", "usr/lib/paxage", ""],
+        ["pxg", "usr/lib/paxage/pxg", ""],
+        ["other", "usr/lib/paxage", "client-path usr/lib/paxage"],
+        ["other", "usr/lib/paxage/pxg", "client-path usr/lib/paxage/pxg"],
+        ["other", "usr/lib/paxage/a/b", "client-path usr/lib/paxage/a/b"],
+        ["pxg-tools", "usr/lib/paxage/pxg", "client-path usr/lib/paxage/pxg"],
+        ["paxage", "usr/lib/paxage/pxg", "client-path usr/lib/paxage/pxg"],
+        ["other", "usr/lib", ""],
+        ["other", "usr/lib/paxage-extra", ""],
+        ["other", "usr/lib/paxage.conf", ""],
+        ["other", "usr/share/doc/pxg", ""],
+        ["other", "etc/usr/lib/paxage", ""],
+    ]
+    var ok = true
+    for c in cases {
+        let got = client_path.refusal(c[0], c[1])
+        if got == c[2] {
+            print("PASS CLIENT-PATH-{c[0]}:{c[1]}")
+        } else {
+            eprint("FAIL CLIENT-PATH-{c[0]}:{c[1]} want '{c[2]}', got '{got}'")
+            ok = false
+        }
+    }
+    if !ok { return 1 }
+    print("unit-client_path ok")
+    0
+}
