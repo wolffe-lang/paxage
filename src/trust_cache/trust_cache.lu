@@ -78,6 +78,9 @@ pub fn copy_verified(source: str, dest: str, expected: meta.Entry) -> str {
 
 /// Create or validate a private owned directory, never traversing a final symlink.
 pub fn directory(path: str) -> str {
+    // Refuse the root user before anything is made, not after.
+    let uid = os_euid() else |_| { return "directory-owner" }
+    if uid == 0 { return "privileged-trust-refused" }
     fs_create_dir_mode(path, 448) else |e| match e {
         exists => {},
         _ => { return "directory" },
