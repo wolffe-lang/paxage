@@ -349,6 +349,7 @@ class Repo:
         self.pinned = work / 'pinned-root.json'
         self.version = 0
         self.built = {}
+        self.lasting = ()
 
     def setup(self):
         if PRIVILEGED:
@@ -377,7 +378,7 @@ class Repo:
             manifest, buildinfo = self.built[key]
             args += ['--manifest', manifest, '--buildinfo', buildinfo]
         p = pxg('repo', 'publish', '--repo', self.url, '--keys', self.keys, '--version', str(self.version),
-                *args, '--now', NOW, fixture=True)
+                *args, *self.lasting, '--now', NOW, fixture=True)
         if p.returncode != 0:
             raise SystemExit(f'FAIL fixture-publish-{self.version} {describe(p)}')
 
@@ -3034,9 +3035,18 @@ def target_mounted_rescue(r):
 # The same lock on the running root. The test-only program takes the boot phase from PAXAGE_FAILPOINT_PLACE; the two copies
 # of the client, the journal and the policy are the real checks on the tree.
 
-EPOCH = 1794182400  # NOW, in seconds: a running root takes no --now
+# A running root takes no --now, so the client holds its clock to its own build date: one day after that will do. The
+# fixture is signed at NOW, and its lists are made to last until then and longer.
+EPOCH = int(re.search(r'^const BUILD_FLOOR: int = (\d+)$', (ROOT / 'src/trust_options/trust_options.lu').read_text(),
+                      re.M)[1]) + 86400
 LIVE = f'{ADMITTED} phase=maintenance'
 CHANGES = {'install': ('gamma',), 'remove': ('lone',), 'upgrade': ('all',)}
+
+
+def lasting(r):
+    if not r.repo.lasting:
+        r.repo.lasting = tuple(x for role in ('timestamp', 'snapshot', 'targets') for x in (f'--{role}-validity', '15552000'))
+        r.repo.publish(universe())
 
 
 def running(name, root, *args, place=LIVE, env=None):
@@ -3066,6 +3076,7 @@ def running_init(r):
 def running_verbs(r):
     if not target_rows('running'):
         return
+    lasting(r)
     fresh = bootable(r.fresh('running-init'))
     # No verb claims the running root's directory: any user could hold it.
     with Holding('exclusive', fresh, 'claim'):
@@ -3098,6 +3109,7 @@ def running_verbs(r):
 def running_busy(r):
     if not target_rows('running-busy'):
         return
+    lasting(r)
     root, fresh = bootable(r.ready('running-busy', 'lone')), bootable(r.fresh('running-busy-init'))
     # The program pair differs and the state is damaged: a busy lock is still the answer, for neither was looked at.
     for d in (root, fresh):
@@ -3118,6 +3130,7 @@ def running_busy(r):
 def running_reverse(r):
     if not target_rows('running-reverse'):
         return
+    lasting(r)
     root, fresh = bootable(r.ready('running-reverse', 'lone')), bootable(r.fresh('running-reverse-init'))
     for name, args in {**MOUNTED, 'install': ('gamma',), 'remove': ('lone',), 'init': running_init(r)}.items():
         at_root = fresh if name == 'init' else root
@@ -3135,6 +3148,7 @@ def running_reverse(r):
 def running_first_read(r):
     if not target_rows('running-first-read'):
         return
+    lasting(r)
     base = bootable(r.ready('running-first-read', 'lone'))
     log = WORK / 'watch-running.log'
     for name, args in {**MOUNTED, 'install': ('gamma',), 'remove': ('lone',)}.items():
@@ -3160,6 +3174,7 @@ def running_first_read(r):
 def running_recheck(r):
     if not target_rows('running-recheck'):
         return
+    lasting(r)
     base = bootable(r.ready('running-recheck', 'lone'))
     # The lock files change after the verb was admitted: no transaction is begun.
     for name, args in {'install': ('gamma',), 'remove': ('lone',)}.items():
