@@ -1,0 +1,13 @@
+//! Where the package `pxg` keeps the client it brings. The client takes its own next version from there, so no other
+//! package may own that directory or anything below it.
+
+/// The one package that carries the client.
+pub fn package() -> str { "pxg" }
+
+/// The directory it alone may own.
+pub fn directory() -> str { "usr/lib/paxage" }
+
+/// "" when the package may own the path, or `client-path PATH`.
+pub fn refusal(_name: str, _path: str) -> str {
+    ""
+}
