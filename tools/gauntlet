@@ -22,6 +22,7 @@ step docs-codes python3 -I tools/check-docs-codes
 step target-lock-cases python3 -I tools/check-target-lock-cases
 step fixture-producer-public python3 -I tools/check-fixture-producer
 step pax-fixture-public python3 -I tools/check-pax-fixture
+step package-index python3 -I tools/check-package-index
 step index-producer-public python3 -I tools/check-index-producer
 step build tools/build
 step runtime-witness bash tools/check-runtime-witness
