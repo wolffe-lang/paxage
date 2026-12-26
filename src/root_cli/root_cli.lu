@@ -1778,9 +1778,7 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
         // An error after the commit names the new generation; one before it leaves the old one current.
         let at = if done.generation >= 0 then done.generation else o.cur.generation
         let why = unsettled(c, at)
-        if why != "" {
-            return finish_open(o, 9, "{why}; kernel not reconciled: transaction {denied}")
-        }
+        return finish_open(o, 9, "{why}; kernel not reconciled: transaction {denied}")
     }
     d.action = "transaction {denied}"
     print(gate.reconcile_line(d))
