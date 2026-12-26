@@ -529,6 +529,13 @@ pub fn render(input: Input) -> Output {
     started += "--arch ARCHITECTURE --slot SLOT\n"
     started += "\"$PXG\" install --root \"$PWD/root\" \"NAME=VERSION\" --tls-roots \"$TLS_ROOTS\"\n"
     started += "\"$PXG\" verify --root \"$PWD/root\"\n\"$PXG\" status --root \"$PWD/root\" --json</code></pre>\n"
+    started += "<h2 id=\"go-back\">4. Go back to an older version</h2>\n"
+    started += "<p>Every listed version can be installed. Bring the root up to date first, then ask for the older "
+    started += "version by its number:</p>\n<pre><code>\"$PXG\" upgrade --root \"$PWD/root\" --tls-roots \"$TLS_ROOTS\"\n"
+    started += "\"$PXG\" install --root \"$PWD/root\" \"NAME=OLDER\" --tls-roots \"$TLS_ROOTS\"</code></pre>\n"
+    started += "<p>In releases up to 0.5.1 the second command alone can stop with <code>budget-exceeded</code> when many "
+    started += "newer versions are listed. The first command moves nothing extra: outside <code>/</code>, an install "
+    started += "brings the other packages up to date as well.</p>\n"
     (mut paths).push("get-started/index.html")
     (mut bodies).push(shell("Get started", 1, now, deadline, started))
     var status = "<p>Signed time: not recorded.</p>\n<p>Generation: {generation}</p>\n"
@@ -638,8 +645,8 @@ pub fn render(input: Input) -> Output {
                     u,
                 )
             } else {
-                page += "<p>Older, still listed: this version is still signed but not offered for installation "
-                page += "here.</p>\n"
+                page += "<p>Older, still listed: this version is still signed and can be installed. "
+                page += "<a href=\"{u}get-started/index.html#go-back\">Get started</a> shows how to go back to it.</p>\n"
             }
             page += "<h2>Site data</h2>\n"
             if offers[i].sidecar >= 0 {
