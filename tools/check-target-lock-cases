@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""The shared cases of the target lock (tests/target-lock/*.tsv).
+
+A package client and PAX's boot-partition tool must answer the same question
+the same way, so both read these files. This program is their only author: it
+builds each case from the written rules, with Python's own CRC-32 and SHA-256,
+and shares no code with the readers under test.
+
+    check-target-lock-cases           compare the committed files with the rules
+    check-target-lock-cases --write   write them again after a rule changes
+
+A line is one case; fields are separated by one tab. Byte fields print ASCII as
+it is and write a tab, LF, CR and backslash as \\t \\n \\r \\\\, any other byte as
+\\xHH. A fill field of N repeats the last byte until the text is N bytes long;
+'-' leaves it as written.
+"""
+import hashlib
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+HOME = Path(__file__).resolve().parent.parent / 'tests/target-lock'
+ID = '01234567-89ab-cdef-0123-456789abcdef'
+OTHER = 'fedcba98-7654-3210-fedc-ba9876543210'
+HEAD = b'pax-target-lock 1\n'
+GOOD = HEAD + b'partuuid ' + ID.encode() + b'\n'
+STATE = b'pax-package-state 1\ninitialized\n'
+
+
+def esc(data):
+    named = {9: '\\t', 10: '\\n', 13: '\\r', 92: '\\\\'}
+    return ''.join(named.get(b) or (chr(b) if 32 <= b < 127 else f'\\x{b:02x}') for b in data)
+
+
+def marker():
+    """name, answer (the partition's id, or a refusal), bytes"""
+    def of(text):
+        return HEAD + b'partuuid ' + text.encode() + b'\n'
+    zero = '00000000-0000-0000-0000-00000000000'
+    bad = [
+        ('empty', b''),
+        ('first-line-only', HEAD),
+        ('cut-one-byte', GOOD[:-1]),
+        ('cut-in-id', GOOD[:40]),
+        ('extra-lf', GOOD + b'\n'),
+        ('extra-line', GOOD + b'online 1\n'),
+        ('blank-line-between', HEAD + b'\n' + GOOD[len(HEAD):]),
+        ('byte-order-mark', b'\xef\xbb\xbf' + GOOD),
+        ('space-before', b' ' + GOOD),
+        ('crlf', GOOD.replace(b'\n', b'\r\n')),
+        ('cr-for-last-lf', GOOD[:-1] + b'\r'),
+        ('comment-first', b'# lock\n' + GOOD),
+        ('two-spaces', HEAD + b'partuuid  ' + ID.encode() + b'\n'),
+        ('tab-for-space', HEAD + b'partuuid\t' + ID.encode() + b'\n'),
+        ('uppercase-id', of(ID.upper())),
+        ('one-uppercase-digit', of(ID[:-1] + 'F')),
+        ('not-hex', of('g' + ID[1:])),
+        ('hyphen-moved', of('0123456-789ab-cdef-0123-456789abcdef')),
+        ('no-hyphens', of(ID.replace('-', '0'))),
+        ('hyphen-extra', of(ID[:10] + '-' + ID[11:])),
+        ('all-zero', of(zero + '0')),
+        ('nul-in-id', HEAD + b'partuuid \x00' + ID[1:].encode() + b'\n'),
+        ('other-key', HEAD + b'diskuuid ' + ID.encode() + b'\n'),
+        ('uppercase-key', HEAD + b'PARTUUID ' + ID.encode() + b'\n'),
+        ('version-zero', GOOD.replace(b'lock 1', b'lock 0')),
+        ('version-leading-zero', GOOD.replace(b'lock 1', b'lock 02')),
+        ('version-signed', GOOD.replace(b'lock 1', b'lock +2')),
+        ('version-word', GOOD.replace(b'lock 1', b'lock two')),
+        ('version-suffix', GOOD.replace(b'lock 1', b'lock 2a')),
+        ('version-empty', GOOD.replace(b'lock 1', b'lock ')),
+        ('version-1-other-body', HEAD + b'anything\n'),
+        ('other-name', GOOD.replace(b'pax-target-lock', b'pax-target-lick')),
+        ('not-utf-8', GOOD[:30] + b'\xff' + GOOD[31:]),
+    ]
+    rows = [
+        ('good', ID, GOOD),
+        ('good-other-id', OTHER, of(OTHER)),
+        ('good-nearly-zero', zero + '1', of(zero + '1')),
+        ('version-2', 'version', GOOD.replace(b'lock 1', b'lock 2')),
+        ('version-2-other-body', 'version', b'pax-target-lock 2\nsomething else\n'),
+        ('version-10', 'version', b'pax-target-lock 10\n'),
+        ('version-huge', 'version', b'pax-target-lock ' + b'9' * 40 + b'\n'),
+    ] + [(name, 'malformed', data) for name, data in bad]
+    return [(name, answer, esc(data)) for name, answer, data in rows]
+
+
+def evidence():
+    """name, which (final or temporary), answer, type, mode, uid, gid, links, device, bytes"""
+    rows = []
+
+    def add(name, which, answer, data=STATE, kind='file', mode='0644', uid=0, gid=0, links=1, dev='same'):
+        rows.append((name, which, answer, kind, mode, str(uid), str(gid), str(links), dev, esc(data)))
+    add('good', 'final', 'good')
+    for name, data in (
+        ('empty', b''), ('cut', STATE[:-1]), ('first-line', STATE[:20]), ('extra-lf', STATE + b'\n'),
+        ('version-2', STATE.replace(b'state 1', b'state 2')), ('crlf', STATE.replace(b'\n', b'\r\n')),
+        ('other-word', STATE.replace(b'initialized', b'initialised')), ('zeros', b'\0' * 32),
+        ('space-before', b' ' + STATE),
+    ):
+        add(name, 'final', 'damaged', data)
+    for name, change in (
+        ('directory', {'kind': 'directory', 'data': b''}), ('link', {'kind': 'symlink', 'data': b''}),
+        ('fifo', {'kind': 'other', 'data': b''}), ('mode-0600', {'mode': '0600'}),
+        ('mode-0664', {'mode': '0664'}), ('mode-setuid', {'mode': '4644'}), ('owner', {'uid': 1000}),
+        ('group', {'gid': 1000}), ('two-links', {'links': 2}), ('other-device', {'dev': 'other'}),
+    ):
+        add(name, 'final', 'damaged', **change)
+    # The temporary is ours when a cut in the writer can have left it: made 0600, given its mode after.
+    for name, change in (
+        ('empty-0600', {'data': b'', 'mode': '0600'}), ('prefix-0600', {'data': STATE[:9], 'mode': '0600'}),
+        ('whole-0600', {'mode': '0600'}), ('whole-0644', {}), ('prefix-0644', {'data': STATE[:9]}),
+    ):
+        add(name, 'temporary', 'ours', **change)
+    for name, change in (
+        ('not-a-prefix', {'data': b'pax-package-stat3'}), ('longer', {'data': STATE + b'x'}),
+        ('mode-0640', {'mode': '0640'}), ('directory', {'kind': 'directory', 'data': b''}),
+        ('link', {'kind': 'symlink', 'data': b''}), ('owner', {'uid': 1000}), ('group', {'gid': 5}),
+        ('two-links', {'links': 2}), ('other-device', {'dev': 'other'}),
+    ):
+        add(name, 'temporary', 'strange', **change)
+    return rows
+
+
+def states():
+    """name, answer, directory, directory.new, witness, witness.new, evidence, evidence.new
+
+    directory: absent sound version bad unknown. witness: absent same differs unknown.
+    The others: absent there unknown.
+    """
+    rows = []
+
+    def add(name, answer, d='absent', dn='absent', w='absent', wn='absent', e='absent', en='absent'):
+        rows.append((name, answer, d, dn, w, wn, e, en))
+    there = 'there'
+    add('no-trace', 'absent')
+    add('only-directory-temporary', 'incomplete', dn=there)
+    add('only-witness-temporary', 'incomplete', wn=there)
+    add('both-temporaries', 'incomplete', dn=there, wn=there)
+    add('directory', 'lock-only', d='sound')
+    add('directory-and-witness-temporary', 'lock-only', d='sound', wn=there)
+    add('directory-and-evidence', 'lock-only', d='sound', e=there)
+    add('directory-and-evidence-temporary', 'lock-only', d='sound', en=there)
+    add('all', 'complete', d='sound', w='same')
+    add('all-and-evidence', 'complete', d='sound', w='same', e=there)
+    add('all-and-both-evidence-names', 'complete', d='sound', w='same', e=there, en=there)
+    add('version-alone', 'version', d='version')
+    add('version-and-witness', 'version', d='version', w='same')
+    add('version-and-other-witness', 'malformed', d='version', w='differs')
+    add('directory-bad', 'malformed', d='bad')
+    add('directory-bad-and-witness', 'malformed', d='bad', w='differs')
+    add('witness-alone', 'malformed', w='differs')
+    add('witness-differs', 'malformed', d='sound', w='differs')
+    add('directory-beside-its-temporary', 'malformed', d='sound', dn=there)
+    add('complete-beside-directory-temporary', 'malformed', d='sound', dn=there, w='same')
+    add('witness-beside-its-temporary', 'malformed', d='sound', w='same', wn=there)
+    add('witness-alone-beside-its-temporary', 'malformed', w='differs', wn=there)
+    add('witness-and-directory-temporary', 'malformed', dn=there, w='differs')
+    # Evidence is written only where the lock is, so without one the lock was lost: never absent.
+    add('evidence-alone', 'malformed', e=there)
+    add('evidence-temporary-alone', 'malformed', en=there)
+    add('both-evidence-names-alone', 'malformed', e=there, en=there)
+    add('evidence-and-directory-temporary', 'malformed', dn=there, e=there)
+    add('evidence-and-witness-temporary', 'malformed', wn=there, e=there)
+    add('evidence-temporary-and-directory-temporary', 'malformed', dn=there, en=there)
+    add('evidence-and-witness', 'malformed', w='differs', e=there)
+    add('evidence-and-bad-directory', 'malformed', d='bad', e=there)
+    for i, name in enumerate(('directory', 'directory-temporary', 'witness', 'witness-temporary',
+                              'evidence', 'evidence-temporary')):
+        alone = ['absent'] * 6
+        alone[i] = 'unknown'
+        rows.append((f'{name}-unknown-alone', 'unreadable', *alone))
+        whole = ['sound', 'absent', 'same', 'absent', there, 'absent']
+        whole[i] = 'unknown'
+        rows.append((f'{name}-unknown-otherwise-complete', 'unreadable', *whole))
+    add('unknown-beside-bad', 'unreadable', d='bad', w='unknown')
+    return rows
+
+
+def mounts():
+    """name, answer (the decoded mount point, or a refusal), major:minor, table"""
+    root = b'21 1 254:2 / / rw,relatime - ext4 /dev/vda2 rw\n'
+    proc = b'22 21 0:5 / /proc rw - proc proc rw\n'
+    boot = b'23 21 254:1 / /boot rw - vfat /dev/vda1 rw\n'
+    lead = root + proc + boot
+
+    def disk(point, base='/', kind='ext4', options=''):
+        point = point if isinstance(point, bytes) else point.encode()
+        return (b'30 21 254:18 ' + base.encode() + b' ' + point + b' rw,relatime ' + options.encode()
+                + b'- ' + kind.encode() + b' /dev/vdb2 rw\n')
+    rows = []
+
+    def add(name, answer, table, dev='254:18'):
+        rows.append((name, answer if answer in ('unproven', 'cut') else esc(answer.encode()), dev, esc(table)))
+    here = '/mnt/target'
+    add('running-root', '/', lead, '254:2')
+    add('mounted', here, lead + disk(here))
+    add('ext2', here, lead + disk(here, kind='ext2'))
+    add('ext3', here, lead + disk(here, kind='ext3'))
+    add('one-optional-field', here, lead + disk(here, options='shared:7 '))
+    add('two-optional-fields', here, lead + disk(here, options='shared:7 master:3 '))
+    add('escaped-space', '/mnt/a b', lead + disk('/mnt/a\\040b'))
+    add('escaped-tab-lf-backslash', '/mnt/a\tb\nc\\d', lead + disk('/mnt/a\\011b\\012c\\134d'))
+    add('escaped-backslash-then-digits', '/mnt/\\040', lead + disk('/mnt/\\134040'))
+    add('utf-8-point', '/mnt/caf\u00e9', lead + disk('/mnt/caf\u00e9'))
+    add('dots-inside-a-name', '/mnt/..a/b..', lead + disk('/mnt/..a/b..'))
+    for name, table in (
+        ('two-lines', lead + disk(here) + disk('/mnt/other')),
+        ('two-lines-one-a-subtree', lead + disk(here) + disk('/srv', base='/srv')),
+        ('subtree', lead + disk(here, base='/srv')),
+        ('device-in-another-field', lead + b'31 21 0:9 / /mnt rw - tmpfs 254:18 rw\n'),
+        ('vfat', lead + disk(here, kind='vfat')),
+        ('type-with-a-suffix', lead + disk(here, kind='ext4x')),
+        ('no-separator', lead + b'30 21 254:18 / /mnt/target rw ext4 /dev/vdb2 rw x x\n'),
+        ('short-line', lead + b'30 21 254:18 / /mnt/target rw\n'),
+        ('nothing-after-separator', lead + b'30 21 254:18 / /mnt/target rw -\n'),
+        ('relative-point', lead + disk('mnt/target')),
+        ('empty-point', lead + disk('')),
+        ('empty-component', lead + disk('/mnt//target')),
+        ('slash-at-the-end', lead + disk('/mnt/target/')),
+        ('dot-component', lead + disk('/mnt/./target')),
+        ('dot-dot-component', lead + disk('/mnt/../target')),
+        ('unknown-escape', lead + disk('/mnt/a\\043b')),
+        ('escaped-slash', lead + disk('/mnt\\057target')),
+        ('short-escape', lead + disk('/mnt/a\\04')),
+        ('lone-backslash', lead + disk('/mnt/a\\')),
+        ('point-not-utf-8', lead + disk(b'/mnt/\xff')),
+        ('empty-table', b''),
+        ('no-final-lf', (lead + disk(here))[:-1]),
+        ('no-final-lf-on-a-later-line', lead + disk(here) + proc[:-1]),
+        ('no-line', lead),
+    ):
+        add(name, 'unproven', table)
+    add('device-only-a-prefix', 'unproven', lead.replace(b' 254:1 ', b' 254:17 '), '254:1')
+
+    # The kernel writes this table into one page and cuts it there without a word.
+    first = lead + disk(here)
+    filler = b''.join(b'%d 21 0:%d / /run/%04d rw - tmpfs tmpfs rw\n' % (100 + i, 100 + i, i) for i in range(200))
+
+    def sized(n):
+        text = (first + filler)[:n - 60]
+        text = text[:text.rfind(b'\n') + 1]
+        start, end = b'99 21 0:99 / /', b' rw - tmpfs tmpfs rw\n'
+        text += start + b'z' * (n - len(text) - len(start) - len(end)) + end
+        assert len(text) == n
+        return text
+    unfinished = (first + filler)[:4096]
+    before = (filler + lead + disk(here))[:4096]
+    assert unfinished[-1:] != b'\n' and before[-1:] != b'\n'
+    add('page-less-one', here, sized(4095))
+    add('page-with-final-lf', 'cut', sized(4096))
+    add('page-without-final-lf', 'cut', unfinished)
+    add('page-cut-before-the-line', 'cut', before)
+    add('more-than-a-page', here, sized(4097))
+    return rows
+
+
+def sizes():
+    """name, answer, disk size, partition start, partition size (as the kernel prints them)"""
+    top = 18014398509481983
+    rows = [
+        ('small-disk', 'good', b'131072\n', b'20480\n', b'110559\n'),
+        ('smallest-disk', 'good', b'68\n', b'34\n', b'1\n'),
+        ('partition-to-the-last-sector', 'good', b'1000\n', b'100\n', b'900\n'),
+        ('largest-disk', 'good', b'%d\n' % top, b'20480\n', b'1000\n'),
+        ('disk-too-small', 'refused', b'67\n', b'34\n', b'1\n'),
+        ('one-past-the-end', 'refused', b'1000\n', b'100\n', b'901\n'),
+        ('start-past-the-end', 'refused', b'1000\n', b'1001\n', b'1\n'),
+        ('disk-over-the-bound', 'refused', b'%d\n' % (top + 1), b'100\n', b'1\n'),
+        ('start-over-the-bound', 'refused', b'%d\n' % top, b'%d\n' % (top + 1), b'1\n'),
+        ('sum-over-the-bound', 'refused', b'%d\n' % top, b'%d\n' % top, b'%d\n' % top),
+        ('signed-64-overflow', 'refused', b'9223372036854775808\n', b'100\n', b'1\n'),
+        ('thirty-digits', 'refused', b'9' * 30 + b'\n', b'100\n', b'1\n'),
+        ('minus', 'refused', b'1000\n', b'-100\n', b'1\n'),
+        ('plus', 'refused', b'1000\n', b'+100\n', b'1\n'),
+        ('hexadecimal', 'refused', b'0x1000\n', b'100\n', b'1\n'),
+        ('space-before', 'refused', b' 1000\n', b'100\n', b'1\n'),
+        ('unit', 'refused', b'1000K\n', b'100\n', b'1\n'),
+        ('empty-disk', 'refused', b'\n', b'100\n', b'1\n'),
+        ('empty-start', 'refused', b'1000\n', b'', b'1\n'),
+        ('two-lines', 'refused', b'1000\n2000\n', b'100\n', b'1\n'),
+    ]
+    return [(n, a, esc(d), esc(s), esc(z)) for n, a, d, s, z in rows]
+
+
+SECTOR = 512
+TOTAL = 131072
+LAST = TOTAL - 1
+
+
+def raw(text):
+    """The on-disk order of an id: its first three groups are little-endian."""
+    b = bytes.fromhex(text.replace('-', ''))
+    return b[3::-1] + b[5:3:-1] + b[7:5:-1] + b[8:]
+
+
+LINUX = raw('0fc63daf-8483-4772-8e79-3d69d8477de4')
+ESP = raw('c12a7328-f81f-11d2-ba4b-00a0c93ec93b')
+BIOS = raw('21686148-6449-6e6f-744e-656564454649')
+NONE = bytes(16)
+
+
+def protective(last):
+    m = bytearray(512)
+    m[446:462] = struct.pack('<B3sB3sII', 0, b'\0\2\0', 238, b'\xff\xff\xff', 1, min(last, 0xffffffff))
+    m[510:512] = b'\x55\xaa'
+    return m
+
+
+def entry_array(parts, count=128):
+    out = bytearray(count * 128)
+    for i, p in enumerate(parts):
+        out[i * 128:(i + 1) * 128] = (p['kind'] + p['id'] + struct.pack('<QQQ', p['first'], p['last'], p['attrs'])
+                                      + p['name'].ljust(72, b'\0'))
+    return bytes(out)
+
+
+def part(kind, ident, first, last, name):
+    return {'kind': kind, 'id': ident, 'first': first, 'last': last, 'attrs': 0, 'name': name.encode('utf-16-le')}
+
+
+class Image:
+    """One disk's table. Every field can be changed before its CRCs are made, or bytes after."""
+
+    def __init__(self):
+        self.total, self.start, self.size, self.count = TOTAL, 20480, TOTAL - 33 - 20480, 128
+        self.parts = [part(ESP, raw('11111111-2222-3333-4444-555555555555'), 4096, 20479, 'boot'),
+                      part(LINUX, raw(ID), 20480, TOTAL - 34, 'root')]
+        self.fields = {1: {}, 2: {}}    # changed header fields of a copy; its CRC still matches
+        self.other = None               # the second copy's own entries
+        self.mbr = protective(LAST)
+        self.after = []                 # (offset, bytes) written last; no CRC is made again
+
+    def header(self, copy, array):
+        f = {'sig': b'EFI PART', 'rev': 65536, 'len': 92, 'res': 0, 'my': 1, 'alt': LAST, 'first': 34,
+             'last': LAST - 33, 'guid': bytes(range(1, 17)), 'at': 2, 'n': self.count, 'each': 128}
+        if copy == 2:
+            f.update(my=LAST, alt=1, at=LAST - 32)
+        place = f['at']
+        f.update(self.fields[copy])
+
+        def pack(crc):
+            return struct.pack('<8sIIIIQQQQ16sQIII', f['sig'], f['rev'], f['len'], crc, f['res'], f['my'],
+                               f['alt'], f['first'], f['last'], f['guid'], f['at'], f['n'], f['each'],
+                               zlib.crc32(array))
+        return place, pack(zlib.crc32(pack(0)))
+
+    def bytes(self):
+        """Everything that is not zero, as {offset: 16 bytes}."""
+        out = {}
+
+        def put(at, data):
+            for i, b in enumerate(data):
+                line = (at + i) // 16 * 16
+                if b or line in out:
+                    out.setdefault(line, bytearray(16))[(at + i) % 16] = b
+        put(0, self.mbr)
+        array = entry_array(self.parts, self.count)
+        for copy, at in ((1, 1), (2, LAST)):
+            mine = entry_array(self.other, self.count) if copy == 2 and self.other else array
+            place, header = self.header(copy, mine)
+            put(place * SECTOR, mine)
+            put(at * SECTOR, header)
+        for at, data in self.after:
+            put(at, data)
+        return out
+
+    def pieces(self):
+        joined = []
+        for at, data in sorted(self.bytes().items()):
+            if not any(data):
+                continue
+            if joined and joined[-1][0] + len(joined[-1][1]) == at:
+                joined[-1][1].extend(data)
+            else:
+                joined.append((at, bytearray(data)))
+        return ' '.join(f'{at}:{data.hex()}' for at, data in joined)
+
+
+def tables():
+    """name, answer (root's id, or what is refused), disk sectors, root's start, root's size, pieces
+
+    A piece is offset:hexadecimal bytes. Everything not written down is zero.
+    """
+    rows = []
+
+    def add(name, answer, change=None):
+        d = Image()
+        if change:
+            change(d)
+        rows.append((name, answer, str(d.total), str(d.start), str(d.size), d.pieces()))
+
+    def root(i=1, **new):
+        return lambda d: d.parts[i].update(new)
+
+    def field(copy, **new):
+        return lambda d: d.fields[copy].update(new)
+
+    def write(*pairs):
+        return lambda d: d.after.extend(pairs)
+    add('good', ID)
+    add('good-other-id', OTHER, root(id=raw(OTHER)))
+    add('good-attributes-are-not-compared', ID, root(attrs=1 << 63))
+    add('good-with-bios-partition', ID, lambda d: d.parts.append(
+        part(BIOS, raw('66666666-7777-8888-9999-aaaaaaaaaaaa'), 2048, 4095, 'bios')))
+
+    def four(d):
+        d.count = 4
+    add('good-four-entries', ID, four)
+
+    # One damaged copy is named, and the other is never used in its place.
+    end = LAST * SECTOR
+    for name, copy, base, array in (('primary', 1, SECTOR, 1024), ('backup', 2, end, (LAST - 32) * SECTOR)):
+        # 0xa5 differs from the byte the rules put at each of these places.
+        for what, at in (('signature', base), ('header-crc', base + 57), ('reserved-tail', base + 100),
+                         ('array-crc', array + 120)):
+            add(f'{name}-{what}', name, write((at, b'\xa5')))
+        add(f'{name}-missing', name, write((base, bytes(92))))
+        for what, new in (
+            ('revision', {'rev': 65537}), ('header-length', {'len': 96}), ('reserved-field', {'res': 1}),
+            ('own-sector', {'my': 5}), ('other-sector', {'alt': 7}), ('disk-id-zero', {'guid': NONE}),
+            ('entry-size', {'each': 256}), ('no-entries', {'n': 0}), ('too-many-entries', {'n': 4097}),
+            ('first-usable-low', {'first': 33}), ('last-usable-high', {'last': LAST - 32}),
+            ('usable-reversed', {'first': 5000, 'last': 4000}), ('first-usable-unsigned', {'first': 1 << 63}),
+            ('array-in-the-usable-range', {'at': 40}), ('array-past-the-disk', {'at': LAST}),
+        ):
+            add(f'{name}-{what}', name, field(copy, **new))
+    add('both-arrays-damaged', 'both', write((1024 + 120, b'\xa5'), ((LAST - 32) * SECTOR + 120, b'\xa5')))
+    # Only the first header says where the second copy is. Without it there is no second copy to name.
+    add('both-headers-damaged', 'primary', write((SECTOR, b'\xa5'), (end, b'\xa5')))
+
+    # Two copies, each sound by itself, that say different things.
+    def renamed(d):
+        d.other = [d.parts[0], dict(d.parts[1], id=raw(OTHER))]
+    add('copies-name-different-roots', 'differ', renamed)
+    add('copies-have-different-disk-ids', 'differ', field(2, guid=bytes(range(2, 18))))
+    add('copies-have-different-usable-ranges', 'differ', field(2, first=2048))
+
+    # The entries themselves: the same in both copies, so both are refused.
+    add('root-id-zero', 'both', root(id=NONE))
+    add('two-entries-one-id', 'both', root(0, id=raw(ID)))
+    add('entries-overlap', 'both', root(0, last=20480))
+    add('entry-past-the-usable-range', 'both', root(last=LAST - 32))
+    add('entry-below-the-usable-range', 'both', root(0, first=33))
+    add('entry-reversed', 'both', root(last=20478))
+    add('entry-end-unsigned', 'both', root(last=(1 << 63) + 5))
+    add('name-with-half-a-pair', 'both', root(name=b'\x00\xd8a\x00'))
+
+    # The protective record.
+    def mbr(at, data):
+        def change(d):
+            d.mbr[at:at + len(data)] = data
+        return change
+    add('mbr-empty', 'mbr', mbr(0, bytes(512)))
+    add('mbr-no-signature', 'mbr', mbr(510, b'\0\0'))
+    add('mbr-type', 'mbr', mbr(450, b'\x83'))
+    add('mbr-active', 'mbr', mbr(446, b'\x80'))
+    add('mbr-start', 'mbr', mbr(454, struct.pack('<I', 2)))
+    add('mbr-length', 'mbr', mbr(458, struct.pack('<I', LAST - 1)))
+    add('mbr-second-entry', 'mbr',
+        mbr(462, struct.pack('<B3sB3sII', 0, b'\0' * 3, 131, b'\0' * 3, 4096, 100)))
+
+    # A sound table that is not this layout, or does not describe the mounted partition.
+    def seen(start=0, size=0):
+        def change(d):
+            d.start += start
+            d.size += size
+        return change
+    add('root-starts-elsewhere', 'layout', seen(start=1))
+    add('root-has-another-length', 'layout', seen(size=-1))
+    add('boot-starts-elsewhere', 'layout', root(0, first=4097))
+    add('gap-before-root', 'layout', root(0, last=20478))
+    add('root-is-the-first-entry', 'layout', lambda d: d.parts.reverse())
+    add('root-is-the-third-entry', 'layout', lambda d: d.parts.insert(
+        1, part(LINUX, raw(OTHER), 2048, 4095, 'other')))
+
+    def alone(d):
+        d.parts[0] = part(NONE, NONE, 0, 0, '')
+    add('no-boot-entry', 'layout', alone)
+
+    # The disk was made larger afterwards. The second copy stays where the first says it is.
+    def grown(by, *pairs, record=LAST):
+        def change(d):
+            d.total += by
+            d.mbr = protective(record)
+            d.after.extend(pairs)
+        return change
+    add('disk-grew', ID, grown(2048))
+    add('disk-grew-by-one-sector', ID, grown(1))
+    add('disk-grew-primary-damaged', 'primary', grown(2048, (SECTOR, b'\xa5')))
+    add('disk-grew-backup-damaged', 'backup', grown(2048, (end, b'\xa5')))
+    add('disk-grew-record-covers-all-of-it', 'mbr', grown(2048, record=LAST + 2048))
+    add('disk-is-smaller-than-its-table', 'primary', grown(-1))
+    return rows
+
+
+def records():
+    """name, answer, fill of current, current, fill of the generation, the generation it names"""
+    def show(tag, fields):
+        return (tag + ' { ' + ', '.join(f'{k}: {v}' for k, v in fields.items()) + ' }\n').encode()
+
+    def stamp(n):
+        return '""' if n == 0 else f'"t{n}"'
+
+    def base(n, **new):
+        f = dict(schema='1', features='[]', generation=str(n), transaction=stamp(n), arch='"x86_64"', slot='"c1"',
+                 repository='"pax"', ownership='"privileged"', packages='[]', baselines='[]', residuals='[]',
+                 proposals='[]', accounts='[]', directories='[]', pending='[]')
+        return show('database', dict(f, **new))
+
+    def cur(n, body, **new):
+        f = dict(schema='1', features='[]', generation=str(n), database=f'"{hashlib.sha256(body).hexdigest()}"',
+                 transaction=stamp(n))
+        return show('current', dict(f, **new))
+    rows = []
+
+    def add(name, answer, c, g, cfill='-', gfill='-'):
+        rows.append((name, answer, str(cfill), esc(c), str(gfill), esc(g)))
+    zero, seven = base(0), base(7)
+    plain = cur(7, seven)
+    good, bad_c, bad_g = 'good', 'current-invalid', 'database-invalid'
+    add('generation-0', good, cur(0, zero), zero)
+    add('generation-7', good, plain, seven)
+    digest = hashlib.sha256(b'manifest').hexdigest()
+    full = base(
+        7, packages=f'[installed {{ name: "hello", version: "1.0-1", arch: "x86_64", slot: "c1", '
+                    f'reason: "explicit", manifest: "{digest}" }}]',
+        baselines=f'[baseline {{ path: "etc/hello", package: "hello", sha256: "{digest}" }}]',
+        accounts='[account { name: "hello", uid: 200, gid: 200, package: "hello" }]',
+        directories='[owned { path: "var/lib/hello", package: "hello" }]',
+        pending='[pending { kind: "cache", name: "fonts", package: "hello" }]')
+    add('generation-with-rows', good, cur(7, full), full)
+    # The commit record.
+    for name, c in (
+        ('empty', b''), ('cut', plain[:-4]), ('two-records', plain + plain),
+        ('not-utf-8', plain.replace(b'"t7"', b'"\xff7"')), ('comment', b'// record\n' + plain),
+        ('other-tag', plain.replace(b'current', b'currant', 1)), ('schema-2', cur(7, seven, schema='2')),
+        ('feature', cur(7, seven, features='["x"]')), ('unknown-field', cur(7, seven, extra='1')),
+        ('twice-the-same-field', plain.replace(b' }', b', generation: 7 }')),
+        ('missing-field', plain.replace(b', transaction: "t7"', b'')),
+        ('generation-as-text', cur(7, seven, generation='"7"')),
+        ('generation-negative', cur(7, seven, generation='-7')),
+        ('generation-over-the-bound', cur(7, seven, generation='1000000001')),
+        ('generation-overflow', cur(7, seven, generation='9223372036854775808')),
+        ('digest-short', cur(7, seven, database='"abc"')),
+        ('digest-uppercase', cur(7, seven, database=f'"{hashlib.sha256(seven).hexdigest().upper()}"')),
+    ):
+        add(f'current-{name}', bad_c, c, seven)
+    add('current-at-the-size-limit', good, plain + b' ', seven, cfill=4096)
+    add('current-over-the-size-limit', bad_c, plain + b' ', seven, cfill=4097)
+    # The generation it names.
+    add('generation-empty', bad_g, plain, b'')
+    add('generation-other-bytes', bad_g, plain, seven.replace(b'c1', b'c2'))
+    add('generation-one-byte-more', bad_g, plain, seven + b'\n')
+    for name, body in (
+        ('is-another-one', base(6, transaction='"t7"')),
+        ('transaction-of-another', base(7, transaction='"t6"')), ('transaction-empty', base(7, transaction='""')),
+        ('schema-2', base(7, schema='2')), ('feature', base(7, features='["x"]')),
+        ('unknown-field', base(7, extra='1')), ('ownership-unknown', base(7, ownership='"other"')),
+        ('ownership-logical', base(7, ownership='"logical"')), ('packages-not-a-list', base(7, packages='1')),
+        ('package-row-short', base(7, packages='[installed { name: "x" }]')),
+        ('pending-row-of-another-kind', base(7, pending='[owned { path: "a", package: "b" }]')),
+        ('missing-field', seven.replace(b', pending: []', b'')),
+    ):
+        add(f'generation-{name}', bad_g, cur(7, body), body)
+    for name, value in (('of-another', '"t6"'), ('empty', '""'), ('leading-zero', '"t07"')):
+        add(f'current-transaction-{name}', bad_g, cur(7, seven, transaction=value), seven)
+    started = base(0, transaction='"t0"')
+    add('generation-0-with-a-transaction', bad_g, cur(0, started, transaction='"t0"'), started)
+    limit = 1048576
+    whole = seven + b' ' * (limit - len(seven))
+    add('generation-at-the-size-limit', good, cur(7, whole), seven + b' ', gfill=limit)
+    add('generation-over-the-size-limit', bad_g, cur(7, whole + b' '), seven + b' ', gfill=limit + 1)
+    return rows
+
+
+FILES = {'marker': marker, 'evidence': evidence, 'states': states, 'mounts': mounts, 'sizes': sizes,
+         'tables': tables, 'records': records}
+
+
+def text(make):
+    rows = make()
+    names = [(r[0], r[1]) if make is evidence else r[0] for r in rows]
+    assert len(set(names)) == len(names), 'two cases with one name'
+    assert all('\t' not in field and '\n' not in field for r in rows for field in r)
+    note = [' '.join(line.split()) for line in make.__doc__.strip().split('\n') if line.strip()]
+    lines = [f'# {line}' for line in note] + ['\t'.join(r) for r in rows]
+    return '\n'.join(lines) + '\n', len(rows)
+
+
+def main():
+    write = sys.argv[1:] == ['--write']
+    if sys.argv[1:] and not write:
+        print('usage: check-target-lock-cases [--write]', file=sys.stderr)
+        return 2
+    bad = 0
+    for name, make in FILES.items():
+        want, count = text(make)
+        path = HOME / f'{name}.tsv'
+        if write:
+            HOME.mkdir(parents=True, exist_ok=True)
+            path.write_text(want, encoding='ascii')
+            print(f'wrote {name}.tsv cases={count}')
+            continue
+        have = path.read_bytes() if path.is_file() else b''
+        if have != want.encode('ascii'):
+            bad += 1
+            print(f'FAIL target-lock-cases {name}.tsv is not what the rules give', file=sys.stderr)
+        else:
+            digest = hashlib.sha256(have).hexdigest()
+            print(f'PASS target-lock-cases {name}.tsv cases={count} sha256={digest}')
+    extra = sorted(p.name for p in HOME.glob('*') if p.name not in {f'{n}.tsv' for n in FILES})
+    if extra and not write:
+        bad += 1
+        print(f'FAIL target-lock-cases unknown files: {" ".join(extra)}', file=sys.stderr)
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

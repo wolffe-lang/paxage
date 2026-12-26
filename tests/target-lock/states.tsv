@@ -1,0 +1,47 @@
+# name, answer, directory, directory.new, witness, witness.new, evidence, evidence.new
+# directory: absent sound version bad unknown. witness: absent same differs unknown.
+# The others: absent there unknown.
+no-trace	absent	absent	absent	absent	absent	absent	absent
+only-directory-temporary	incomplete	absent	there	absent	absent	absent	absent
+only-witness-temporary	incomplete	absent	absent	absent	there	absent	absent
+both-temporaries	incomplete	absent	there	absent	there	absent	absent
+directory	lock-only	sound	absent	absent	absent	absent	absent
+directory-and-witness-temporary	lock-only	sound	absent	absent	there	absent	absent
+directory-and-evidence	lock-only	sound	absent	absent	absent	there	absent
+directory-and-evidence-temporary	lock-only	sound	absent	absent	absent	absent	there
+all	complete	sound	absent	same	absent	absent	absent
+all-and-evidence	complete	sound	absent	same	absent	there	absent
+all-and-both-evidence-names	complete	sound	absent	same	absent	there	there
+version-alone	version	version	absent	absent	absent	absent	absent
+version-and-witness	version	version	absent	same	absent	absent	absent
+version-and-other-witness	malformed	version	absent	differs	absent	absent	absent
+directory-bad	malformed	bad	absent	absent	absent	absent	absent
+directory-bad-and-witness	malformed	bad	absent	differs	absent	absent	absent
+witness-alone	malformed	absent	absent	differs	absent	absent	absent
+witness-differs	malformed	sound	absent	differs	absent	absent	absent
+directory-beside-its-temporary	malformed	sound	there	absent	absent	absent	absent
+complete-beside-directory-temporary	malformed	sound	there	same	absent	absent	absent
+witness-beside-its-temporary	malformed	sound	absent	same	there	absent	absent
+witness-alone-beside-its-temporary	malformed	absent	absent	differs	there	absent	absent
+witness-and-directory-temporary	malformed	absent	there	differs	absent	absent	absent
+evidence-alone	malformed	absent	absent	absent	absent	there	absent
+evidence-temporary-alone	malformed	absent	absent	absent	absent	absent	there
+both-evidence-names-alone	malformed	absent	absent	absent	absent	there	there
+evidence-and-directory-temporary	malformed	absent	there	absent	absent	there	absent
+evidence-and-witness-temporary	malformed	absent	absent	absent	there	there	absent
+evidence-temporary-and-directory-temporary	malformed	absent	there	absent	absent	absent	there
+evidence-and-witness	malformed	absent	absent	differs	absent	there	absent
+evidence-and-bad-directory	malformed	bad	absent	absent	absent	there	absent
+directory-unknown-alone	unreadable	unknown	absent	absent	absent	absent	absent
+directory-unknown-otherwise-complete	unreadable	unknown	absent	same	absent	there	absent
+directory-temporary-unknown-alone	unreadable	absent	unknown	absent	absent	absent	absent
+directory-temporary-unknown-otherwise-complete	unreadable	sound	unknown	same	absent	there	absent
+witness-unknown-alone	unreadable	absent	absent	unknown	absent	absent	absent
+witness-unknown-otherwise-complete	unreadable	sound	absent	unknown	absent	there	absent
+witness-temporary-unknown-alone	unreadable	absent	absent	absent	unknown	absent	absent
+witness-temporary-unknown-otherwise-complete	unreadable	sound	absent	same	unknown	there	absent
+evidence-unknown-alone	unreadable	absent	absent	absent	absent	unknown	absent
+evidence-unknown-otherwise-complete	unreadable	sound	absent	same	absent	unknown	absent
+evidence-temporary-unknown-alone	unreadable	absent	absent	absent	absent	absent	unknown
+evidence-temporary-unknown-otherwise-complete	unreadable	sound	absent	same	absent	there	unknown
+unknown-beside-bad	unreadable	bad	absent	unknown	absent	absent	absent

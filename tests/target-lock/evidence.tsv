@@ -1,0 +1,35 @@
+# name, which (final or temporary), answer, type, mode, uid, gid, links, device, bytes
+good	final	good	file	0644	0	0	1	same	pax-package-state 1\ninitialized\n
+empty	final	damaged	file	0644	0	0	1	same	
+cut	final	damaged	file	0644	0	0	1	same	pax-package-state 1\ninitialized
+first-line	final	damaged	file	0644	0	0	1	same	pax-package-state 1\n
+extra-lf	final	damaged	file	0644	0	0	1	same	pax-package-state 1\ninitialized\n\n
+version-2	final	damaged	file	0644	0	0	1	same	pax-package-state 2\ninitialized\n
+crlf	final	damaged	file	0644	0	0	1	same	pax-package-state 1\r\ninitialized\r\n
+other-word	final	damaged	file	0644	0	0	1	same	pax-package-state 1\ninitialised\n
+zeros	final	damaged	file	0644	0	0	1	same	\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00
+space-before	final	damaged	file	0644	0	0	1	same	 pax-package-state 1\ninitialized\n
+directory	final	damaged	directory	0644	0	0	1	same	
+link	final	damaged	symlink	0644	0	0	1	same	
+fifo	final	damaged	other	0644	0	0	1	same	
+mode-0600	final	damaged	file	0600	0	0	1	same	pax-package-state 1\ninitialized\n
+mode-0664	final	damaged	file	0664	0	0	1	same	pax-package-state 1\ninitialized\n
+mode-setuid	final	damaged	file	4644	0	0	1	same	pax-package-state 1\ninitialized\n
+owner	final	damaged	file	0644	1000	0	1	same	pax-package-state 1\ninitialized\n
+group	final	damaged	file	0644	0	1000	1	same	pax-package-state 1\ninitialized\n
+two-links	final	damaged	file	0644	0	0	2	same	pax-package-state 1\ninitialized\n
+other-device	final	damaged	file	0644	0	0	1	other	pax-package-state 1\ninitialized\n
+empty-0600	temporary	ours	file	0600	0	0	1	same	
+prefix-0600	temporary	ours	file	0600	0	0	1	same	pax-packa
+whole-0600	temporary	ours	file	0600	0	0	1	same	pax-package-state 1\ninitialized\n
+whole-0644	temporary	ours	file	0644	0	0	1	same	pax-package-state 1\ninitialized\n
+prefix-0644	temporary	ours	file	0644	0	0	1	same	pax-packa
+not-a-prefix	temporary	strange	file	0644	0	0	1	same	pax-package-stat3
+longer	temporary	strange	file	0644	0	0	1	same	pax-package-state 1\ninitialized\nx
+mode-0640	temporary	strange	file	0640	0	0	1	same	pax-package-state 1\ninitialized\n
+directory	temporary	strange	directory	0644	0	0	1	same	
+link	temporary	strange	symlink	0644	0	0	1	same	
+owner	temporary	strange	file	0644	1000	0	1	same	pax-package-state 1\ninitialized\n
+group	temporary	strange	file	0644	0	5	1	same	pax-package-state 1\ninitialized\n
+two-links	temporary	strange	file	0644	0	0	2	same	pax-package-state 1\ninitialized\n
+other-device	temporary	strange	file	0644	0	0	1	other	pax-package-state 1\ninitialized\n
