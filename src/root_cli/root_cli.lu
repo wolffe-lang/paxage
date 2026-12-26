@@ -1852,6 +1852,9 @@ pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
     }
     let opts = parse(args)
     if opts.error != "" { return usage(opts.error) }
+    if opts.budget != 0 && verb != "install" && verb != "upgrade" {
+        return usage("--budget is only for install and upgrade")
+    }
     if verb == "trust" {
         if opts.names.len != 0 ||
             opts.repo != "" ||
@@ -1869,9 +1872,6 @@ pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
         return reset_trust(opts, fp, k)
     }
     if opts.unowned && verb != "verify" { return usage("--unowned is only for verify") }
-    if opts.budget != 0 && verb != "install" && verb != "upgrade" {
-        return usage("--budget is only for install and upgrade")
-    }
     if verb == "init" { return init(opts, fp, k) }
     if verb == "status" { return status(opts) }
     if verb == "verify" { return verify(opts) }
