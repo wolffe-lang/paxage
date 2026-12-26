@@ -303,7 +303,7 @@ pub fn enter(mut r: walk.Root, verb: str, option: str, fp: failpoint.Fail, place
         return
     }
     r.target = first.lock
-    let why = try_lock(first.lock, reader(verb))
+    let why = ""
     if why == "busy" {
         refuse(mut r, 7, "locked: target lock: another program holds /{LOCK}")
         return
