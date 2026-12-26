@@ -1,0 +1,60 @@
+//! The record of the client's own replacement. Nothing is decided yet: every row over this is red.
+
+/// Not written yet.
+pub struct Record {
+    active: str,
+    active_sha: str,
+    trial: str,
+    trial_sha: str,
+    attempt: int,
+    failed: str,
+    failed_sha: str,
+    reason: str,
+    error: str,
+}
+
+fn blank() -> Record {
+    Record {
+        active: "",
+        active_sha: "",
+        trial: "",
+        trial_sha: "",
+        attempt: 0,
+        failed: "",
+        failed_sha: "",
+        reason: "",
+        error: "unwritten",
+    }
+}
+
+/// Not written yet.
+pub fn parse(_bytes: List[byte]) -> Record { blank() }
+
+/// Not written yet.
+pub fn render(_r: Record) -> str { "" }
+
+/// Not written yet.
+pub fn private(_kind: str, _uid: int, _gid: int, _mode: int, _links: int, _home: bool) -> bool {
+    false
+}
+
+/// Not written yet.
+pub fn decide(_r: Record, _client: str, _recovery: str) -> str { "" }
+
+/// Not written yet.
+pub fn adopted(_version: str, _sha: str) -> Record { blank() }
+
+/// Not written yet.
+pub fn opened(_r: Record, _version: str, _sha: str) -> Record { blank() }
+
+/// Not written yet.
+pub fn started(_r: Record) -> Record { blank() }
+
+/// Not written yet.
+pub fn accepted(_r: Record) -> Record { blank() }
+
+/// Not written yet.
+pub fn rejected(_r: Record, _reason: str) -> Record { blank() }
+
+/// Not written yet.
+pub fn cleared(_r: Record) -> Record { blank() }
