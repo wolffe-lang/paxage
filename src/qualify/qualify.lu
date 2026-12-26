@@ -36,6 +36,9 @@ fn minor(dev: int) -> int {
     dev % 256 + mid - mid % 256
 }
 
+/// A device number as the kernel prints it, MAJOR:MINOR.
+pub fn number(dev: int) -> str { "{major(dev)}:{minor(dev)}" }
+
 fn base(path: str) -> str {
     let parts = text.rsplit_once(path, "/") else |_| { return path }
     let (_head, tail) = parts
@@ -156,7 +159,7 @@ pub fn root(path: str) -> Verdict {
     if kind == 16914836 { v.error = "unqualified-filesystem tmpfs"; return v }
     if kind == 2035054128 { v.error = "unqualified-filesystem overlay"; return v }
     if kind != 61267 { v.error = "unqualified-filesystem type={kind}"; return v }
-    let majmin = "{major(st[9])}:{minor(st[9])}"
+    let majmin = number(st[9])
     let name = kernel_name(majmin)
     if host == "pax" {
         if device_name(name) {
