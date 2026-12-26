@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Solver memory witness: a budget refusal's peak RSS does not grow with the nodes searched.
 
-The test-only solver-probe resolves an adversarial snapshot (64 packages, built in memory) that
+The test-only solver-probe resolves an adversarial snapshot (11 names of 10 versions, built in memory) that
 only the budget can stop, once at a small budget and once at the shipped 1,000,000 nodes, each
 under a 2 GiB address-space cap. Both must refuse budget-exceeded at exactly their budget, and the
 large run's peak may exceed the small run's by less than 8 MiB. Linux-only (GNU time's -v peak).
@@ -17,7 +17,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / 'target/bin/solver-probe'
 CAP = 2147483648
-ENTRIES = 64
+PIGEONS = 11
+PACKAGES = PIGEONS * (PIGEONS - 1) + 1
 SMALL, SHIPPED = 20000, 1000000
 GROWTH_KIB = 8192
 
@@ -53,16 +54,16 @@ def gnu_time():
 
 
 def run(gnu, budget):
-    cmd = ['prlimit', f'--as={CAP}', '--', gnu, '-v', str(PROBE), str(ENTRIES), str(budget)]
+    cmd = ['prlimit', f'--as={CAP}', '--', gnu, '-v', str(PROBE), 'pigeons', str(PIGEONS), '1', str(budget)]
     started = time.monotonic()
     p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=900)
     secs = time.monotonic() - started
-    want = f'solver-probe entries={ENTRIES} budget={budget} status=budget-exceeded nodes={budget}\n'.encode()
+    want = f'solver-probe pigeons packages={PACKAGES} budget={budget} status=budget-exceeded nodes={budget} selected=0\n'.encode()
     if p.returncode != 0 or p.stdout != want:
         fail('solver-budget-rss-cap', f'budget={budget} exit={p.returncode} stdout={p.stdout[-200:]!r} '
              f'stderr={p.stderr[-300:]!r} cap_bytes={CAP}')
     peak = int(re.search(r'Maximum resident set size \(kbytes\):\s*(\d+)', p.stderr.decode())[1])
-    print(f'solver-budget-rss entries={ENTRIES} budget={budget} peak_kib={peak} secs={secs:.2f} cap_bytes={CAP}',
+    print(f'solver-budget-rss packages={PACKAGES} budget={budget} peak_kib={peak} secs={secs:.2f} cap_bytes={CAP}',
           flush=True)
     return peak
 
