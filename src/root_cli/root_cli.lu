@@ -5,6 +5,7 @@
 
 use walk
 use live as gate
+use client_path
 use txn
 use literal
 use staging
@@ -1076,7 +1077,7 @@ fn held_back(news: List[txn.Pkg], ignored: List[Ignored]) {
         }
         if newest < 0 { continue }
         print(
-            "held-back {q.name}: installed {q.version}, newer {ignored[newest].version} needs {ignored[newest].needs}; upgrade paxage first",
+            "held-back {q.name}: installed {q.version}, newer {ignored[newest].version} needs {ignored[newest].needs}; upgrade {client_path.package()} first",
         )
     }
 }
@@ -1367,6 +1368,15 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
     if c.root.path == "/" {
         let denied = package_policy(news)
         if denied != "" { return finish_open(o, 1, denied) }
+    }
+    // Removing a package that owns the client's directory stays possible: it is the way out.
+    if verb == "install" || verb == "upgrade" {
+        for p in news {
+            for rec in p.recs {
+                let kept = client_path.refusal(p.name, rec.path)
+                if kept != "" { return finish_open(o, 1, kept) }
+            }
+        }
     }
     var plan = txn.plan(c, o.g, o.pkgs, news, purge)
     if plan.error != "" { return finish_open(o, 1, plan.error) }
