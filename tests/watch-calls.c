@@ -1,7 +1,8 @@
 /* Test-only preload for tools/check-transactions on Linux. It writes one line a call to WATCH_CALLS, in order:
  *   open PATH          the path the kernel gave the new descriptor, whatever name the program used
  *   flock KIND PATH    before the call goes on
- * FAIL_FLOCK=PATH with FAIL_FLOCK_ERRNO=NUMBER makes every flock(2) of exactly that path fail so. */
+ * FAIL_FLOCK=PATH with FAIL_FLOCK_ERRNO=NUMBER makes every flock(2) of exactly that path fail so.
+ * FAIL_OPEN=PATH makes every open of exactly that path answer EIO, as a bad sector under it can. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -36,6 +37,13 @@ static void note(const char *what, int fd) {
 
 static int opened(int dir, const char *name, int flags, mode_t mode) {
     int fd = (int)syscall(SYS_openat, dir, name, flags, mode);
+    const char *want = getenv("FAIL_OPEN");
+    char path[4096];
+    if (fd >= 0 && want && path_of(fd, path, sizeof path) > 0 && !strcmp(path, want)) {
+        syscall(SYS_close, fd);
+        errno = EIO;
+        return -1;
+    }
     if (fd >= 0) note("open", fd);
     return fd;
 }
