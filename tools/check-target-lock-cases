@@ -86,7 +86,10 @@ def marker():
 
 
 def evidence():
-    """name, which (final or temporary), answer, type, mode, uid, gid, links, device, bytes"""
+    """name, which (final or temporary), answer, type, mode, uid, gid, links, device, bytes
+
+    Type unread: a regular file that could not be opened or read. Type unknown: the look at the name failed.
+    """
     rows = []
 
     def add(name, which, answer, data=STATE, kind='file', mode='0644', uid=0, gid=0, links=1, dev='same'):
@@ -104,6 +107,7 @@ def evidence():
         ('fifo', {'kind': 'other', 'data': b''}), ('mode-0600', {'mode': '0600'}),
         ('mode-0664', {'mode': '0664'}), ('mode-setuid', {'mode': '4644'}), ('owner', {'uid': 1000}),
         ('group', {'gid': 1000}), ('two-links', {'links': 2}), ('other-device', {'dev': 'other'}),
+        ('not-read', {'kind': 'unread', 'data': b''}), ('not-looked-at', {'kind': 'unknown', 'data': b''}),
     ):
         add(name, 'final', 'damaged', **change)
     # The temporary is ours when a cut in the writer can have left it: made 0600, given its mode after.
@@ -117,6 +121,7 @@ def evidence():
         ('mode-0640', {'mode': '0640'}), ('directory', {'kind': 'directory', 'data': b''}),
         ('link', {'kind': 'symlink', 'data': b''}), ('owner', {'uid': 1000}), ('group', {'gid': 5}),
         ('two-links', {'links': 2}), ('other-device', {'dev': 'other'}),
+        ('not-read', {'kind': 'unread', 'data': b''}), ('not-looked-at', {'kind': 'unknown', 'data': b''}),
     ):
         add(name, 'temporary', 'strange', **change)
     return rows
@@ -172,8 +177,13 @@ def states():
         rows.append((f'{name}-unknown-alone', 'unreadable', *alone))
         whole = ['sound', 'absent', 'same', 'absent', there, 'absent']
         whole[i] = 'unknown'
-        rows.append((f'{name}-unknown-otherwise-complete', 'unreadable', *whole))
+        # Beside a sound lock, evidence that cannot be looked at is damaged evidence. It does not refuse the root.
+        rows.append((f'{name}-unknown-otherwise-complete', 'complete' if i > 3 else 'unreadable', *whole))
     add('unknown-beside-bad', 'unreadable', d='bad', w='unknown')
+    add('evidence-unknown-and-directory', 'lock-only', d='sound', e='unknown')
+    add('evidence-unknown-and-directory-temporary', 'unreadable', dn=there, e='unknown')
+    add('evidence-unknown-and-bad-directory', 'malformed', d='bad', e='unknown')
+    add('evidence-and-its-temporary-unknown', 'malformed', e=there, en='unknown')
     return rows
 
 
@@ -253,6 +263,32 @@ def mounts():
     add('page-cut-before-the-line', 'cut', before)
     add('more-than-a-page', here, sized(4097))
     return rows
+
+
+def sessions():
+    """name, answer (installer or other), system, whether the table could be read, mountinfo table"""
+    def line(kind, point='/', number=1):
+        return f'{number} 0 0:{number} / {point} rw - {kind} {kind} rw\n'.encode()
+    memory, disk, other = line('rootfs'), line('ext4'), line('proc', '/proc', 2)
+    rows = [
+        ('pax-from-memory', 'installer', 'pax', memory + other),
+        ('pax-from-a-disk', 'other', 'pax', disk + other),
+        ('pax-disk-over-memory', 'other', 'pax', memory + other + line('ext4', number=3)),
+        ('pax-memory-over-disk', 'installer', 'pax', disk + other + line('rootfs', number=3)),
+        ('pax-rootfs-elsewhere', 'other', 'pax', disk + line('rootfs', '/mnt', 4)),
+        # Only PAX has an installer session, and there an answer that cannot be told means it is one.
+        ('pax-not-read', 'installer', 'pax', None),
+        ('pax-empty', 'installer', 'pax', b''),
+        ('pax-no-line-for-the-root', 'installer', 'pax', other),
+        ('pax-cut-line', 'installer', 'pax', disk[:-1]),
+        ('pax-whole-page', 'installer', 'pax', disk + line('tmpfs', '/' + 'z' * (4096 - len(disk) - len(
+            line('tmpfs', '/', 5))), 5)),
+        ('linux-from-memory', 'other', 'linux', memory + other),
+        ('linux-not-read', 'other', 'linux', None),
+        ('macos-not-read', 'other', 'macos', None),
+    ]
+    assert len(rows[9][3]) == 4096
+    return [(n, a, h, 'unread' if t is None else 'read', esc(t or b'')) for n, a, h, t in rows]
 
 
 def sizes():
@@ -574,8 +610,8 @@ def records():
     return rows
 
 
-FILES = {'marker': marker, 'evidence': evidence, 'states': states, 'mounts': mounts, 'sizes': sizes,
-         'tables': tables, 'records': records}
+FILES = {'marker': marker, 'evidence': evidence, 'states': states, 'mounts': mounts,
+         'sessions': sessions, 'sizes': sizes, 'tables': tables, 'records': records}
 
 
 def text(make):
