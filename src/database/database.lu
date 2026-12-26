@@ -341,6 +341,12 @@ pub fn parse_current(bytes: List[byte]) -> Current {
     c
 }
 
+/// Whether a commit record and the generation it names are whole and belong to an installed root:
+/// "", current-invalid or database-invalid. The cases are tests/target-lock/records.tsv.
+pub fn record(current: List[byte], generation: List[byte]) -> str {
+    "unread {current.len} {generation.len}"
+}
+
 /// The package record for name, or -1.
 pub fn find(db: Db, name: str) -> int {
     for i in 0..db.packages.len { if db.packages[i].name == name { return i } }

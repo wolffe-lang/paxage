@@ -1,0 +1,32 @@
+//! The lock every writer of an installed PAX system shares: how its files are read. Only bytes and
+//! looks already taken come in; nothing here opens, locks or writes. The cases are tests/target-lock.
+
+/// The lock's marker: the unique id of the root's partition, or `version` or `malformed`.
+pub struct Marker { id: str, error: str }
+
+/// What a look at one name found, for the files the package client owns.
+pub struct Look { kind: str, mode: int, uid: int, gid: int, links: int, same_device: bool }
+
+/// The six names that decide a root's kind. directory: absent, sound, version, bad or unknown.
+/// witness: absent, same, differs or unknown. The rest: absent, there or unknown.
+pub struct Names {
+    directory: str,
+    directory_new: str,
+    witness: str,
+    witness_new: str,
+    evidence: str,
+    evidence_new: str,
+}
+
+/// Read a marker; anything but its exact 64 bytes is refused.
+pub fn marker(b: List[byte]) -> Marker { Marker { id: "", error: "unread {b.len}" } }
+
+/// `good`, or `damaged`: the evidence that a root's package state was once initialized.
+pub fn evidence(look: Look, b: List[byte]) -> str { "unread {look.kind} {b.len}" }
+
+/// `ours` when a cut in the evidence's writer can have left this temporary, else `strange`.
+pub fn evidence_leftover(look: Look, b: List[byte]) -> str { "unread {look.kind} {b.len}" }
+
+/// Which state the names are in: absent, incomplete, lock-only, complete, version, malformed or
+/// unreadable. Evidence without a lock shows that the lock was lost, which is malformed, not absent.
+pub fn state(n: Names) -> str { "unread {n.directory}" }

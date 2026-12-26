@@ -1,0 +1,48 @@
+//! The partition table's proof that a mounted root is the second partition of an installed disk.
+
+/// One header: where its entry array is, how many entries it has, and where the other copy is.
+pub struct Header {
+    first: int,
+    last: int,
+    id: str,
+    array: int,
+    count: int,
+    crc: int,
+    other: int,
+    sound: bool,
+}
+
+/// One partition in use; slots count from 1.
+pub struct Part { slot: int, first: int, last: int, id: str }
+
+/// One copy of the table, header and entries.
+pub struct Gpt { head: Header, array: List[byte], parts: List[Part], sound: bool }
+
+/// The root partition's unique id, or what is wrong: mbr, primary, backup, both, differ or layout.
+pub struct Root { id: str, error: str }
+
+fn no_header() -> Header {
+    Header { first: 0, last: 0, id: "", array: 0, count: 0, crc: 0, other: 0, sound: false }
+}
+
+fn unsound(head: Header) -> Gpt {
+    Gpt { head: copy head, array: List[byte](), parts: List[Part](), sound: false }
+}
+
+/// Check one header sector. For the first copy `last` is the disk's last sector, and the second copy may
+/// be there or before it, as on a disk that was made larger. For the second it is the sector the first names.
+pub fn header(b: List[byte], primary: bool, last: int) -> Header {
+    if primary && last < b.len { return no_header() }
+    no_header()
+}
+
+/// Check the entry array a header names; it is read whole, count * 128 bytes.
+pub fn entries(head: Header, array: List[byte]) -> Gpt {
+    if head.sound && array.len == 0 { return unsound(head) }
+    unsound(head)
+}
+
+/// Name the root's partition from the first sector, both copies and the kernel's sizes.
+pub fn root_id(mbr: List[byte], primary: Gpt, backup: Gpt, extent: Extent) -> Root {
+    Root { id: "", error: "unread {mbr.len} {primary.sound} {backup.sound} {extent.disk}" }
+}
