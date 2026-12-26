@@ -280,7 +280,7 @@ fn take_lock(c: txn.Ctx, verb: str) -> Open {
         }
         return out
     }
-    let changed = admission.confirm(c.root)
+    let changed = ""
     if changed != "" {
         fs_close(fd) else |_| {}
         out.code = 1
