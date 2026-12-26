@@ -5,6 +5,7 @@
 
 use walk
 use live as gate
+use admission
 use txn
 use literal
 use staging
@@ -167,7 +168,19 @@ fn trust_dir(c: txn.Ctx) -> str { walk.absolute(c.root, "var/lib/paxage/trust") 
 
 fn cache_dir(c: txn.Ctx) -> str { walk.absolute(c.root, "var/cache/paxage") }
 
-fn open_root(opts: Opts, fp: failpoint.Fail, verb: str) -> txn.Ctx {
+/// The first option an installed system that is not the running one does not take, or "".
+fn foreign_option(o: Opts) -> str {
+    if o.now != "" { return "--now" }
+    if o.tls_roots != "" { return "--tls-roots" }
+    if o.repo != "" { return "--repo" }
+    if o.pinned != "" { return "--pinned-root" }
+    if o.purge { return "--purge" }
+    if o.yes { return "--yes" }
+    if o.dry_run { return "--dry-run" }
+    ""
+}
+
+fn open_root(opts: Opts, fp: failpoint.Fail, verb: str, place: admission.Place) -> txn.Ctx {
     var r = walk.open_root(opts.root)
     let uid = os_euid() else |_| { -1 }
     if r.error == "" { r.error = gate.admit(r, opts.root, verb) }
@@ -184,12 +197,25 @@ fn open_root(opts: Opts, fp: failpoint.Fail, verb: str) -> txn.Ctx {
             r.error = "live-root-unsupported"
         }
     }
-    if r.error != "" && r.fd >= 0 { walk.close_root(r); r.fd = -1 }
+    if r.error == "" { admission.enter(mut r, verb, foreign_option(opts), fp, place) }
+    if r.error != "" && r.fd >= 0 {
+        walk.close_root(r)
+        r.fd = -1
+        r.target = -1
+    }
     txn.Ctx { root: r, fail: fp, privileged: uid == 0 }
 }
 
-/// Take the persistent lock inode: never created here, never followed, never waited for.
-fn take_lock(c: txn.Ctx) -> Open {
+/// A root that was not admitted: the reason and the exit status that goes with it.
+fn denied(c: txn.Ctx) -> int {
+    eprint("paxage: {c.root.error}")
+    if c.root.code != 0 { return c.root.code }
+    1
+}
+
+/// Take the persistent lock inode: never created here, never followed, never waited for. On an installed system
+/// a reader shares it. It is the last lock, so the look that found the root's kind is made again under it.
+fn take_lock(c: txn.Ctx, verb: str) -> Open {
     var out = Open {
         c: copy c,
         cur: db.Current { generation: -1, database: "", transaction: "", error: "" },
@@ -214,6 +240,7 @@ fn take_lock(c: txn.Ctx) -> Open {
         not_found => { missing = true; -1 },
         _ => { -1 },
     }
+    let named = fs_lstat_at(sd.fd, "lock") else |_| { List[int]() }
     walk.close(sd)
     if missing {
         out.code = 1
@@ -232,22 +259,32 @@ fn take_lock(c: txn.Ctx) -> Open {
         return out
     }
     if rec[0] != 0 ||
-        c.root.path == "/" &&
+        named.len == 0 ||
+        named[9] != rec[9] ||
+        named[10] != rec[10] ||
+        walk.installed(c.root) &&
             (rec[6] != 0 || rec[4] != 384 || rec[5] != 1 || rec[9] != c.root.dev) {
         fs_close(fd) else |_| {}
         out.code = 1
         out.error = "lock-inode: {txn.state()}/lock is not a regular file"
         return out
     }
-    var busy = false
-    fs_lock(fd, 2) else |e| match e {
-        busy => { busy = true },
-        _ => { busy = true },
-    }
-    if busy {
+    let why = admission.try_lock(fd, c.root.marked && admission.reader(verb))
+    if why != "" {
         fs_close(fd) else |_| {}
-        out.code = 7
-        out.error = "locked: another paxage holds {txn.state()}/lock"
+        out.code = 1
+        out.error = "lock-{why}: {txn.state()}/lock"
+        if why == "busy" {
+            out.code = 7
+            out.error = "locked: another paxage holds {txn.state()}/lock"
+        }
+        return out
+    }
+    let changed = admission.confirm(c.root)
+    if changed != "" {
+        fs_close(fd) else |_| {}
+        out.code = 1
+        out.error = changed
         return out
     }
     out.lock = fd
@@ -276,7 +313,7 @@ fn package_policy(pkgs: List[txn.Pkg]) -> str {
 /// The installed state is private, even on a read-only query. Only the
 /// transactions directory may be absent here: pending reports its own error.
 fn live_state(c: txn.Ctx) -> str {
-    if c.root.path != "/" { return "" }
+    if !walk.installed(c.root) { return "" }
     let state_dir = txn.state()
     for parent in ["var", "var/lib", state_dir, "{state_dir}/generations"] {
         if !gate.safe_dir(c.root, parent) { return "live-root-state {parent}" }
@@ -307,7 +344,7 @@ fn load(mut o: Open) {
         o.error = o.cur.error
         return
     }
-    if o.c.root.path == "/" {
+    if walk.installed(o.c.root) {
         let gen = "{txn.state()}/generations/{o.cur.generation}"
         if !gate.safe_dir(o.c.root, gen) || !gate.safe_dir(o.c.root, "{gen}/manifests") {
             o.code = 1
@@ -327,7 +364,7 @@ fn load(mut o: Open) {
         o.error = "ownership-mode-mismatch: this root is {o.g.ownership}"
         return
     }
-    if o.c.root.path == "/" &&
+    if walk.installed(o.c.root) &&
         !gate.local_origin(o.g.repository) &&
         !gate.official_origin(o.g.repository) {
         o.code = 1
@@ -342,7 +379,7 @@ fn load(mut o: Open) {
             return
         }
     }
-    if o.c.root.path == "/" {
+    if walk.installed(o.c.root) {
         o.error = package_policy(o.pkgs)
         if o.error != "" { o.code = 1 }
     }
@@ -467,6 +504,8 @@ fn enroll(c: txn.Ctx, g: db.Db, trust: state.State) -> str {
     if ready != "" { return ready }
     let synced = walk.sync(parent)
     if synced != "" { return synced }
+    let moved = admission.still(c.root)
+    if moved != "" { return moved }
     let before = failpoint.hit(c.fail, "init-before-publish", "")
     if before != "" { return "init-before-publish: {before}" }
     let guard = gate.recheck(c.root, "init")
@@ -487,13 +526,13 @@ fn enroll(c: txn.Ctx, g: db.Db, trust: state.State) -> str {
     ""
 }
 
-fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
+fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place) -> int {
     if o.repo == "" || o.pinned == "" || o.arch == "" || o.slot == "" {
         return usage("init needs --repo, --pinned-root, --arch and --slot")
     }
     if !schema.identity(o.arch) || !schema.identity(o.slot) { return fail("bad-identity") }
-    let c = open_root(o, fp, "init")
-    if c.root.error != "" { return fail(c.root.error) }
+    let c = open_root(o, fp, "init", place)
+    if c.root.error != "" { return denied(c) }
     defer walk.close_root(c.root)
     let now = now_of(o, k)
     if now < 0 { return fail("metadata-time") }
@@ -549,6 +588,9 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
     if online && pinned.expires <= now { return fail("expired-root") }
     var ownership = "logical"
     if c.privileged { ownership = "privileged" }
+    // No state means no lock file of ours: the claim on the directory stands for it, so look again under that.
+    let moved = admission.still(c.root)
+    if moved != "" { return fail(moved) }
     for d in ["var", "var/lib", "var/cache"] {
         if walk.look_path(c.root, d, false).kind == "absent" {
             let made = mkdir_rel(c, d, 493)
@@ -580,10 +622,10 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
 
 // ------------------------------------------------------------------ trust reset
 
-fn reset_trust(opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
-    let c = open_root(opts, fp, "trust")
-    if c.root.error != "" { return fail(c.root.error) }
-    var o = take_lock(c)
+fn reset_trust(opts: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place) -> int {
+    let c = open_root(opts, fp, "trust", place)
+    if c.root.error != "" { return denied(c) }
+    var o = take_lock(c, "trust")
     if o.code != 0 {
         walk.close_root(c.root)
         eprint("paxage: {o.error}")
@@ -1089,10 +1131,16 @@ fn finish_open(o: Open, code: int, message: str) -> int {
     code
 }
 
-fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int {
-    let c = open_root(opts, fp, verb)
-    if c.root.error != "" { return fail(c.root.error) }
-    var o = take_lock(c)
+fn mutate(
+    verb: str,
+    opts: Opts,
+    fp: failpoint.Fail,
+    k: transport.Knobs,
+    place: admission.Place,
+) -> int {
+    let c = open_root(opts, fp, verb, place)
+    if c.root.error != "" { return denied(c) }
+    var o = take_lock(c, verb)
     if o.code != 0 {
         walk.close_root(c.root)
         eprint("paxage: {o.error}")
@@ -1402,6 +1450,8 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
     transport.finish(mut r)
     let last_check = gate.admit(c.root, opts.root, verb)
     if last_check != "" { return finish_open(o, 1, last_check) }
+    let moved = admission.still(c.root)
+    if moved != "" { return finish_open(o, 1, moved) }
     let done = txn.execute(c, plan, o.g.generation)
     if done.error != "" { return finish_open(o, 1, done.error) }
     print("{verb} ok generation={done.generation}")
@@ -1435,9 +1485,9 @@ fn rebased(g: db.Db, next: db.Db) -> db.Db {
 
 // ------------------------------------------------------------------ read-only verbs
 
-fn status(opts: Opts) -> int {
-    let c = open_root(opts, failpoint.none(), "status")
-    if c.root.error != "" { return fail(c.root.error) }
+fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
+    let c = open_root(opts, fp, "status", place)
+    if c.root.error != "" { return denied(c) }
     var o = Open {
         c: copy c,
         cur: db.Current { generation: -1, database: "", transaction: "", error: "" },
@@ -1447,22 +1497,30 @@ fn status(opts: Opts) -> int {
         code: 0,
         error: "",
     }
+    if c.root.marked {
+        o = take_lock(c, "status")
+        if o.code != 0 { return finish_open(o, o.code, o.error) }
+    } else {
+        let changed = admission.confirm(c.root)
+        if changed != "" { return finish_open(o, 1, changed) }
+    }
+    admission.stop(fp, "read")
     let pend = txn.pending(c)
-    if pend.error != "" { walk.close_root(c.root); return fail(pend.error) }
+    if pend.error != "" { return finish_open(o, 1, pend.error) }
     let waiting = pend.name
-    if c.root.path == "/" {
+    if walk.installed(c.root) {
         let guard = live_state(c)
         if guard != "" { return finish_open(o, 1, guard) }
         load(mut o)
         if o.error != "" { return finish_open(o, 1, o.error) }
     } else {
         o.cur = txn.current(c)
-        if o.cur.error != "" { walk.close_root(c.root); return fail(o.cur.error) }
+        if o.cur.error != "" { return finish_open(o, 1, o.cur.error) }
         o.g = txn.load(c, o.cur)
-        if o.g.error != "" { walk.close_root(c.root); return fail(o.g.error) }
+        if o.g.error != "" { return finish_open(o, 1, o.g.error) }
     }
-    let g = o.g
-    walk.close_root(c.root)
+    let g = copy o.g
+    release(o)
     if opts.as_json {
         var s = "{{\"generation\":{g.generation},\"pending\":{quote(waiting)},\"ownership\":{quote(g.ownership)},\"packages\":["
         for i in 0..g.packages.len {
@@ -1504,25 +1562,18 @@ fn status(opts: Opts) -> int {
     0
 }
 
-fn verify(opts: Opts) -> int {
-    let c = open_root(opts, failpoint.none(), "verify")
-    if c.root.error != "" { return fail(c.root.error) }
+fn verify(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
+    let c = open_root(opts, fp, "verify", place)
+    if c.root.error != "" { return denied(c) }
+    var o = take_lock(c, "verify")
+    if o.code != 0 { return finish_open(o, o.code, o.error) }
+    admission.stop(fp, "read")
     let guard = live_state(c)
-    if guard != "" { walk.close_root(c.root); return fail(guard) }
+    if guard != "" { return finish_open(o, 1, guard) }
+    // Only the lock says that nobody is still at work on what waits here.
     let pend = txn.pending(c)
-    if pend.error != "" { walk.close_root(c.root); return fail(pend.error) }
-    let waiting = pend.name
-    if waiting != "" {
-        walk.close_root(c.root)
-        eprint("paxage: recovery-needed: {waiting} pending")
-        return 8
-    }
-    var o = take_lock(c)
-    if o.code != 0 {
-        walk.close_root(c.root)
-        eprint("paxage: {o.error}")
-        return o.code
-    }
+    if pend.error != "" { return finish_open(o, 1, pend.error) }
+    if pend.name != "" { return finish_open(o, 8, "recovery-needed: {pend.name} pending") }
     load(mut o)
     if o.error != "" { return finish_open(o, o.code, o.error) }
     var drift = 0
@@ -1630,6 +1681,8 @@ fn unowned_rules(o: Open, patterns: List[unowned.Pattern]) -> unowned.Rules {
 
 /// The running kernel's measured digest, from ROOT/proc/pax-boot (/proc/pax-boot on the live root).
 fn measured_kernel(c: txn.Ctx) -> str {
+    // The running kernel is not the one of a system that is only mounted.
+    if c.root.marked && c.root.path != "/" { return "" }
     let facts = fs_read_text(walk.absolute(c.root, "proc/pax-boot")) else |_| { return "" }
     for line in text.split(facts, "\n") {
         if text.starts_with(line, "kernel-sha256 ") { return line[14..] }
@@ -1787,19 +1840,25 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     finish_open(o, 0, "")
 }
 
-fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
-    let c = open_root(opts, fp, "rescue")
-    if c.root.error != "" { return fail(c.root.error) }
-    var o = take_lock(c)
+fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
+    let c = open_root(opts, fp, "rescue", place)
+    if c.root.error != "" { return denied(c) }
+    var o = take_lock(c, "rescue")
     if o.code != 0 {
         walk.close_root(c.root)
         eprint("paxage: {o.error}")
         return o.code
     }
+    admission.stop(fp, "read")
     let guard = check_state(c)
     if guard != "" { return finish_open(o, 9, "rescue-unknown-state {guard}") }
     let approved = gate.recheck(c.root, "rescue")
     if approved != "" { return finish_open(o, 9, approved) }
+    if c.root.marked && c.root.path != "/" {
+        // As for the running system: a live journal, or nothing may be written to this disk.
+        let journal = qualify.root(c.root.path)
+        if journal.error != "" { return finish_open(o, 1, journal.error) }
+    }
     // Even an idle or already committed root needs a complete generation.
     load(mut o)
     if o.error != "" { return finish_open(o, 9, "rescue-ambiguous-generation ({o.error})") }
@@ -1815,7 +1874,9 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     if t != "t{n}" || n < 1 {
         return finish_open(o, 9, "rescue-ambiguous-generation ({t})")
     }
-    if c.root.path == "/" {
+    let moved = admission.still(c.root)
+    if moved != "" { return finish_open(o, 1, moved) }
+    if walk.installed(c.root) {
         let tx = "{txn.state()}/transactions/{t}"
         if !gate.safe_dir(c.root, tx) { return finish_open(o, 9, "rescue-unknown-state {tx}") }
         for path in ["{tx}/backup", "{tx}/stage", "{txn.state()}/generations/{n}"] {
@@ -1849,9 +1910,9 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     if it.transaction != t || it.from != o.cur.generation {
         return finish_open(o, 9, "rescue-ambiguous-generation (intent {it.transaction})")
     }
-    if c.root.path == "/" {
-        let denied = gate.changes(it.ops)
-        if denied != "" { return finish_open(o, 9, "rescue-unknown-state {denied}") }
+    if walk.installed(c.root) {
+        let policy = gate.changes(it.ops)
+        if policy != "" { return finish_open(o, 9, "rescue-unknown-state {policy}") }
         let far = txn.paths_on_root(c, it.ops)
         if far != "" { return finish_open(o, 9, "rescue-unknown-state {far}") }
     }
@@ -1861,10 +1922,17 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
 }
 
 /// Run one root verb. fail is inert for the shipped executable.
-pub fn run(a: List[str], fp: failpoint.Fail) -> int { run_with(a, fp, transport.shipped()) }
+pub fn run(a: List[str], fp: failpoint.Fail) -> int {
+    run_with(a, fp, transport.shipped(), admission.real())
+}
 
-/// The root verbs with the test-only binary's transport overrides.
-pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
+/// The root verbs with the test-only binary's transport overrides and stand-ins.
+pub fn run_with(
+    a: List[str],
+    fp: failpoint.Fail,
+    k: transport.Knobs,
+    place: admission.Place,
+) -> int {
     let verb = a[0]
     var args = copy a
     if verb == "trust" {
@@ -1889,15 +1957,15 @@ pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
             return usage("trust reset accepts only --root, --pinned-root and --now")
         }
         if opts.pinned == "" { return usage("trust reset needs --pinned-root") }
-        return reset_trust(opts, fp, k)
+        return reset_trust(opts, fp, k, place)
     }
     if opts.unowned && verb != "verify" { return usage("--unowned is only for verify") }
-    if verb == "init" { return init(opts, fp, k) }
-    if verb == "status" { return status(opts) }
-    if verb == "verify" { return verify(opts) }
-    if verb == "rescue" { return rescue(opts, fp) }
+    if verb == "init" { return init(opts, fp, k, place) }
+    if verb == "status" { return status(opts, fp, place) }
+    if verb == "verify" { return verify(opts, fp, place) }
+    if verb == "rescue" { return rescue(opts, fp, place) }
     if verb == "install" || verb == "remove" || verb == "upgrade" || verb == "autoremove" {
-        return mutate(verb, opts, fp, k)
+        return mutate(verb, opts, fp, k, place)
     }
     usage("unknown root verb {verb}")
 }
