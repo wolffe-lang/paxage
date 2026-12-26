@@ -1,0 +1,72 @@
+//! member: false
+//! Test-only witness of the package index reader. Arguments: DIR QUERIES.
+//!
+//! DIR holds `index.json`, the signed list's index field alone, and `index/SHA256` for each page. Each line of QUERIES is
+//! `oldest` or `newest` and then the parts a key begins with, all separated by tabs. For each line the entries are
+//! printed, one a line, and then `end pages=N` or `refused CODE pages=N`.
+
+use package_index
+use std.str as text
+use trust_io
+use trust_json as json
+
+fn file(name: str, f: package_index.File) -> str {
+    if f.length < 0 { return "" }
+    "\t{name}={f.length}:{f.sha256}"
+}
+
+fn show(e: package_index.Entry) -> str {
+    var out = e.key[0]
+    for i in 1..e.key.len { out += "\t{e.key[i]}" }
+    if e.key[0] != "package" { return out }
+    out += "\t{e.schema}"
+    for f in e.features { out += "\t+{f}" }
+    out += file("buildinfo", e.buildinfo)
+    out += file("manifest", e.manifest)
+    out += file("payload", e.payload)
+    out += file("site-data", e.site_data)
+    if e.withdrawn != "" { out += "\twithdrawn={e.withdrawn}" }
+    if e.removed != "" { out += "\tremoved={e.removed}" }
+    out
+}
+
+fn answer(dir: str, t: package_index.Top, line: str) {
+    let words = text.split(line, "\t")
+    var prefix = List[str]()
+    for i in 1..words.len { (mut prefix).push(words[i]) }
+    var w = package_index.start(t, prefix, words[0] == "newest")
+    var next = package_index.wants(w)
+    while next != "" {
+        region one {
+            let page = trust_io.read("{dir}/index/{next}", 1048577)
+            if page.error == "not-found" {
+                package_index.absent(mut w)
+            } else {
+                package_index.give(mut w, page.bytes)
+            }
+            for e in w.entries { print(show(e)) }
+        }
+        next = package_index.wants(w)
+    }
+    let error = package_index.error(w)
+    if error == "" {
+        print("end pages={w.read}")
+    } else {
+        print("refused {error} pages={w.read}")
+    }
+}
+
+fn main() -> int {
+    let a = env_args()
+    if a.len != 2 { return 2 }
+    let field = trust_io.read("{a[0]}/index.json", 65536)
+    let queries = trust_io.read(a[1], 16777216)
+    if field.error != "" || queries.error != "" { return 2 }
+    let d = json.parse(field.bytes)
+    if d.error != "" { return 2 }
+    let t = package_index.top(d, 0)
+    for line in text.split(str_from_utf8(queries.bytes) else "", "\n") {
+        if line != "" { region query { answer(a[0], t, line) } }
+    }
+    0
+}
