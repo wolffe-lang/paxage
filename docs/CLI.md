@@ -439,6 +439,9 @@ undone t<N>`. It refuses, exit 9, with `rescue-unknown-state PATH`,
 pending`, when its own kernel reconciliation leaves a transaction behind (X6). A
 refused rescue may be repeated.
 
+A running system whose base is made of packages is not supported yet, and neither is a mounted
+one with the update lock (TRANSACTIONS X13).
+
 On a root with PAX's update lock it first takes the locks and proves the disk
 (TRANSACTIONS X13), and refuses with exit 7 or 1 and X13's words. When it leaves nothing
 to recover, it adds a missing record of package set-up. A damaged one gives a warning and
