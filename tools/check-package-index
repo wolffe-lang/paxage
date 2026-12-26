@@ -203,6 +203,14 @@ def moved(field, value):
     return edit
 
 
+def valued(**fields):
+    """The first package of a page with other fields in its value."""
+    def edit(page):
+        page['entries'][0]['value'].update(fields)
+        return page
+    return edit
+
+
 @row('index-forged')
 def index_forged(name):
     tree = tree_of(of_site(300, 4000))
@@ -222,7 +230,10 @@ def index_forged(name):
             ('spaces', 'index-page', lambda p: json.dumps(p).encode(), 1),
             ('cut', 'index-page', lambda p: gi.canonical(p)[:-1], 1),
             ('no-value', 'index-page', moved('value', None), 1),
-            ('bad-key', 'index-page', moved('key', ['package', 'a']), 1)):
+            ('bad-key', 'index-page', moved('key', ['package', 'a']), 1),
+            ('no-schema', 'index-page', valued(schema=0), 1), ('no-manifest', 'index-page', valued(files={}), 1),
+            ('no-features', 'index-page', valued(features='setid'), 1), ('no-reason', 'index-page', valued(withdrawn=''), 1),
+            ('no-removal', 'index-page', valued(removed=True), 1)):
         pages, index = forge(tree, edit, level)
         got = refusal(lambda: list(gi.walk(pages.get, index)))
         check(got == want, f'{name}-{case}', f'{got}, not {want}')
