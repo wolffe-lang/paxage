@@ -2747,7 +2747,7 @@ def target_kinds(r):
 def target_admitted(r):
     if not target_rows('target-admitted'):
         return
-    root = mark(r.ready('target-admitted', 'lone'))
+    root = recorded(mark(r.ready('target-admitted', 'lone')))
     before = reset_tree(root)
     want = pxg('status', '--root', r.copy(root, 'target-admitted-plain'), '--json')
     check(want.returncode == 1, 'target-admitted-shipped-refuses-a-directory', describe(want))
@@ -2947,6 +2947,8 @@ def target_enroll_steps(r):
             refused(p, f'target-enroll-{step}-left', 1, 'target-lock-incomplete')
         else:
             ok(p, f'target-enroll-{step}-left')
+            # A root whose lock is sound gets its record from that rescue; the next step starts without it.
+            (root / EVIDENCE).unlink(missing_ok=True)
         check(reset_tree(root) == before, f'target-enroll-{step}-left-no-writes')
 
 
