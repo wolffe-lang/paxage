@@ -36,8 +36,8 @@ proposal (TRANSACTIONS X9).
 
 Exit 0 success; 1 malformed data, I/O or safety refusal; 2 usage; 3 proven
 unsatisfiable snapshot; 4 budget exceeded (search incomplete); 5 independent
-checker disagreement; 6 refused verb (`sync`); 7 another writer holds the root's
-lock; 8 a transaction is pending and only `rescue` may act; 9 a rescue refusal (a
+checker disagreement; 6 refused verb (`sync`); 7 another program holds one of the root's
+locks (TRANSACTIONS X4, X13), and never anything else; 8 a transaction is pending and only `rescue` may act; 9 a rescue refusal (a
 state rescue does not understand). Errors go to stderr and successful data to
 stdout. No hidden transport, eval or promotion verb.
 
@@ -330,7 +330,11 @@ inode, generation 0, `current`, `transactions/`, `trust/` bootstrapped from the
 caller's pinned root) and `DIR/var/cache/paxage`. An existing state refuses
 `state-exists`; a state or cache directory that lies on another filesystem than the root
 refuses `cross-filesystem PATH` (TRANSACTIONS X2). The ownership mode (privileged for
-euid 0, logical otherwise) is fixed here. Success: `init ok`.
+euid 0, logical otherwise) is fixed here. `init` holds DIR itself while it runs, so a
+second `init` on it exits 7, and a filesystem that cannot lock a directory refuses
+`lock-unsupported`. On a root with PAX's update lock it takes that too, records that
+packages were set up, and refuses `state-lost` where a database was lost (TRANSACTIONS
+X13). Success: `init ok`.
 
 ## C13 — install, upgrade, remove, autoremove
 
@@ -383,14 +387,21 @@ A failure after it is undone in-process (`rolled back`) or left for `rescue`
 
 ## C14 — status and verify
 
-`status --root DIR [--json]` is read-only and takes no lock: generation, mode,
+`status --root DIR [--json]` is read-only. On a plain directory it takes no lock. On a
+root with PAX's update lock, and on any root mounted below a running system or in PAX's
+rescue session, it shares the locks of TRANSACTIONS X13 and exits 7 beside a writer. It
+prints: generation, mode,
 installed packages with reasons, residuals, proposals, accounts, pending actions,
 and the pending transaction (`recovery-needed t<N>`). JSON keys: `generation`,
 `pending`, `ownership`, `packages`, `residuals`, `proposals`, `accounts`,
 `pending_actions`. `verify --root DIR` takes the lock and compares every owned
 non-config path with its manifest record (on a logical root, owners and set-ID bits
 excluded, since they are recorded and never applied); drift prints `drift PATH (NAME)` and
-exits 1. Success: `verify ok`.
+exits 1. While a writer runs it exits 7, and 8 when work was left behind. Success:
+`verify ok`.
+
+When a root's record of package set-up is damaged, `status` still answers and prints two
+warning lines on stderr; `verify` refuses `package-state-invalid` (TRANSACTIONS X13).
 
 `verify --root DIR --unowned` does the same, then walks the whole root (TRANSACTIONS
 X12) and prints `unowned PATH` for each path that no record of the current generation
@@ -418,6 +429,11 @@ undone t<N>`. It refuses, exit 9, with `rescue-unknown-state PATH`,
 pending`, when its own kernel reconciliation leaves a transaction behind (X6). A
 refused rescue may be repeated.
 
+On a root with PAX's update lock it first takes the locks and proves the disk
+(TRANSACTIONS X13), and refuses with exit 7 or 1 and X13's words. When it leaves nothing
+to recover, it adds a missing record of package set-up. A damaged one gives a warning and
+exit 0, and no kernel reconciliation is started.
+
 ## C16 — The test-only failpoint executable
 
 `target/bin/paxage-failpoint` accepts only the root verbs and reads
@@ -427,7 +443,11 @@ refused rescue may be repeated.
 the retry waits, the read deadline, the free space the preflight sees, a stand-in
 system clock, and format features to act as if it lacked, so that the rows can
 show how a client without one reads its manifests (FORMAT F3); nothing adds a
-feature); the shipped executables keep TRUST T21's fixed values and every feature.
+feature); the shipped executables keep TRUST T21's fixed values and every feature. For
+the lock rows it reads `PAXAGE_FAILPOINT_PLACE` (`id=PARTUUID volume=yes
+session=installer phase=WORD`), stand-ins for the proved disk, a mounted volume, a PAX
+rescue session and the boot phase, which a test directory cannot have. The shipped
+executables ask the system.
 
 
 ## C17 — Trust reset on a root
