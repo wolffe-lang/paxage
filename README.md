@@ -134,9 +134,8 @@ refused; live-root writes still require the separate maintenance/recovery path.
 - [SOLVER](docs/SOLVER.md): immutable bounded snapshots, complete backtracking,
   latest compatible choices, independent checker, holds/ABI/optional/replacement
   policy and budget refusal distinct from exhaustive unsatisfiability. install and
-  upgrade hand it at most 64 packages: what the request reaches plus everything
-  installed. A root may hold up to 256; past 64 in that closure, install and upgrade
-  refuse `snapshot-limit` while status, verify, remove and autoremove still work.
+  upgrade hand it every eligible version, however many the repository lists. A root
+  may hold up to 256 packages.
 - [TRUST ANCHOR](docs/TRUST-ANCHOR.md): independently confirmed initial public
   root fingerprint, verification and mismatch handling.
 - [FIRST PACKAGE](docs/FIRST-PACKAGE.md): live HTTPS, public TLS roots,

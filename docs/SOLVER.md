@@ -4,7 +4,7 @@
 
 `DIR/snapshot.pxg` is an immutable F2 `snapshot { schema: 1, features: [], arch,
 slot, packages, installed, holds, budget }`. packages contains F3 manifest
-literals (maximum 64). installed and holds contain unique package IDs, spelled
+literals; no count of them is refused, though one file holds only so much (F2). installed and holds contain unique package IDs, spelled
 `name@arch/slot=version`, each referring to exactly one manifest; holds is a
 subset of installed. arch and slot are default request identity, never a host
 probe. budget is positive, at most 100,000,000; default fixtures use 1,000,000.
@@ -27,20 +27,30 @@ multiple explicit ABI slots of the target architecture may coexist.
 
 ## S2 — Deterministic policy and work bound
 
-Candidates sort by version (descending, V1), then name, architecture, slot
-(ASCII ascending) to break ties. Depth-first backtracking satisfies the first
-unmet obligation: holds, wants in request order, selected packages' required
-edges, then installed slots in installed order. For an installed slot, either a
-same-slot candidate or an explicitly replacing candidate can discharge it.
-Candidates already selected are not selected twice. Conflicting partial choices
-backtrack. Thus the first complete plan uses latest compatible candidates; this
-is not a global version-sum optimization or a minimum-download claim. Optional
+Candidates sort by version (descending, V1), then name, architecture, slot (ASCII
+ascending) to break ties. Depth-first backtracking satisfies the first unmet obligation:
+holds, wants in request order, selected packages' required edges, then installed slots
+in installed order. For an installed slot, either a same-slot candidate or an explicitly
+replacing candidate can discharge it. Candidates already selected are not selected
+twice. Conflicting partial choices backtrack. When every candidate for an obligation has
+failed, the search goes back to the last choice that has a part in the failure: the
+package whose requirement it was, a choice a candidate clashes with, or one that failed
+below for such a reason. Other versions of a choice in between could not help, so this
+skips only choices without a plan, and the plan found is the one that going back a step
+at a time would find. Thus the first complete plan uses latest compatible candidates;
+this is not a global version-sum optimization or a minimum-download claim. Optional
 edges never create obligations.
+
 One recursive search node consumes one budget unit, including the root and leaf. A node
-allocates nothing: the relations between packages are computed once per snapshot, so a
-search's memory does not grow with the nodes it visits (`tools/check-solver-rss`). Exceeding
-budget returns no plan: `budget-exceeded`, exit 4. An exhaustive search with no
-valid leaf returns `unsatisfiable`, exit 3. Neither returns a partial plan.
+allocates nothing: the snapshot is indexed by name once, and the lists of choices are
+used again, so a search's memory does not grow with the nodes it visits
+(`tools/check-solver-rss`). An obligation looks only at packages with the name it asks
+for, or that provide or replace it, so thousands of versions of other packages cost
+nothing. The budget is the only bound. It limits time: some snapshots need more steps
+than anyone will wait for. install and upgrade use 1,000,000, a matter of seconds, and
+`--budget N` (CLI C13) sets another. Exceeding budget returns no plan:
+`budget-exceeded`, exit 4. An exhaustive search with no valid leaf returns
+`unsatisfiable`, exit 3. Neither returns a partial plan.
 
 ## S3 — Explanation and independent checker
 
