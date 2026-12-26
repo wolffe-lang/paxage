@@ -3031,6 +3031,147 @@ def target_mounted_rescue(r):
         check(p.returncode == 0 and 'nothing to do' in p.stdout, f'target-mounted-rescue-{point}-idle', describe(p))
 
 
+# The same lock on the running root. The test-only program takes the boot phase from PAXAGE_FAILPOINT_PLACE; the two copies
+# of the client, the journal and the policy are the real checks on the tree.
+
+EPOCH = 1794182400  # NOW, in seconds: a running root takes no --now
+LIVE = f'{ADMITTED} phase=maintenance'
+CHANGES = {'install': ('gamma',), 'remove': ('lone',), 'upgrade': ('all',)}
+
+
+def running(name, root, *args, place=LIVE, env=None):
+    return verb(name, root, *args, place=place, env={'PAXAGE_FETCH_KNOBS': f'clock={EPOCH}', **(env or {})})
+
+
+def running_stopped(root, point, name, *args):
+    os.environ['PAXAGE_FETCH_KNOBS'] = f'clock={EPOCH}'
+    try:
+        return stopped(root, point, LIVE, name, *args)
+    finally:
+        del os.environ['PAXAGE_FETCH_KNOBS']
+
+
+def bootable(root):
+    for path in ('bin/pxg', 'usr/lib/pax-recovery/pxg'):
+        (root / path).parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        put(root / path, b'the client\n', 0o755)
+    return mark(root)
+
+
+def running_init(r):
+    return tuple(a for a in init_args(r) if a not in ('--now', NOW))
+
+
+@row('running')
+def running_verbs(r):
+    if not target_rows('running'):
+        return
+    fresh = bootable(r.fresh('running-init'))
+    # No verb claims the running root's directory: any user could hold it.
+    with Holding('exclusive', fresh, 'claim'):
+        ok(running('init', fresh, *running_init(r)), 'running-init', last='init ok')
+    root = bootable(r.ready('running', 'lone'))
+    with Holding('exclusive', root, 'claim'):
+        ok(running('status', root), 'running-status')
+        ok(running('verify', root), 'running-verify', last='verify ok')
+        ok(running('install', root, 'gamma'), 'running-install', last='install ok generation=2')
+        ok(running('remove', root, 'lone'), 'running-remove', last='remove ok generation=3')
+        ok(running('rescue', root), 'running-rescue')
+    ok(running('rescue', root, place=f'{ADMITTED} phase=recovering'), 'running-rescue-recovering')
+    before = reset_tree(root)
+    # What the phase does not have is refused before any lock is asked for, and a wrong disk after it.
+    with Holding('exclusive', root):
+        for place, name, args in ((f'{ADMITTED} phase=ordinary', 'status', ()), (f'{ADMITTED} phase=ordinary', 'install', ('beta',)),
+                                  (f'{ADMITTED} phase=recovering', 'status', ()), (LIVE, 'autoremove', ('--yes',))):
+            untouched(running(name, root, *args, place=place), root, before, f'running-{place.split("=")[-1]}-{name}', 1,
+                      'live-root-unsupported')
+        untouched(running('install', root, 'lone', '--now', NOW), root, before, 'running-option', 1, 'live-root-clock')
+    untouched(running('status', root, place=f'id={OTHER_ID} phase=maintenance'), root, before, 'running-foreign', 1,
+              'target-lock-foreign')
+    put(root / 'usr/lib/pax-recovery/pxg', b'another client\n', 0o755)
+    before = reset_tree(root)
+    untouched(running('install', root, 'lone'), root, before, 'running-pair', 1, 'live-root-pair')
+    ok(running('rescue', root), 'running-pair-rescue')
+
+
+@row('running-busy')
+def running_busy(r):
+    if not target_rows('running-busy'):
+        return
+    root, fresh = bootable(r.ready('running-busy', 'lone')), bootable(r.fresh('running-busy-init'))
+    # The program pair differs and the state is damaged: a busy lock is still the answer, for neither was looked at.
+    for d in (root, fresh):
+        put(d / 'usr/lib/pax-recovery/pxg', b'another client\n', 0o755)
+    (root / 'var/lib/paxage/current').write_bytes(b'damaged\n')
+    before, empty = reset_tree(root), reset_tree(fresh)
+    with Holding('exclusive', root):
+        for name, args in {**MOUNTED, **CHANGES}.items():
+            untouched(running(name, root, *args), root, before, f'running-busy-{name}', 7, 'locked: target lock')
+    with Holding('exclusive', fresh):
+        untouched(running('init', fresh, *running_init(r)), fresh, empty, 'running-busy-init', 7, 'locked: target lock')
+    with Holding('shared', root):
+        for name, args in {'rescue': (), **CHANGES}.items():
+            untouched(running(name, root, *args), root, before, f'running-busy-shared-{name}', 7, 'locked: target lock')
+
+
+@row('running-reverse')
+def running_reverse(r):
+    if not target_rows('running-reverse'):
+        return
+    root, fresh = bootable(r.ready('running-reverse', 'lone')), bootable(r.fresh('running-reverse-init'))
+    for name, args in {**MOUNTED, 'install': ('gamma',), 'remove': ('lone',), 'init': running_init(r)}.items():
+        at_root = fresh if name == 'init' else root
+        point = {'init': 'init-before-publish'}.get(name, 'read' if name in MOUNTED else 'lock')
+        proc, fifo = running_stopped(at_root, point, name, *args)
+        which = ('lock', 'claim') if name == 'init' else ('lock', 'claim', 'own')
+        seen = {(w, k): probe(at_root, w, k) for w in which for k in ('exclusive', 'shared')}
+        resume(proc, fifo, 'crash')
+        want = {(w, k): 'free' if w == 'claim' or name in READERS and k == 'shared' else 'busy' for w, k in seen}
+        check(seen == want, f'running-reverse-{name}', f'{seen}')
+        check([probe(at_root, w) for w in which] == ['free'] * len(which), f'running-reverse-{name}-released')
+
+
+@row('running-first-read')
+def running_first_read(r):
+    if not target_rows('running-first-read'):
+        return
+    base = bootable(r.ready('running-first-read', 'lone'))
+    log = WORK / 'watch-running.log'
+    for name, args in {**MOUNTED, 'install': ('gamma',), 'remove': ('lone',)}.items():
+        root = r.copy(base, f'running-first-read-{name}')
+        log.unlink(missing_ok=True)
+        ok(running(name, root, *args, env={'LD_PRELOAD': built('watch-calls.c'), 'WATCH_CALLS': str(log)}),
+           f'running-first-read-{name}')
+        calls = log.read_text().splitlines() if log.exists() else []
+        kind = 'shared' if name in READERS else 'exclusive'
+        order = [f'flock {kind} {root / UPDATE / "lock"}', f'flock {kind} {root / OWN_LOCK}']
+        locks = [c for c in calls if c.startswith('flock')]
+        check(locks[:2] == order, f'running-first-read-{name}-order', f'{locks}')
+        places = [f'open {root}/{p}' for p in ('var/lib/paxage', 'var/cache', 'var/lib/pax-boot', 'usr', 'bin')]
+        places += ['open /proc/fs', f'open {r.repo.repo}']
+        reads = [i for i, c in enumerate(calls) if any(c.startswith(p) for p in places)]
+        check(reads and min(reads) > calls.index(order[0]), f'running-first-read-{name}-target', f'{calls[:14]}')
+        way = {f'open {root}/var/lib/paxage', f'open {root / OWN_LOCK}'}
+        state = [i for i in reads if calls[i].startswith(f'open {root}/var/') and calls[i] not in way]
+        check(not state or min(state) > calls.index(order[1]), f'running-first-read-{name}-own', f'{calls[:20]}')
+
+
+@row('running-recheck')
+def running_recheck(r):
+    if not target_rows('running-recheck'):
+        return
+    base = bootable(r.ready('running-recheck', 'lone'))
+    # The lock files change after the verb was admitted: no transaction is begun.
+    for name, args in {'install': ('gamma',), 'remove': ('lone',)}.items():
+        root = r.copy(base, f'running-recheck-{name}')
+        proc, fifo = running_stopped(root, 'lock', name, *args)
+        os.chmod(root / WITNESS, 0o600)
+        before = reset_tree(root, package_only=True)
+        refused(resume(proc, fifo), f'running-recheck-{name}', 1, 'target-lock-changed')
+        check(reset_tree(root, package_only=True) == before and no_transaction_started(root),
+              f'running-recheck-{name}-no-writes')
+
+
 @row('target-shipped')
 def target_shipped(r):
     # The shipped program knows nothing of the stand-in for the disk's answer.
