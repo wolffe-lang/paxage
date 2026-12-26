@@ -100,17 +100,18 @@ pub fn state(n: Names) -> str {
         if name == "unknown" { return "unreadable" }
     }
     if n.directory == "absent" {
+        if n.evidence == "unknown" || n.evidence_new == "unknown" { return "unreadable" }
         if n.witness != "absent" { return "malformed" }
-        if n.evidence == "there" || n.evidence_new == "there" { return "malformed" }
-        if n.evidence != "absent" || n.evidence_new != "absent" { return "unreadable" }
+        if n.evidence != "absent" || n.evidence_new != "absent" { return "malformed" }
         if n.directory_new != "absent" || n.witness_new != "absent" { return "incomplete" }
         return "absent"
     }
     // No cut in an enrollment leaves a temporary beside the finished name.
     if n.directory_new != "absent" { return "malformed" }
     if n.witness != "absent" && n.witness_new != "absent" { return "malformed" }
-    if n.witness != "absent" && n.witness != "same" { return "malformed" }
+    // Another version's rules say what its witness is, not these.
     if n.directory == "version" { return "version" }
+    if n.witness != "absent" && n.witness != "same" { return "malformed" }
     if n.directory != "sound" { return "malformed" }
     if n.witness == "same" { "complete" } else { "lock-only" }
 }
