@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Install and upgrade work however many versions the repository lists. Until now they refused `snapshot-limit` once more than 64 versions could be chosen from, and every newer version of every installed package counted. The solver looks up packages by name instead of comparing every pair ([Solver](docs/SOLVER.md) S2, [Format](docs/FORMAT.md) F3).
+- `install NAME=VERSION` goes back to a listed version on a root with many explicitly installed packages. The search tried the newest version first and then every combination of the other packages, and ended in `budget-exceeded`. It now goes straight back to the choice that caused the failure. Plans are the same as before.
+- `--budget N` sets how long install and upgrade may search, and a search that is stopped says so ([CLI](docs/CLI.md) C13).
+- The package site shows any number of packages; it refused the 65th with `site-package-limit`.
 - An install, upgrade or removal no longer needs memory that grows with the square of the number of configuration files on the root (#233). With 1,500 of them installed, installing one more small package took about 1,000 MB. The installed record is the same, byte for byte.
 
 ## 0.5.1 — 2026-12-27
