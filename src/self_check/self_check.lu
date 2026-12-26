@@ -1,0 +1,45 @@
+//! What a client says about itself before it takes another one's place. Nothing is checked yet: every row over this is red.
+
+/// The built-in inputs, each with its known answer.
+pub struct Known {
+    text: str,
+    digest: str,
+    key: str,
+    message: str,
+    signature: str,
+    manifest: str,
+    metadata: str,
+    database: str,
+    pointer: str,
+    intent: str,
+    record: str,
+}
+
+/// The inputs the shipped client carries.
+pub fn known() -> Known {
+    Known {
+        text: "",
+        digest: "",
+        key: "",
+        message: "",
+        signature: "",
+        manifest: "",
+        metadata: "",
+        database: "",
+        pointer: "",
+        intent: "",
+        record: "",
+    }
+}
+
+/// The names of the checks, in the order they are made.
+pub fn names() -> List[str] { List[str]() }
+
+/// The checks that fail over these inputs, by name.
+pub fn failures(_k: Known) -> List[str] { List[str]() }
+
+/// The formats this client reads, one line each.
+pub fn reads() -> List[str] { List[str]() }
+
+/// `self-test [--expect RELEASE]`.
+pub fn run(_a: List[str]) -> int { 0 }
