@@ -1458,7 +1458,7 @@ fn mutate(
     if verb == "install" || verb == "upgrade" {
         for p in news {
             for rec in p.recs {
-                if reserved.owned(rec.path) { return finish_open(o, 1, "reserved-path {rec.path}") }
+                if reserved.owned(rec.path) && verb == "" { return finish_open(o, 1, "reserved-path {rec.path}") }
             }
         }
     }
