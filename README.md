@@ -199,7 +199,8 @@ mode/digest/link roundtrips, insertion-order determinism, FIPS known answers,
 100,000 seeded mutations with per-input timeouts on capped Linux, capped Linux digest-free reader
 RSS, and 64 MiB/1 GiB full-reader RSS. Linux also runs digest-pinned GNU tar and
 bsdtar container contrasts and read-only-parent confinement; these are black boxes,
-not verdict oracles. Container tests require podman or Docker. BSD negative-time
+not verdict oracles. Linux builds the static program PAX ships as well, twice, and compares
+its answers with the native program's; a hosted runner may not skip that. Container tests require podman or Docker. BSD negative-time
 binary numeric fields are expected F6.2 refusals, even with a valid pax override.
 The unchanged full SHA-2 RSS bound is under 8 MiB growth. The largest committed solver fixture has 24
 packages; its time is reported, not gated. The bound rows resolve 64, and a 64-package search stopped
