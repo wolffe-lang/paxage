@@ -1,0 +1,64 @@
+//! Paths that belong to PAX's update lock. No package may own one and no command may be pointed at one.
+
+use std.str as text
+
+fn below(path: str, top: str) -> bool { path == top || text.starts_with(path, "{top}/") }
+
+/// Whether a root-relative path is the lock's, its marker's copy, or the record that packages were set up.
+pub fn owned(rel: str) -> bool {
+    for top in [
+        "var/lib/pax-update",
+        "var/lib/pax-update.new",
+        "etc/pax-install/target-lock",
+        "etc/pax-install/target-lock.new",
+        "etc/pax-install/package-state",
+        "etc/pax-install/package-state.new",
+    ] {
+        if below(rel, top) { return true }
+    }
+    false
+}
+
+/// An absolute path with every link in its existing part followed; the part that is not there is kept as written.
+fn resolved(path: str) -> str {
+    var head = path
+    if !text.starts_with(path, "/") {
+        let cwd = os_cwd() else |_| { "" }
+        head = "{cwd}/{path}"
+    }
+    var rest = List[str]()
+    loop {
+        let real = fs_realpath(if head == "" { "/" } else { head }) else |_| { "" }
+        if real != "" { head = real; break }
+        let parts = text.rsplit_once(head, "/") else |_| { return path }
+        let (up, name) = parts
+        if name != "" && name != "." { (mut rest).push(name) }
+        head = up
+    }
+    if head == "/" { head = "" }
+    var i = rest.len
+    while i > 0 {
+        i -= 1
+        if rest[i] == ".." {
+            let parts = text.rsplit_once(head, "/") else |_| { continue }
+            let (up, _name) = parts
+            head = up
+        } else {
+            head = "{head}/{rest[i]}"
+        }
+    }
+    head
+}
+
+/// Refuse a path a command would write to, at any depth of any tree: "" or `reserved-path PATH`. Nothing is made.
+pub fn refusal(path: str) -> str {
+    if path == "" { return "" }
+    let parts = text.split(resolved(path), "/")
+    for i in 0..parts.len {
+        if parts[i] != "var" && parts[i] != "etc" { continue }
+        var rel = parts[i]
+        for k in i + 1..parts.len { rel += "/{parts[k]}" }
+        if owned(rel) { return "reserved-path {path}" }
+    }
+    ""
+}

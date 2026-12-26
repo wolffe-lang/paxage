@@ -1,5 +1,6 @@
 //! Pack, reader and stage CLI plumbing. No trust/root/network verbs.
 
+use reserved
 use payload
 use packing
 use staging
@@ -113,6 +114,13 @@ fn reader(
 /// Run one new verb. Every rejection is named; usage returns 2, data/I/O 1.
 pub fn run(args: List[str]) -> int {
     let verb = args[0]
+    // Before anything else is judged: neither verb may be pointed at the update lock.
+    for i in 1..args.len {
+        if verb == "pack" && i == 3 || verb == "stage" && args[i - 1] == "--into" {
+            let kept = reserved.refusal(args[i])
+            if kept != "" { return fail(kept) }
+        }
+    }
     if verb == "stage" {
         let uid = os_euid() else |_| { return fail("stage-identity-unavailable") }
         let denied = staging.privilege(uid)
