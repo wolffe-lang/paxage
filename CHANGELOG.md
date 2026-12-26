@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `repo draft-index` writes a signed list with a package index beside the plain one, and `repo commit` refuses a list that loses or changes a version ([Trust](docs/TRUST.md) T22 to T24). No command installs from an index yet, and no published list has one.
 - `rescue` no longer exits 0 while its own kernel reconciliation is unresolved ([Transactions](docs/TRANSACTIONS.md) X6, #215). When that transaction failed and its rollback was refused, or it committed and could not finish, `rescue` printed one line and exited 0, and PAX went on to start services. It now reads the pending work and the current generation again before it reports success, and otherwise exits 9 and leaves the evidence, which keeps the boot at the rescue prompt. A reconciliation that declines, or fails and is rolled back whole, still exits 0.
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
 
