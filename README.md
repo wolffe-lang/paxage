@@ -15,12 +15,14 @@ PAX roots now have an explicit device-bound live ordered-ext3 qualification path
 its parser is tested, but guest transactions and the PAX power-cut witness remain
 unverified. Plain ext2 stays refused. The live root `/` requires the PAX boot and recovery
 contract in [Transactions X1](docs/TRANSACTIONS.md), and only an authenticated
-maintenance session may change it. Release 0.5.0 enrolls it against a local
+maintenance session may change it. Release 0.5.1 enrolls it against a local
 repository and installs from there, or against the exact official HTTPS origin
 and installs and upgrades from there; an install or upgrade changes only the
 packages it was asked to. Over HTTPS it may also move the signed `pax-kernel`
 package to another version, and after PAX rolls back a failed kernel trial,
-rescue puts the database back on the running kernel. A new client alone does
+rescue puts the database back on the running kernel. If that reconciliation leaves
+work pending or cannot confirm a complete generation, rescue exits 9 and the boot
+stays at the rescue prompt. A new client alone does
 not enable this on an older image. The HTTPS transport is experimental. A public repository is available at
 `https://pkg.lupp.us/pax/`; the released 0.2.1 Linux client has fetched, staged and
 installed a package from it into a disposable journalled root. Start with the
@@ -31,29 +33,30 @@ strict Ed25519 verification. Fuzz, growth rows and large-input measurements run
 only on Linux under a 2 GiB cap, never on the Mac.
 The name has not been registered in any package registry.
 
-## Install 0.5.0
+## Install 0.5.1
 
 Release preparation targets macOS arm64 (`aarch64-apple-darwin`) and Linux
 x86-64 (`x86_64-unknown-linux-gnu`). A release workflow creates a **draft**;
-these instructions apply only once `v0.5.0` has been published on the
+these instructions apply only once `v0.5.1` has been published on the
 [release page](https://github.com/wolffe-lang/paxage/releases).
 Other platforms have no prebuilt archive in this release.
 
-Download `paxage-0.5.0-TARGET.tar.gz` and its `.sha256` sidecar into an empty
+Download `paxage-0.5.1-TARGET.tar.gz` and its `.sha256` sidecar into an empty
 directory, replacing `TARGET` with your platform above. Before unpacking, run:
 
 ```sh
 # Linux:
-sha256sum -c paxage-0.5.0-TARGET.tar.gz.sha256
+sha256sum -c paxage-0.5.1-TARGET.tar.gz.sha256
 # macOS:
-shasum -a 256 -c paxage-0.5.0-TARGET.tar.gz.sha256
-tar -xzf paxage-0.5.0-TARGET.tar.gz
-cd paxage-0.5.0-TARGET
+shasum -a 256 -c paxage-0.5.1-TARGET.tar.gz.sha256
+tar -xzf paxage-0.5.1-TARGET.tar.gz
+cd paxage-0.5.1-TARGET
 ./paxage --version
 ```
 
-The archive contains the executables, license, documentation, toolchain pins
-and `BUILD.json` provenance. Keep it outside system directories and add its
+The archive contains the executables, license, documentation, toolchain pins,
+`THIRD-PARTY-NOTICES`, and `BUILD.json` provenance. Keep it outside system
+directories and add its
 absolute directory to your PATH if desired. Checksums detect altered bytes;
 they do not replace a trusted download channel or constitute signed releases.
 Homebrew and AUR recipes are prepared separately after published hashes are
