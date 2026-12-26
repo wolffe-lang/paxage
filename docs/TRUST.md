@@ -511,7 +511,9 @@ reason:
 - `removed`: the files may no longer be distributed, and are gone. An install refuses
   `version-removed`, with the reason, before it fetches anything.
 
-Neither takes a version out of the index. No version ever leaves it.
+Neither takes a version out of the index. No version ever leaves it. A reason is at most
+512 bytes, on one line. Of a removed version only the payload goes: its manifest and build
+record stay in the docroot, because a client reads the manifest of every version it is shown.
 
 **Reading.** For each page a client checks, in this order, and refuses at the first fault:
 
@@ -568,11 +570,23 @@ its first write. A list with an index, or one that follows a list with an index,
 | every version in the plain list is in the index, with the same files | `index-plain NAME VERSION` |
 | the files of an added version are in the docroot, whole | `commit-dangling NAME VERSION` |
 | the index says of an added version what its manifest says | `index-manifest NAME VERSION` |
+| the last two hold for a version whose mark changed; of a removed one the payload may be gone | the same two |
 | every page that is read passes T22 | `index-missing`, `index-hash` and the others |
 
 For an entry of another kind the refusal names the parts of its key. The comparison reads
 the pages in which the two trees differ and no others: pages with the same hash have the
 same content below them. Each mark that is set, changed or lifted is printed.
+
+`repo draft-mark` writes the next list with one mark set, changed or lifted, for one version
+named exactly; there is no form for a range, and nothing else in the list changes. A payload
+may be deleted only after the list that says `removed` is the one clients are given. From then
+on a commit accepts that the payload is not there, also where the plain list names it; one
+that is there and altered still refuses `commit-dangling`. To lift `removed`, the payload must
+be back first.
+
+The plain list is written again only when a batch puts a version into it by name (`--plain`).
+Then every entry must be one this program writes the same way, or the draft refuses
+`plain-fields`.
 
 The previous list is the one clients are given now, through the timestamp and the snapshot;
 when that chain cannot be read, a commit of a list refuses `commit-live`. A draft refuses a
