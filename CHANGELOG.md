@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A PAX whose base is made of packages is still not supported ([Transactions](docs/TRANSACTIONS.md) X13). paxage already refused to work on a running one, `rescue` included. It now refuses a mounted one too when that carries the update lock.
 - `status` exits 1 when packages cannot be changed, because work was cut (`recovery-needed`) or because the record of package set-up is damaged ([Commands](docs/CLI.md) C14). It exited 0 beside cut work. What it prints is unchanged. Scripts that read `status` should accept 1 and look at its output.
 - Take PAX's update lock on installed PAX systems ([Transactions](docs/TRANSACTIONS.md) X13). On a root that carries the lock, the running root included, paxage takes the lock PAX's boot and image tools take, proves that the disk is the one the lock names, and only then reads package state. A system that is mounted but not running accepts only `status`, `verify` and `rescue`. Nothing that was refused on a running system before is allowed now.
 - Exit 7 now means only that another program holds a lock. A lock that cannot be taken for another reason exits 1, `lock-io` or `lock-unsupported`, where it was 7. `verify` exits 7 while a writer runs, where it could exit 8, and 8 once a cut writer has left work behind. Scripts that branch on 7 or 8 should be checked.

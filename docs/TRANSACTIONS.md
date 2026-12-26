@@ -657,6 +657,22 @@ file, 0644, root:root, one link. It is written to `package-state.new`, synced an
   prints the same warning and exits 1. `verify` and every command that changes packages refuse. A
   record that cannot be opened or read is damaged.
 
+**Not supported yet: a PAX whose base is made of packages.** The base of the systems PAX
+ships comes with the image and belongs to no package. paxage protects these paths of it:
+
+- the boot loader's files in `usr/lib/limine`, and the kernel modules;
+- `bin/init`, `bin/login`, `bin/passwd`, `bin/su` and `bin/sudo`;
+- the account, sudo, login and mount settings in `etc`;
+- PAX's tools and settings for installing, starting and updating;
+- paxage's own two copies.
+
+If an installed package owns one of them, paxage does not work on that system once it runs or
+carries the update lock. The same holds for a package with a set-ID file or a package action.
+Every command that reads the packages refuses `live-root-policy` with the path, or with the
+package's name and `actions`, and exits 1. `rescue` names it in `rescue-ambiguous-generation` and
+exits 9, so the system stops at the rescue prompt when it starts. Nothing is written. Mounted
+and without the lock, such a system works as an ordinary root. Do not give it the lock.
+
 **Reserved paths.** On any kind of root, a package that holds
 `etc/pax-install/target-lock`, `etc/pax-install/package-state`, `var/lib/pax-update` or a
 `.new` name of one of them, or a path below, refuses `reserved-path PATH` before anything
