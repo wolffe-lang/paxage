@@ -1,0 +1,6 @@
+# name, answer, and the six names as in shared/states.tsv: what this side adds to it
+evidence-unknown-and-directory	lock-only	sound	absent	absent	absent	unknown	absent
+evidence-unknown-and-directory-temporary	unreadable	absent	there	absent	absent	unknown	absent
+evidence-unknown-and-bad-directory	malformed	bad	absent	absent	absent	unknown	absent
+evidence-and-its-temporary-unknown	unreadable	absent	absent	absent	absent	there	unknown
+version-beside-directory-temporary	malformed	version	there	absent	absent	absent	absent

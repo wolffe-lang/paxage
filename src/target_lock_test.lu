@@ -8,8 +8,19 @@ use std.str as text
 
 struct Piece { at: int, bytes: List[byte] }
 
+/// The cases of the named files, one after another.
+fn cases(files: List[str], fields: int) -> List[List[str]] {
+    var out = List[List[str]]()
+    for name in files {
+        let rows = lines(name, fields)
+        if rows.len == 0 { return List[List[str]]() }
+        for r in rows { (mut out).push(copy r) }
+    }
+    out
+}
+
 /// A case file's lines, split into fields; an unreadable or short file has none.
-fn cases(name: str, fields: int) -> List[List[str]] {
+fn lines(name: str, fields: int) -> List[List[str]] {
     var out = List[List[str]]()
     let input = io.read("tests/target-lock/{name}.tsv", 1048576)
     if input.error != "" { eprint("FAIL target-lock-{name} {input.error}"); return out }
@@ -132,7 +143,7 @@ fn gpt(all: List[Piece], head: target_lock.Header) -> target_lock.Gpt {
 }
 
 fn marker() -> bool {
-    let rows = cases("marker", 3)
+    let rows = cases(["shared/marker", "shared/more-marker"], 3)
     var bad = 0
     for r in rows {
         let m = target_lock.marker(plain(r[2]))
@@ -143,7 +154,7 @@ fn marker() -> bool {
 }
 
 fn evidence() -> bool {
-    let rows = cases("evidence", 10)
+    let rows = cases(["evidence"], 10)
     var bad = 0
     for r in rows {
         let look = target_lock.Look {
@@ -166,7 +177,7 @@ fn evidence() -> bool {
 }
 
 fn states() -> bool {
-    let rows = cases("states", 8)
+    let rows = cases(["shared/states", "more-states"], 8)
     var bad = 0
     for r in rows {
         let got = target_lock.state(target_lock.Names {
@@ -183,7 +194,7 @@ fn states() -> bool {
 }
 
 fn mounts() -> bool {
-    let rows = cases("mounts", 4)
+    let rows = cases(["shared/mounts", "shared/more-mounts"], 4)
     var bad = 0
     for r in rows {
         let m = target_lock.mount(plain(r[3]), r[2])
@@ -195,7 +206,7 @@ fn mounts() -> bool {
 }
 
 fn sessions() -> bool {
-    let rows = cases("sessions", 5)
+    let rows = cases(["sessions"], 5)
     var bad = 0
     for r in rows {
         let got = if target_lock.installer(r[2], r[3] == "read", plain(r[4])) {
@@ -209,7 +220,7 @@ fn sessions() -> bool {
 }
 
 fn sizes() -> bool {
-    let rows = cases("sizes", 5)
+    let rows = cases(["shared/sizes", "shared/more-sizes"], 5)
     var bad = 0
     for r in rows {
         let e = target_lock.extent(plain(r[2]), plain(r[3]), plain(r[4]))
@@ -220,7 +231,7 @@ fn sizes() -> bool {
 }
 
 fn tables() -> bool {
-    let rows = cases("tables", 6)
+    let rows = cases(["shared/tables", "shared/more-tables"], 6)
     var bad = 0
     for r in rows {
         let all = pieces(r[5])
@@ -242,7 +253,7 @@ fn tables() -> bool {
 }
 
 fn records() -> bool {
-    let rows = cases("records", 6)
+    let rows = cases(["records"], 6)
     var bad = 0
     for r in rows {
         let error = db.record(filled(r[3], r[2]), filled(r[5], r[4]))
