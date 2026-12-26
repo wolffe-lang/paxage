@@ -3436,14 +3436,15 @@ def evidence_packages(r):
 def reserved_plan(r):
     names = ('target-lock', 'target-lock.new', 'package-state', 'package-state.new')
     try:
-        for name in names:
-            r.repo.publish(universe() + [simple('thief', path=f'etc/pax-install/{name}')])
+        # The fixture builds a name and version once, so each path needs its own version.
+        for at, name in enumerate(names, 1):
+            r.repo.publish(universe() + [simple('thief', f'{at}-1', path=f'etc/pax-install/{name}')])
             root = r.ready(f'reserved-plan-{name}', 'lone')
             before = reset_tree(root, package_only=True)
             p = pxg('install', '--root', root, 'thief', '--now', NOW)
             refused(p, f'reserved-plan-{name}', 1, f'reserved-path etc/pax-install/{name}')
             check(reset_tree(root, package_only=True) == before, f'reserved-plan-{name}-no-writes')
-        r.repo.publish(universe() + [simple('thief', path='etc/pax-install/package-state-notes')])
+        r.repo.publish(universe() + [simple('thief', '5-1', path='etc/pax-install/package-state-notes')])
         root = r.ready('reserved-plan-neighbour')
         ok(pxg('install', '--root', root, 'thief', '--now', NOW), 'reserved-plan-neighbour')
     finally:
