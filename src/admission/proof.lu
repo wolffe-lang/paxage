@@ -15,7 +15,7 @@ fn unproven(why: str) -> Proof {
 
 /// A one-line file of the kernel's, without its line end; "" when there is none.
 fn line(path: str) -> str {
-    let f = io.read(path, 4096)
+    let f = io.read(path, ATTRIBUTE)
     if f.error != "" || f.bytes.len < 2 || f.bytes[f.bytes.len - 1] != 10 as byte { return "" }
     str_from_utf8(f.bytes[0..f.bytes.len - 1]) else |_| { "" }
 }
@@ -69,12 +69,16 @@ fn table_copy(fd: int, head: target_lock.Header) -> target_lock.Gpt {
     target_lock.entries(head, piece(fd, head.array * 512, head.count * 128))
 }
 
+/// The most a file of the kernel's in /sys may hold. Every one of them gives this as its length, whatever is in it, so
+/// a smaller limit would refuse them all.
+const ATTRIBUTE: int = 4096
+
 /// What the kernel says a disk and one of its partitions measure, in sectors.
 pub fn measured(sys: str, part: str) -> target_lock.Extent {
     target_lock.extent(
-        io.read("{sys}/size", 64).bytes,
-        io.read("{sys}/{part}/start", 64).bytes,
-        io.read("{sys}/{part}/size", 64).bytes,
+        io.read("{sys}/size", ATTRIBUTE).bytes,
+        io.read("{sys}/{part}/start", ATTRIBUTE).bytes,
+        io.read("{sys}/{part}/size", ATTRIBUTE).bytes,
     )
 }
 
