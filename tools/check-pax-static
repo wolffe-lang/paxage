@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Static Linux build contract for the PAX executable; readelf is a black box."""
+"""Static Linux build contract for the PAX executable; readelf is a black box.
+
+    check-pax-static [--build] [--native PAXAGE] | --available
+
+--build makes target/static first. --native also compares the answers of the static program with those of PAXAGE, the
+native build of the same source, in an empty environment. --available only says whether this host can build it.
+"""
 from pathlib import Path
 import argparse
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILED = []
@@ -61,10 +68,48 @@ def release_tier(production):
         f'tools/build --static made {production.stat().st_size} bytes, the release line {second.stat().st_size}')
 
 
+def missing():
+    """What this host lacks for the static build: the tools, and the C library to link."""
+    if os.uname().sysname != 'Linux' or os.uname().machine != 'x86_64':
+        return 'Linux x86-64'
+    cc = os.environ.get('CC', 'cc')
+    lack = [t for t in (cc, 'clang', 'strip', 'readelf') if not shutil.which(t)]
+    if lack:
+        return ' '.join(lack)
+    p = subprocess.run([cc, '-print-file-name=libc.a'], capture_output=True, text=True)
+    return '' if Path(p.stdout.strip()).is_file() else 'libc.a'
+
+
+def same_answers(production, native):
+    """One source, two links: every answer must be the same, in an environment with nothing in it."""
+    cases = [['version'], [], ['install'], ['no-such-verb'], ['compare', '1~rc-1', '1-1'], ['compare', '1', 'x']]
+    for d in sorted((ROOT / 'tests/snapshots').iterdir()):
+        cases.append(['resolve', '--snapshot', str(d), '--want', 'app', '--json'])
+    for f in sorted((ROOT / 'tests/manifests').glob('*.manifest')):
+        cases.append(['check-manifest', str(f)])
+    differs, codes = [], set()
+    with tempfile.TemporaryDirectory(prefix='pax-static-') as empty:
+        for case in cases:
+            a, b = (subprocess.run([str(p), *case], env={}, cwd=empty, stdin=subprocess.DEVNULL, capture_output=True,
+                                   timeout=120) for p in (native.resolve(), production.resolve()))
+            codes.add(b.returncode)
+            if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+                differs.append(' '.join(case[:3]))
+    # Answers of several kinds, or the comparison says little: a plan, a refusal, a usage error.
+    row(not differs and {0, 1, 2, 3} <= codes, 'pax-static-same-answers',
+        f'cases={len(cases)} exits={sorted(codes)}' + (f' differ: {differs[:4]}' if differs else ''))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--build', action='store_true')
+    ap.add_argument('--native', type=Path)
+    ap.add_argument('--available', action='store_true')
     opts = ap.parse_args()
+    if opts.available:
+        lack = missing()
+        print(f'pax-static: this host lacks {lack}' if lack else 'pax-static: available')
+        return 1 if lack else 0
     out = ROOT / 'target/static'
     if opts.build:
         if out.is_symlink():
@@ -91,6 +136,8 @@ def main():
                                  capture_output=True, text=True, timeout=30)
         row(compare.returncode == 0 and compare.stdout == '-1\n' and not compare.stderr,
             'pax-static-readonly-no-failpoint', compare.stderr.strip())
+        if opts.native:
+            same_answers(production, opts.native)
     return 1 if FAILED else 0
 
 
