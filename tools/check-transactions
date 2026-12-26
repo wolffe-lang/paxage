@@ -1696,6 +1696,8 @@ def search_budget(r):
         check(p.returncode == 2 and p.stderr.startswith('paxage: --budget takes a whole number above 0\n'), f'search-budget-{bad}', describe(p))
     p = pxg('remove', '--root', root, 'app', '--budget', '5')
     check(p.returncode == 2 and p.stderr.startswith('paxage: --budget is only for install and upgrade\n'), 'search-budget-verb', describe(p))
+    p = pxg('trust', 'reset', '--root', root, '--pinned-root', root / 'none', '--budget', '5')
+    check(p.returncode == 2 and p.stderr.startswith('paxage: --budget is only for install and upgrade\n'), 'search-budget-trust', describe(p))
 
 
 @row('upgrade-synthetic-names')
