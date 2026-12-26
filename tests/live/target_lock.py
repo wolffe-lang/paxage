@@ -325,7 +325,8 @@ def reverse(s, t):
     s.do('sum', 'before', B)
     s.stop('reader', 'read', B, 'status')
     s.probe('reader-holds', B, 'lock=busy/free claim=busy/free own=busy/free')
-    s.ask('reader-beside-reader', B, 'status', 0, 'installed paper 1-1', how='beside')
+    # The interrupted install had already committed: it moved paper to 2-1 as well.
+    s.ask('reader-beside-reader', B, 'status', 0, 'installed paper 2-1', how='beside')
     s.ask('writer-beside-reader', B, 'rescue', 7, CLAIM, how='beside')
     s.resume('reader', 'go', 0, 'recovery-needed t2')
     s.stop('killed', 'read', B, 'rescue')
