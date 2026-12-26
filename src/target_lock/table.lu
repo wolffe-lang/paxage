@@ -29,20 +29,172 @@ fn unsound(head: Header) -> Gpt {
     Gpt { head: copy head, array: List[byte](), parts: List[Part](), sound: false }
 }
 
+/// A little-endian number; -1 when it does not fit, which no bound below accepts.
+fn le(b: List[byte], at: int, width: int) -> int {
+    var n = 0
+    for i in 0..width {
+        let x = b[at + width - 1 - i] as int
+        if n > (9223372036854775807 - x) / 256 { return -1 }
+        n = n * 256 + x
+    }
+    n
+}
+
+fn zero(b: List[byte], from: int, to: int) -> bool {
+    for i in from..to { if b[i] != 0 as byte { return false } }
+    true
+}
+
+/// CRC-32 as the UEFI specification uses it. A header is summed with its own CRC field as zero.
+fn crc32(b: List[byte], size: int, own: int) -> int {
+    var c = 4294967295
+    for i in 0..size {
+        if own < 0 || i < own || i >= own + 4 { c = c ^ b[i] as int }
+        for _ in 0..8 {
+            let low = c & 1
+            c = c >> 1
+            if low != 0 { c = c ^ 3988292384 }
+        }
+    }
+    c ^ 4294967295
+}
+
+/// An id in its text form: the first three groups are little-endian on disk.
+fn guid(b: List[byte], at: int) -> str {
+    let order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    let digits = "0123456789abcdef"
+    var s = ""
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { s += "-" }
+        let x = b[at + order[i]] as int
+        s += digits[x / 16..x / 16 + 1]
+        s += digits[x % 16..x % 16 + 1]
+    }
+    s
+}
+
+/// Whether an entry's name, up to its end, is UTF-16.
+fn name_sound(b: List[byte], at: int) -> bool {
+    var i = 0
+    while i < 36 {
+        let unit = le(b, at + i * 2, 2)
+        i += 1
+        if unit == 0 { return true }
+        if unit >= 56320 && unit <= 57343 { return false }
+        if unit >= 55296 && unit <= 56319 {
+            if i == 36 { return false }
+            let next = le(b, at + i * 2, 2)
+            if next < 56320 || next > 57343 { return false }
+            i += 1
+        }
+    }
+    true
+}
+
 /// Check one header sector. For the first copy `last` is the disk's last sector, and the second copy may
 /// be there or before it, as on a disk that was made larger. For the second it is the sector the first names.
 pub fn header(b: List[byte], primary: bool, last: int) -> Header {
-    if primary && last < b.len { return no_header() }
-    no_header()
+    if b.len != 512 || !has(b, 0, "EFI PART") { return no_header() }
+    if le(b, 8, 4) != 65536 || le(b, 12, 4) != 92 { return no_header() }
+    if crc32(b, 92, 16) != le(b, 16, 4) { return no_header() }
+    if le(b, 20, 4) != 0 || !zero(b, 92, 512) { return no_header() }
+    let here = if primary { 1 } else { last }
+    let other = le(b, 32, 8)
+    if le(b, 24, 8) != here { return no_header() }
+    // 68 sectors are the smallest disk that holds both copies.
+    if primary && (other < 67 || other > last) || !primary && other != 1 { return no_header() }
+    let end = if primary { other } else { last }
+    let first_usable = le(b, 40, 8)
+    let last_usable = le(b, 48, 8)
+    if first_usable < 34 || last_usable < first_usable || last_usable > end - 33 {
+        return no_header()
+    }
+    let count = le(b, 80, 4)
+    if zero(b, 56, 72) || count < 1 || count > 4096 || le(b, 84, 4) != 128 { return no_header() }
+    // The specification reserves at least 16 KiB for the array, however few entries it has.
+    let array = le(b, 72, 8)
+    let blocks = (count * 128 + 511) / 512
+    let room = if blocks < 32 { 32 } else { blocks }
+    if primary && (array < 2 || array > first_usable - room) { return no_header() }
+    if !primary && (array <= last_usable || array > end - room) { return no_header() }
+    Header {
+        first: first_usable,
+        last: last_usable,
+        id: guid(b, 56),
+        array,
+        count,
+        crc: le(b, 88, 4),
+        other,
+        sound: true,
+    }
 }
 
 /// Check the entry array a header names; it is read whole, count * 128 bytes.
 pub fn entries(head: Header, array: List[byte]) -> Gpt {
-    if head.sound && array.len == 0 { return unsound(head) }
-    unsound(head)
+    if !head.sound || array.len != head.count * 128 { return unsound(head) }
+    if crc32(array, array.len, -1) != head.crc { return unsound(head) }
+    var parts = List[Part]()
+    for i in 0..head.count {
+        let at = i * 128
+        if zero(array, at, at + 16) { continue }
+        let first = le(array, at + 32, 8)
+        let last = le(array, at + 40, 8)
+        if first < head.first || last < first || last > head.last { return unsound(head) }
+        if zero(array, at + 16, at + 32) || !name_sound(array, at + 56) { return unsound(head) }
+        let id = guid(array, at + 16)
+        for p in parts {
+            if p.id == id || first <= p.last && last >= p.first { return unsound(head) }
+        }
+        (mut parts).push(Part { slot: i + 1, first, last, id })
+    }
+    Gpt { head: copy head, array: copy array, parts, sound: true }
 }
 
-/// Name the root's partition from the first sector, both copies and the kernel's sizes.
+/// The first sector must hold one protective entry that covers the disk, and nothing else.
+fn protective(b: List[byte], last: int) -> bool {
+    if b.len != 512 || b[510] != 85 as byte || b[511] != 170 as byte { return false }
+    var at = -1
+    for i in 0..4 {
+        let slot = 446 + i * 16
+        if zero(b, slot, slot + 16) { continue }
+        if at >= 0 { return false }
+        at = slot
+    }
+    if at < 0 || b[at] != 0 as byte || b[at + 4] != 238 as byte { return false }
+    let covers = if last > 4294967295 { 4294967295 } else { last }
+    le(b, at + 8, 4) == 1 && le(b, at + 12, 4) == covers
+}
+
+fn agree(a: Gpt, b: Gpt) -> bool {
+    if a.head.first != b.head.first || a.head.last != b.head.last || a.head.id != b.head.id {
+        return false
+    }
+    if a.array.len != b.array.len { return false }
+    for i in 0..a.array.len { if a.array[i] != b.array[i] { return false } }
+    true
+}
+
+fn refuse(error: str) -> Root { Root { id: "", error } }
+
+/// Name the root's partition from the first sector, both copies and the kernel's sizes. A damaged
+/// copy is named and the other is never used in its place. Only the first header says where the second
+/// copy is, so when that header is damaged it alone is named.
 pub fn root_id(mbr: List[byte], primary: Gpt, backup: Gpt, extent: Extent) -> Root {
-    Root { id: "", error: "unread {mbr.len} {primary.sound} {backup.sound} {extent.disk}" }
+    if !primary.head.sound || primary.head.other >= extent.disk { return refuse("primary") }
+    if !protective(mbr, primary.head.other) { return refuse("mbr") }
+    if !primary.sound && !backup.sound { return refuse("both") }
+    if !primary.sound { return refuse("primary") }
+    if !backup.sound { return refuse("backup") }
+    if !agree(primary, backup) { return refuse("differ") }
+    // The installed layout: the boot partition starts at sector 4096 and the root follows it.
+    var boot = false
+    var id = ""
+    for p in primary.parts {
+        if p.slot == 1 && p.first == 4096 && p.last == extent.start - 1 { boot = true }
+        if p.slot == 2 && p.first == extent.start && p.last - p.first + 1 == extent.size {
+            id = p.id
+        }
+    }
+    if !boot || id == "" { return refuse("layout") }
+    Root { id, error: "" }
 }
