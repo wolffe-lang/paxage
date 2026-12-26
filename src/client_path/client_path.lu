@@ -1,6 +1,8 @@
 //! Where the package `pxg` keeps the client it brings. The client takes its own next version from there, so no other
 //! package may own that directory or anything below it.
 
+use std.str as text
+
 /// The one package that carries the client.
 pub fn package() -> str { "pxg" }
 
@@ -8,6 +10,8 @@ pub fn package() -> str { "pxg" }
 pub fn directory() -> str { "usr/lib/paxage" }
 
 /// "" when the package may own the path, or `client-path PATH`.
-pub fn refusal(_name: str, _path: str) -> str {
-    ""
+pub fn refusal(name: str, path: str) -> str {
+    let top = directory()
+    if name == package() || path != top && !text.starts_with(path, "{top}/") { return "" }
+    "client-path {path}"
 }
