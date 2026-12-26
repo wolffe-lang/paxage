@@ -183,8 +183,11 @@ fn foreign_option(o: Opts) -> str {
 fn open_root(opts: Opts, fp: failpoint.Fail, verb: str, place: admission.Place) -> txn.Ctx {
     var r = walk.open_root(opts.root)
     let uid = os_euid() else |_| { -1 }
-    if r.error == "" { r.error = gate.admit(r, opts.root, verb) }
-    if r.error == "" && r.path == "/" {
+    if r.error == "" {
+        if place.phase != "" { r.running = true; r.phase = place.phase }
+        r.error = gate.arrive(r, opts.root, verb)
+    }
+    if r.error == "" && r.running {
         if opts.now != "" {
             r.error = "live-root-clock"
         } else if opts.tls_roots != "" ||
@@ -198,6 +201,8 @@ fn open_root(opts: Opts, fp: failpoint.Fail, verb: str, place: admission.Place) 
         }
     }
     if r.error == "" { admission.enter(mut r, verb, foreign_option(opts), fp, place) }
+    // The journal and the two copies of this program are read under the target lock.
+    if r.error == "" { r.error = gate.admit(r, verb) }
     if r.error != "" && r.fd >= 0 {
         walk.close_root(r)
         r.fd = -1
@@ -541,7 +546,7 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place)
     let opened = transport.open(o.repo, roots_of(o), now, transport.shipped())
     if opened.error != "" { return fail(opened.error) }
     let repo = opened.name
-    let online = c.root.path == "/" && opened.network
+    let online = c.root.running && opened.network
     if online {
         if !gate.official_origin(repo) ||
             repo != o.repo ||
@@ -553,7 +558,7 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place)
             !gate.image_file(c.root, "usr/share/paxage/pax.root.json", 2305) {
             return fail("live-root-anchor")
         }
-    } else if c.root.path == "/" && !gate.local_origin(repo) {
+    } else if c.root.running && !gate.local_origin(repo) {
         return fail("live-root-repository")
     }
     let v = qualify.root(c.root.path)
@@ -596,7 +601,7 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place)
             let made = mkdir_rel(c, d, 493)
             if made != "" { return fail("init: {made}") }
         }
-        if c.root.path == "/" && !gate.safe_dir(c.root, d) { return fail("live-root-state {d}") }
+        if c.root.running && !gate.safe_dir(c.root, d) { return fail("live-root-state {d}") }
     }
     for d in [
         "var/cache/paxage",
@@ -604,7 +609,7 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place)
         "var/cache/paxage/objects",
         "var/cache/paxage/objects/sha256",
     ] {
-        if c.root.path == "/" &&
+        if c.root.running &&
             walk.look_path(c.root, d, false).kind != "absent" &&
             !gate.safe_dir(c.root, d) {
             return fail("live-root-state {d}")
@@ -1176,13 +1181,13 @@ fn mutate(
         if verb == "install" && opts.names.len == 0 {
             return finish_open(o, 2, "install needs at least one package")
         }
-        if verb == "upgrade" && c.root.path != "/" && opts.names.len != 0 {
+        if verb == "upgrade" && !c.root.running && opts.names.len != 0 {
             return finish_open(o, 2, "upgrade takes no names (whole snapshot)")
         }
         // On the live root upgrade names its packages, or says all; both are
         // checked before any request.
         var form = ""
-        if verb == "upgrade" && c.root.path == "/" {
+        if verb == "upgrade" && c.root.running {
             form = gate.upgrade_form(opts.names)
             if form == "usage" {
                 return finish_open(o, 2, "live-root-upgrade-usage: upgrade NAME... or upgrade all")
@@ -1197,7 +1202,7 @@ fn mutate(
         if now < 0 { return finish_open(o, 1, "metadata-time") }
         let early = trust_options.build_refusal(opts.now != "", now)
         if early != "" { return finish_open(o, 1, early) }
-        if c.root.path == "/" {
+        if c.root.running {
             if gate.official_origin(o.g.repository) {
                 if !gate.image_file(c.root, "etc/ssl/certs/ca-roots.der", 2097152) {
                     return finish_open(o, 1, "live-root-state etc/ssl/certs/ca-roots.der")
@@ -1245,7 +1250,7 @@ fn mutate(
         // On the live root an install holds every installed package it was not
         // asked to change; only a request its installed version does not meet
         // may move a package.
-        let live = c.root.path == "/" && (verb == "install" || verb == "upgrade")
+        let live = c.root.running && (verb == "install" || verb == "upgrade")
         var holds = List[str]()
         var requested = List[str]()
         var movable = List[str]()
@@ -1412,13 +1417,13 @@ fn mutate(
         for q in news { if q.name == p.name { kept = true } }
         if !kept { return finish_open(o, 1, "essential {p.name}") }
     }
-    if c.root.path == "/" {
+    if c.root.running {
         let denied = package_policy(news)
         if denied != "" { return finish_open(o, 1, denied) }
     }
     var plan = txn.plan(c, o.g, o.pkgs, news, purge)
     if plan.error != "" { return finish_open(o, 1, plan.error) }
-    if c.root.path == "/" {
+    if c.root.running {
         let denied = gate.changes(plan.ops)
         if denied != "" { return finish_open(o, 1, denied) }
         if gate.official_origin(o.g.repository) {
@@ -1448,7 +1453,7 @@ fn mutate(
     // No network dependency after this point. Recheck the pair as well
     // as the phase and filesystem after a potentially slow transfer.
     transport.finish(mut r)
-    let last_check = gate.admit(c.root, opts.root, verb)
+    let last_check = gate.admit(c.root, verb)
     if last_check != "" { return finish_open(o, 1, last_check) }
     let moved = admission.still(c.root)
     if moved != "" { return finish_open(o, 1, moved) }
@@ -1682,7 +1687,7 @@ fn unowned_rules(o: Open, patterns: List[unowned.Pattern]) -> unowned.Rules {
 /// The running kernel's measured digest, from ROOT/proc/pax-boot (/proc/pax-boot on the live root).
 fn measured_kernel(c: txn.Ctx) -> str {
     // The running kernel is not the one of a system that is only mounted.
-    if c.root.marked && c.root.path != "/" { return "" }
+    if c.root.marked && !c.root.running { return "" }
     let facts = fs_read_text(walk.absolute(c.root, "proc/pax-boot")) else |_| { return "" }
     for line in text.split(facts, "\n") {
         if text.starts_with(line, "kernel-sha256 ") { return line[14..] }
@@ -1810,7 +1815,7 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     }
     let plan = txn.plan(c, o.g, o.pkgs, news, List[str]())
     var denied = plan.error
-    if denied == "" && c.root.path == "/" {
+    if denied == "" && c.root.running {
         denied = gate.changes(plan.ops)
         if denied == "" && gate.official_origin(o.g.repository) {
             denied = gate.network_changes(plan.ops, kernel_of(o.pkgs), kernel_of(news))
@@ -1854,7 +1859,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     if guard != "" { return finish_open(o, 9, "rescue-unknown-state {guard}") }
     let approved = gate.recheck(c.root, "rescue")
     if approved != "" { return finish_open(o, 9, approved) }
-    if c.root.marked && c.root.path != "/" {
+    if c.root.marked && !c.root.running {
         // As for the running system: a live journal, or nothing may be written to this disk.
         let journal = qualify.root(c.root.path)
         if journal.error != "" { return finish_open(o, 1, journal.error) }
