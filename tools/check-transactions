@@ -1228,8 +1228,7 @@ def closure_retained_versions(r):
         r.repo.publish(current + [simple(name) for name in names] +
                        [simple('newpkg', requires=[dep('newdep')]), simple('newdep')])
         p = pxg('install', '--root', root, 'newpkg', '--now', NOW)
-        # Before filtering: exactly 41 current + 41 older + newpkg + newdep = 84.
-        # After filtering: 43. The old 64 limit stays unchanged.
+        # 41 current + 41 older + newpkg + newdep = 84: the older versions are not eligible.
         check(p.returncode == 0 and p.stderr == '' and
               p.stdout.splitlines()[-1:] == ['install ok generation=2'],
               'closure-size-84', 'closure-size 84 before filtering; ' + describe(p))
@@ -1636,6 +1635,67 @@ def unread_held_back(r):
         check(installed(root) == {'auth': ('0.1-1', 'explicit')} and tree_digest(root) == before, 'U-held-back-kept')
     finally:
         r.repo.publish(universe())
+
+
+def shelf(versions, broken=()):
+    # 17 packages, as many as the public repository has today, with versions 1 to n of each.
+    return [simple(f's{i:02d}', f'{v}-1', requires=[dep('nowhere')] if (i, v) in broken else [])
+            for i in range(17) for v in range(1, versions[i] + 1)]
+
+
+@row('newer-versions')
+def newer_versions(r):
+    # A root with 17 packages, and 48 newer versions of them listed: older clients refuse every install and upgrade
+    # from here on, snapshot-limit. Then 13 versions of each, 221 in all, the most a list and its writer take today.
+    names = [f's{i:02d}' for i in range(17)]
+    r.repo.publish(shelf([1] * 17))
+    try:
+        root = r.ready('newer-versions', ' '.join(names))
+        r.repo.publish(shelf([4 if i < 14 else 3 for i in range(17)]) + [simple('lone')])
+        ok(pxg('install', '--root', root, 'lone', '--now', NOW), 'newer-versions-48-install', last='install ok generation=2')
+        many = shelf([13] * 17, broken={(16, v) for v in range(5, 14)})
+        r.repo.publish(many + [simple('lone')])
+        ok(pxg('upgrade', '--root', root, '--now', NOW), 'newer-versions-221-upgrade', last='upgrade ok generation=3')
+        got = {n: v[0] for n, v in installed(root).items()}
+        # s16's newest nine versions need a package nobody has: it goes to the one before them, and nothing else is held back.
+        check(got == {**{n: '13-1' for n in names}, 's16': '4-1', 'lone': '1-1'}, 'newer-versions-221-plan', json.dumps(got))
+    finally:
+        r.repo.publish(universe())
+
+
+@row('back-to-a-version')
+def back_to_a_version(r):
+    # Every listed version of an installed package is reachable by name, down and up, and nothing else moves.
+    names = [f's{i:02d}' for i in range(17)]
+    r.repo.publish(shelf([4] * 17))
+    try:
+        root = r.ready('back-to-a-version', ' '.join(names))
+        for step, version in enumerate(('1-1', '3-1', '2-1', '4-1')):
+            p = pxg('install', '--root', root, f's00={version}', '--now', NOW)
+            check(p.returncode == 0, f'back-to-a-version-{step}-{version}', describe(p))
+            got = {n: v[0] for n, v in installed(root).items()}
+            check(got == {**{n: '4-1' for n in names}, 's00': version}, f'back-to-a-version-{step}-{version}-plan', json.dumps(got))
+            check((root / 'usr/share/s00/s00').read_bytes() == f's00 {version}\n'.encode(), f'back-to-a-version-{step}-{version}-file')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('search-budget')
+def search_budget(r):
+    # The one bound left is the work of a search. It refuses by name, says how to raise it, and changes nothing.
+    r.repo.publish(universe())
+    root = r.ready('search-budget')
+    before = tree_digest(root)
+    p = pxg('install', '--root', root, 'app', '--budget', '2', '--now', NOW)
+    check(p.returncode == 4 and p.stderr.startswith('paxage: budget-exceeded: ') and
+          p.stderr.endswith('; to search further, repeat it with --budget N, N above 2\n'), 'search-budget-refused', describe(p))
+    check(tree_digest(root) == before, 'search-budget-no-writes')
+    ok(pxg('install', '--root', root, 'app', '--budget', '100', '--now', NOW), 'search-budget-raised', last='install ok generation=1')
+    for bad in ('0', '-1', 'x', '01'):
+        p = pxg('install', '--root', root, 'app', '--budget', bad, '--now', NOW)
+        check(p.returncode == 2 and p.stderr.startswith('paxage: --budget takes a whole number above 0\n'), f'search-budget-{bad}', describe(p))
+    p = pxg('remove', '--root', root, 'app', '--budget', '5')
+    check(p.returncode == 2 and p.stderr.startswith('paxage: --budget is only for install and upgrade\n'), 'search-budget-verb', describe(p))
 
 
 @row('upgrade-synthetic-names')
