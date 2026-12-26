@@ -1,0 +1,115 @@
+//! The record that packages were once set up on an installed system: etc/pax-install/package-state. Without it a root
+//! that lost its whole database would look new. Only init and rescue write it, under the locks, once the state is whole.
+
+use walk
+use target_lock
+use failpoint
+
+const CONF: str = "etc/pax-install"
+
+const NAME: str = "package-state"
+
+const TEMPORARY: str = "package-state.new"
+
+const TEXT: str = "pax-package-state 1\ninitialized\n"
+
+/// The record's path as commands name it.
+pub fn path() -> str { "{CONF}/{NAME}" }
+
+struct Seen { look: target_lock.Look, bytes: List[byte] }
+
+fn looked(r: walk.Root, i: walk.Ident, kind: str) -> target_lock.Look {
+    target_lock.Look {
+        kind,
+        mode: i.mode,
+        uid: i.uid,
+        gid: i.gid,
+        links: i.nlink,
+        same_device: i.dev == r.dev,
+    }
+}
+
+/// One of the two names, read through the held directory. A file that cannot be opened or read is `unread`.
+fn seen(r: walk.Root, d: walk.Dir, name: str) -> Seen {
+    let i = walk.look(r, d, name, false)
+    var out = Seen { look: looked(r, i, i.kind), bytes: List[byte]() }
+    if i.kind != "file" { return out }
+    out.look.kind = "unread"
+    let fd = fs_open_at(d.fd, name, 21, 0) else |_| { return out }
+    defer fs_close(fd) else |_| {}
+    let held = fs_fstat_record(fd) else |_| { return out }
+    if held[9] != i.dev || held[10] != i.ino { return out }
+    loop {
+        let chunk = fs_read_chunk(fd, 64) else |e| match e {
+            eof => { break },
+            _ => { return out },
+        }
+        if chunk.len == 0 { break }
+        for b in chunk { (mut out.bytes).push(b) }
+        // One byte too many is enough to tell.
+        if out.bytes.len > 64 { break }
+    }
+    out.look.kind = "file"
+    out
+}
+
+/// good, missing or damaged. Asked only of a root whose lock is held and sound.
+pub fn record_state(r: walk.Root) -> str {
+    let d = walk.dir(r, CONF)
+    if d.error != "" { return if walk.missing(d) { "missing" } else { "damaged" } }
+    defer walk.close(d)
+    let s = seen(r, d, NAME)
+    if s.look.kind == "absent" { return "missing" }
+    target_lock.evidence(s.look, s.bytes)
+}
+
+/// What says that packages were set up on a root that has no state directory, or "" for a root that is new. What
+/// cannot be looked at counts, because such a root is not known to be new.
+pub fn state_trace(r: walk.Root) -> str {
+    if record_state(r) != "missing" { return "/{CONF}/{NAME}" }
+    if walk.look_path(r, "{CONF}/{TEMPORARY}", false).kind != "absent" {
+        return "/{CONF}/{TEMPORARY}"
+    }
+    let objects = "var/cache/paxage/objects/sha256"
+    let d = walk.dir(r, objects)
+    if d.error != "" && !walk.missing(d) { return "/{objects}" }
+    if d.error == "" {
+        let entries = walk.names(d)
+        walk.close(d)
+        if entries.error != "" || entries.list.len != 0 || entries.odd != 0 { return "/{objects}" }
+    }
+    let kernel = "usr/lib/pax/kernel"
+    if walk.look_path(r, kernel, false).kind != "absent" { return "/{kernel}" }
+    ""
+}
+
+/// Write the record where there is none: a file of its own, synced, then renamed into place. "" or why not. The
+/// caller holds the locks, has just looked again, and has found the state whole.
+pub fn write_record(r: walk.Root, fp: failpoint.Fail) -> str {
+    let d = walk.dir(r, CONF)
+    if d.error != "" { return if walk.missing(d) { "/{CONF} is missing" } else { d.error } }
+    defer walk.close(d)
+    let old = seen(r, d, TEMPORARY)
+    if old.look.kind != "absent" {
+        if target_lock.evidence_leftover(old.look, old.bytes) != "ours" {
+            return "/{CONF}/{TEMPORARY} is not this program's"
+        }
+        fs_remove_at(d.fd, TEMPORARY) else |_| { return walk.because("remove /{CONF}/{TEMPORARY}") }
+    }
+    let fd = fs_open_at(d.fd, TEMPORARY, 20, 384) else |_| {
+        return walk.because("create /{CONF}/{TEMPORARY}")
+    }
+    var e = ""
+    fs_write_chunk(fd, TEXT.bytes()) else |_| { e = walk.because("write /{CONF}/{TEMPORARY}") }
+    if e == "" { fs_set_mode_fd(fd, 420) else |_| { e = "mode /{CONF}/{TEMPORARY}" } }
+    if e == "" { fs_sync(fd) else |_| { e = walk.because("sync /{CONF}/{TEMPORARY}") } }
+    fs_close(fd) else |_| { if e == "" { e = "close /{CONF}/{TEMPORARY}" } }
+    if e != "" { return e }
+    let made = failpoint.hit(fp, "evidence-made", "")
+    if made != "" { return made }
+    let renamed = walk.rename(r, d, TEMPORARY, NAME)
+    if renamed != "" { return "{renamed} /{CONF}/{NAME}" }
+    let after = failpoint.hit(fp, "evidence-renamed", "")
+    if after != "" { return after }
+    walk.sync(d)
+}
