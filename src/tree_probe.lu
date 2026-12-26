@@ -1,0 +1,55 @@
+//! member: false
+//! Test-only witness of the package index writer. DIR holds the pages, named by their SHA-256.
+//!
+//! - `apply DIR INDEX CHANGES OUT`: INDEX is a file with the index field alone in an object, or `{}`; each line of
+//!   CHANGES is an entry. Writes the pages that are not there and the new field to OUT, and prints how many it wrote.
+//! - `diff DIR OLD NEW`: prints the kind and the key of each difference, and then `read=N`.
+//!
+//! Either prints `refused CODE` instead, exit 1.
+
+use index_tree
+use package_index
+use std.str as text
+use trust_io as io
+use trust_json as json
+
+fn top(path: str) -> package_index.Top {
+    let input = io.read(path, 65536)
+    package_index.top(json.parse(input.bytes), 0)
+}
+
+fn apply(a: List[str]) -> int {
+    var items = List[index_tree.Item]()
+    let lines = io.read(a[3], 268435456)
+    if lines.error != "" { return 2 }
+    for line in text.split(str_from_utf8(lines.bytes) else "", "\n") {
+        if line == "" { continue }
+        let raw = line.bytes()
+        let d = json.parse(raw)
+        let key = package_index.key(d, json.field(d, 0, "key"))
+        (mut items).push(index_tree.Item { key, text: line })
+    }
+    let t = index_tree.apply(a[1], top(a[2]), index_tree.gather(items))
+    if t.error != "" { print("refused {t.error}"); return 1 }
+    var made = 0
+    for p in t.pages {
+        let raw = p.text.bytes()
+        if io.create_public("{a[1]}/{p.sha256}", raw) == "" { made += 1 }
+    }
+    let field = "{{\"index\":{index_tree.field(t.top)}}}"
+    let raw = field.bytes()
+    if io.create(a[4], raw) != "" { return 2 }
+    print("made={made}")
+    0
+}
+
+fn main() -> int {
+    let a = env_args()
+    if a.len == 5 && a[0] == "apply" { return apply(a) }
+    if a.len != 4 || a[0] != "diff" { return 2 }
+    let r = index_tree.diff(a[1], top(a[2]), top(a[3]))
+    if r.error != "" { print("refused {r.error}"); return 1 }
+    for c in r.changes { print("{c.kind}\t{text.join("\t", c.entry.key)}") }
+    print("read={r.read}")
+    0
+}

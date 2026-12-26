@@ -27,6 +27,7 @@ step build tools/build
 step runtime-witness bash tools/check-runtime-witness
 step unit tools/check-test
 step package-index-client python3 -I tools/check-package-index-client
+step package-index-writer python3 -I tools/check-package-index-writer
 step tls-module tools/check-tls-module
 step cli tools/check-e2e
 step ceremony python3 -I tools/check-ceremony
