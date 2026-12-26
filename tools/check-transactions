@@ -3391,6 +3391,43 @@ def evidence_lost_state(r):
     ok(running('init', root, *running_init(r)), 'evidence-never-init', last='init ok')
 
 
+@row('evidence-packages')
+def evidence_packages(r):
+    if not target_rows('evidence-packages'):
+        return
+    # The roots PAX's boot-partition tool is asked about too: both must say never set up, idle or blocked alike.
+    idle = mark(r.ready('evidence-packages', 'lone'))
+    shutil.rmtree(idle / 'var/cache')
+    asked = 0
+    for text in (ROOT / 'tests/target-lock/shared/packages.tsv').read_text().splitlines():
+        if text.startswith('#'):
+            continue
+        name, answer, final, temporary, state, cached, kernel = text.split('\t')
+        root = r.copy(idle, f'evidence-packages-{name}')
+        if state == 'absent':
+            shutil.rmtree(root / 'var/lib/paxage')
+        if final == 'good':
+            recorded(root)
+        elif final == 'damaged':
+            DAMAGE['bytes'](root / EVIDENCE)
+        if temporary == 'there':
+            put(root / (EVIDENCE + '.new'), RECORD, 0o644)
+        if cached == 'there':
+            objects = root / 'var/cache/paxage/objects/sha256'
+            objects.mkdir(parents=True, mode=0o700)
+            (objects / ('0' * 64)).write_bytes(b'x')
+        if kernel == 'there':
+            (root / 'usr/lib/pax/kernel').mkdir(parents=True)
+        before = reset_tree(root)
+        p = verb('verify', root, place=ADMITTED)
+        said = {'idle': p.returncode == 0 and p.stdout == 'verify ok\n',
+                'never': p.returncode == 1 and 'no-state' in p.stderr,
+                'blocked': p.returncode == 1 and ('state-lost' in p.stderr or 'package-state-invalid' in p.stderr)}
+        check(said[answer] and reset_tree(root) == before, f'evidence-packages-{name}', f'want {answer}; {describe(p)}')
+        asked += 1
+    check(asked == 14, 'evidence-packages-all', f'{asked}')
+
+
 @row('reserved-plan')
 def reserved_plan(r):
     names = ('target-lock', 'target-lock.new', 'package-state', 'package-state.new')
