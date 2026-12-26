@@ -359,6 +359,37 @@ def targets_768(e):
     ct.check(names == ['b000', f'b{TARGET_PACKAGES - 1:03d}'], 'bound-targets-768', f'installed={names}')
 
 
+@row('bound-installed-257')
+def installed_257(e):
+    """A root's record holds 256 installed packages. One more refuses by name before anything is written, whether asked for
+    alone or in a set, and the root goes on working: a client must never write a record it cannot read back."""
+    d = ct.fixture_dir(WORK / 'installed')
+    ct.fixture_dir(d / 'packages')
+    repo = ct.Repo(d)
+    repo.setup()
+    first = [ct.simple(f'm{i:03d}', requires=[ct.dep(f'm{j:03d}') for j in range(i + 1, min(i + 32, 256))] if i % 32 == 0
+                       else []) for i in range(256)]
+    repo.publish(first)
+    root = WORK / 'installed-root'
+    root.mkdir(mode=0o755)
+    ct.ok(ct.pxg('init', '--root', root, '--repo', repo.url, '--pinned-root', repo.pinned, '--arch', ARCH, '--slot', SLOT,
+                 '--now', NOW, timeout=600), 'bound-installed-257-init')
+    ct.ok(ct.pxg('install', '--root', root, *[f'm{i:03d}' for i in range(0, 256, 32)], '--now', NOW, timeout=600),
+          'bound-installed-256')
+    repo.publish([ct.simple('z0'), ct.simple('z1')])
+    before = ct.tree_digest(root)
+    for names in ['z0'], ['z0', 'z1'], ['z0', '--dry-run']:
+        p = ct.pxg('install', '--root', root, *names, '--now', NOW, timeout=600)
+        many = 258 if 'z1' in names else 257
+        ct.refused(p, f"bound-installed-{'-'.join(names).strip('-')}", 1,
+                   f'paxage: installed-limit: {many} packages would be installed, and the record of a root holds 256')
+    ct.check(ct.tree_digest(root) == before, 'bound-installed-257-no-writes')
+    ct.ok(ct.pxg('verify', '--root', root, timeout=600), 'bound-installed-257-verify')
+    ct.ok(ct.pxg('remove', '--root', root, 'm000', timeout=600), 'bound-installed-257-remove')
+    ct.ok(ct.pxg('install', '--root', root, 'z0', '--now', NOW, timeout=600), 'bound-installed-257-room')
+    ct.check(len((ct.status(root) or {}).get('packages', [])) == 256, 'bound-installed-257-count')
+
+
 @row('bound-publish-257-refused')
 def publish_257(e):
     b = e.big()
