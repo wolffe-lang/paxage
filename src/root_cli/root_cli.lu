@@ -47,6 +47,7 @@ struct Opts {
     yes: bool,
     as_json: bool,
     unowned: bool,
+    budget: int,
     names: List[str],
     error: str,
 }
@@ -65,6 +66,7 @@ fn parse(a: List[str]) -> Opts {
         yes: false,
         as_json: false,
         unowned: false,
+        budget: 0,
         names: List[str](),
         error: "",
     }
@@ -113,6 +115,12 @@ fn parse(a: List[str]) -> Opts {
                 o.now = v
             } else if f == "--tls-roots" && o.tls_roots == "" {
                 o.tls_roots = v
+            } else if f == "--budget" && o.budget == 0 {
+                o.budget = v.to_int() else -1
+                if o.budget < 1 || "{o.budget}" != v {
+                    o.error = "--budget takes a whole number above 0"
+                    return o
+                }
             } else {
                 o.error = "unknown or repeated option {f}"
                 return o
@@ -131,7 +139,7 @@ fn parse(a: List[str]) -> Opts {
 fn usage(message: str) -> int {
     eprint("paxage: {message}")
     eprint(
-        "Usage: paxage (pxg) init --root DIR --repo URL --pinned-root FILE --arch A --slot S [--now UTC] | install --root DIR SPEC... [--tls-roots FILE] [--now UTC] [--dry-run] | remove --root DIR NAME... [--purge] [--dry-run] | upgrade --root DIR [--tls-roots FILE] [--now UTC] [--dry-run] | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR [--unowned] | rescue --root DIR | trust reset --root DIR --pinned-root FILE [--now UTC]",
+        "Usage: paxage (pxg) init --root DIR --repo URL --pinned-root FILE --arch A --slot S [--now UTC] | install --root DIR SPEC... [--tls-roots FILE] [--now UTC] [--budget N] [--dry-run] | remove --root DIR NAME... [--purge] [--dry-run] | upgrade --root DIR [--tls-roots FILE] [--now UTC] [--budget N] [--dry-run] | autoremove --root DIR [--yes] | status --root DIR [--json] | verify --root DIR [--unowned] | rescue --root DIR | trust reset --root DIR --pinned-root FILE [--now UTC]",
     )
     2
 }
@@ -631,14 +639,20 @@ struct Universe {
     pkgs: List[txn.Pkg],
     entries: List[meta.Entry],
     ignored: List[Ignored],
+    budget: int,
     error: str,
 }
+
+/// The search nodes a plan may take unless --budget says otherwise. It bounds time, not a count of packages: a search
+/// this long takes seconds, and some requests would take for ever without a bound.
+const SEARCH_BUDGET: int = 1000000
 
 fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
     var u = Universe {
         pkgs: List[txn.Pkg](),
         entries: List[meta.Entry](),
         ignored: List[Ignored](),
+        budget: SEARCH_BUDGET,
         error: "",
     }
     let c = o.c
@@ -791,12 +805,6 @@ fn unreadable(o: Open, u: Universe, n: model.Need) -> bool {
     false
 }
 
-/// Can p stand in for the installed q: another version in q's slot, or a package replacing q?
-fn stands_in(p: model.Package, q: model.Package) -> bool {
-    if p.name == q.name && p.arch == q.arch && p.slot == q.slot { return true }
-    replaces(p, q)
-}
-
 /// Does p name the installed q in its replaces, with a range that admits q's version?
 fn replaces(p: model.Package, q: model.Package) -> bool {
     for r in p.replaces {
@@ -832,44 +840,6 @@ fn candidate_allowed(p: model.Package, installed: List[txn.Pkg], wants: List[mod
     true
 }
 
-/// The packages the solver can choose from (FORMAT F3), as indices into all: eligible candidates
-/// meeting a want, installed packages and those standing in for one, then eligible requirements.
-fn closure(all: List[txn.Pkg], installed: List[txn.Pkg], wants: List[model.Need]) -> List[int] {
-    var allowed = List[bool]()
-    var inside = List[bool]()
-    for i in 0..all.len {
-        let eligible = candidate_allowed(all[i].model, installed, wants)
-        (mut allowed).push(eligible)
-        if !eligible { (mut inside).push(false); continue }
-        var start = false
-        for w in 0..wants.len { if provides(all[i].model, wants[w]) { start = true } }
-        for q in 0..installed.len {
-            if stands_in(all[i].model, installed[q].model) { start = true }
-        }
-        (mut inside).push(start)
-    }
-    var grew = true
-    while grew {
-        grew = false
-        for i in 0..all.len {
-            if !inside[i] { continue }
-            for r in 0..all[i].model.requires.len {
-                for j in 0..all.len {
-                    if allowed[j] &&
-                        !inside[j] &&
-                        provides(all[j].model, all[i].model.requires[r]) {
-                        inside[j] = true
-                        grew = true
-                    }
-                }
-            }
-        }
-    }
-    var kept = List[int]()
-    for i in 0..all.len { if inside[i] { (mut kept).push(i) } }
-    kept
-}
-
 fn resolve(
     o: Open,
     u: Universe,
@@ -878,32 +848,37 @@ fn resolve(
     holds: List[str],
 ) -> Chosen {
     var out = Chosen { pkgs: List[txn.Pkg](), code: 0, error: "" }
-    var all = copy u.pkgs
-    for p in o.pkgs {
-        var seen = false
-        for q in all {
-            if q.digest == p.digest ||
-                q.name == p.name && q.version == p.version && q.arch == p.arch && q.slot == p.slot {
-                seen = true
-            }
-        }
-        if !seen { (mut all).push(copy p) }
-    }
-    let kept = closure(all, o.pkgs, wants)
-    if kept.len > 64 {
-        out.code = 1
-        out.error = "snapshot-limit"
-        return out
-    }
+    // Every eligible version (FORMAT F3) goes to the solver. from[k] is package k's place in the repository's
+    // packages, or, counted on from their end, in the installed ones it does not list any more.
+    var from = List[int]()
     var s = model.Snapshot {
         packages: List[model.Package](),
         installed: List[str](),
         holds: copy holds,
         arch: o.g.arch,
         slot: o.g.slot,
-        budget: 1000000,
+        budget: u.budget,
     }
-    for i in kept { (mut s.packages).push(copy all[i].model) }
+    for i in 0..u.pkgs.len {
+        if !candidate_allowed(u.pkgs[i].model, o.pkgs, wants) { continue }
+        (mut from).push(i)
+        (mut s.packages).push(copy u.pkgs[i].model)
+    }
+    for i in 0..o.pkgs.len {
+        var seen = false
+        for q in u.pkgs {
+            if q.digest == o.pkgs[i].digest ||
+                q.name == o.pkgs[i].name &&
+                    q.version == o.pkgs[i].version &&
+                    q.arch == o.pkgs[i].arch &&
+                    q.slot == o.pkgs[i].slot {
+                seen = true
+            }
+        }
+        if seen { continue }
+        (mut from).push(u.pkgs.len + i)
+        (mut s.packages).push(copy o.pkgs[i].model)
+    }
     for p in o.pkgs { (mut s.installed).push(model.id(p.model)) }
     let plan = solver.resolve(s, wants)
     if plan.status == "unsatisfiable" {
@@ -913,7 +888,7 @@ fn resolve(
     }
     if plan.status == "budget-exceeded" {
         out.code = 4
-        out.error = "budget-exceeded: {plan.explanation}"
+        out.error = "budget-exceeded: {plan.explanation}; to search further, repeat it with --budget N, N above {u.budget}"
         return out
     }
     let checked = checker.check(s, wants, plan.selected)
@@ -923,7 +898,8 @@ fn resolve(
         return out
     }
     for i in plan.selected {
-        var p = copy all[kept[i]]
+        let at = from[i]
+        var p = if at < u.pkgs.len { copy u.pkgs[at] } else { copy o.pkgs[at - u.pkgs.len] }
         p.reason = "dependency"
         for n in explicit { if n == p.name { p.reason = "explicit" } }
         (mut out.pkgs).push(p)
@@ -1173,7 +1149,8 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         }
         r = transport.named(o.g.repository, roots_of(opts), now, k)
         if r.error != "" { return finish_open(o, 1, r.error) }
-        let u = universe(o, now, mut r)
+        var u = universe(o, now, mut r)
+        if opts.budget > 0 { u.budget = opts.budget }
         if u.error != "" { return finish_open(o, 1, u.error) }
         for g in u.ignored { print("ignored {g.name} {g.version}: needs {g.needs}") }
         entries = copy u.entries
@@ -1892,6 +1869,9 @@ pub fn run_with(a: List[str], fp: failpoint.Fail, k: transport.Knobs) -> int {
         return reset_trust(opts, fp, k)
     }
     if opts.unowned && verb != "verify" { return usage("--unowned is only for verify") }
+    if opts.budget != 0 && verb != "install" && verb != "upgrade" {
+        return usage("--budget is only for install and upgrade")
+    }
     if verb == "init" { return init(opts, fp, k) }
     if verb == "status" { return status(opts) }
     if verb == "verify" { return verify(opts) }
