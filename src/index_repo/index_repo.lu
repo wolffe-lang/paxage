@@ -11,6 +11,7 @@ use trust_io as io
 use trust_json as json
 use trust_metadata as meta
 use trust_package as package
+use version
 
 /// A targets list as published: its version, its plain entries, those as canonical bytes, and its index.
 pub struct Listed {
@@ -212,11 +213,34 @@ pub struct Checked {
 
 fn target(name: str, v: str, suffix: str, f: index.File) -> str { "{f.sha256}.{name}-{v}.{suffix}" }
 
-/// Whether the docroot has the files of an added version, and its manifest says what the index says.
+/// Whether the index of a list says that this payload has been removed.
+pub fn payload_removed(repo: str, list: Listed, e: meta.Entry) -> bool {
+    if e.kind != "payload" || list.error != "" || list.top.height == 0 { return false }
+    let got = lookup(repo, list.top, ["package", e.name, e.arch])
+    for x in got.entry {
+        if x.key[4] == e.package_version && x.payload.sha256 == e.digest && x.removed != "" {
+            return true
+        }
+    }
+    false
+}
+
+/// What the index lists of one version, once for each architecture and slot, each with its own key.
+pub struct Matches { entries: List[index.Entry], error: str }
+
+/// Finds a version of a name.
+pub fn versions(repo: str, list: Listed, name: str, v: str) -> Matches {
+    let got = lookup(repo, list.top, ["package", name])
+    var out = Matches { entries: List[index.Entry](), error: copy got.error }
+    for e in got.entry { if version.compare(e.key[4], v) == 0 { (mut out.entries).push(copy e) } }
+    out
+}
+
+/// Whether the docroot has the files of a version, and its manifest says what the index says. Of a removed version the
+/// payload may be gone and nothing else: older clients read the manifest and the build record of all they are shown.
 fn sound(repo: str, new: Listed, e: index.Entry) -> str {
     let name = e.key[1]
     let v = e.key[4]
-    if e.removed != "" { return "" }
     var files = List[meta.Entry]()
     for kind in ["manifest", "payload", "buildinfo", "site-data"] {
         var f = copy e.manifest
@@ -225,6 +249,20 @@ fn sound(repo: str, new: Listed, e: index.Entry) -> str {
         if kind == "buildinfo" { f = copy e.buildinfo }
         if kind == "site-data" { f = copy e.site_data }
         if f.length < 0 { continue }
+        if kind == "payload" && e.removed != "" {
+            // known() needs its entry; the file itself is not looked for.
+            (mut files).push(meta.Entry {
+                path: "{name}-{v}.payload.tar",
+                digest: copy f.sha256,
+                length: f.length,
+                version: 0,
+                name,
+                package_version: v,
+                arch: copy e.key[2],
+                kind: "payload",
+            })
+            continue
+        }
         let m = cache.measure("{repo}/targets/{target(name, v, suffix, f)}", f.length)
         if m.error != "" || m.length != f.length || m.digest != f.sha256 {
             return "commit-dangling {name} {v}"
@@ -291,6 +329,10 @@ pub fn follows(repo: str, old: Listed, new: Listed) -> Checked {
             if c.entry.withdrawn != "" { mark = "withdrawn: {c.entry.withdrawn}" }
             if c.entry.removed != "" { mark = "removed: {c.entry.removed}" }
             (mut out.lines).push("marked {title(c.entry.key)} {mark}")
+            if c.entry.key[0] != "package" { continue }
+            // A payload that is listed again must be there again.
+            let error = sound(repo, new, c.entry)
+            if error != "" { out.error = error; return out }
             continue
         }
         if c.entry.key[0] != "package" { continue }
