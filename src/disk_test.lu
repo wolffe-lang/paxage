@@ -1,0 +1,48 @@
+//! The disk proof's measurements against every real partition of the machine this runs on. A test directory can stand in
+//! for a disk everywhere else, so nothing else would notice that the kernel's own files are not read.
+
+use admission
+use intent
+use std.str as text
+
+/// One number of the kernel's, read without any of the proof's code; -1 when there is none.
+fn said(path: str) -> int {
+    let whole = fs_read_text(path) else |_| { return -1 }
+    intent.decimal(text.trim(whole))
+}
+
+fn main() -> int {
+    if !fs_is_dir("/sys/block") {
+        print("  skipped disk-measured: this system has no /sys/block")
+        return 0
+    }
+    var asked = 0
+    var wrong = 0
+    let disks = fs_read_dir("/sys/block") else |_| { List[str]() }
+    for disk in disks {
+        let sys = "/sys/block/{disk}"
+        let parts = fs_read_dir(sys) else |_| { List[str]() }
+        for part in parts {
+            if !part.starts_with(disk) || !fs_exists("{sys}/{part}/partition") { continue }
+            asked += 1
+            let e = admission.measured(sys, part)
+            let same = e.error == "" &&
+                e.disk == said("{sys}/size") &&
+                e.start == said("{sys}/{part}/start") &&
+                e.size == said("{sys}/{part}/size")
+            if !same {
+                wrong += 1
+                eprint(
+                    "FAIL disk-measured {part}: {e.error} disk={e.disk} start={e.start} size={e.size}",
+                )
+            }
+        }
+    }
+    if wrong > 0 { return 1 }
+    if asked == 0 {
+        print("  skipped disk-measured: no disk here has a partition")
+        return 0
+    }
+    print("PASS disk-measured partitions={asked}")
+    0
+}

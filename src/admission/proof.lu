@@ -69,6 +69,15 @@ fn table_copy(fd: int, head: target_lock.Header) -> target_lock.Gpt {
     target_lock.entries(head, piece(fd, head.array * 512, head.count * 128))
 }
 
+/// What the kernel says a disk and one of its partitions measure, in sectors.
+pub fn measured(sys: str, part: str) -> target_lock.Extent {
+    target_lock.extent(
+        io.read("{sys}/size", 64).bytes,
+        io.read("{sys}/{part}/start", 64).bytes,
+        io.read("{sys}/{part}/size", 64).bytes,
+    )
+}
+
 /// Prove which partition of which disk the held root is. The stand-in answers only for the test-only program.
 pub fn prove(r: walk.Root) -> Proof {
     if r.stand != "" { return Proof { id: r.stand, facts: r.stand, error: "" } }
@@ -95,11 +104,7 @@ pub fn prove(r: walk.Root) -> Proof {
         return unproven("{part} is not the second partition of {disk}")
     }
     let sys = "/sys/block/{disk}"
-    let e = target_lock.extent(
-        io.read("{sys}/size", 64).bytes,
-        io.read("{sys}/{part}/start", 64).bytes,
-        io.read("{sys}/{part}/size", 64).bytes,
-    )
+    let e = measured(sys, part)
     if e.error != "" { return unproven("the sizes of {part} do not fit {disk}") }
     let node = fs_lstat("/dev/{part}") else |_| { return unproven("/dev/{part}") }
     if node[0] != 7 || qualify.number(node[11]) != number { return unproven("/dev/{part}") }
