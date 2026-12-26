@@ -154,7 +154,7 @@ fn marker() -> bool {
 }
 
 fn evidence() -> bool {
-    let rows = cases(["evidence"], 10)
+    let rows = cases(["shared/evidence"], 10)
     var bad = 0
     for r in rows {
         let look = target_lock.Look {
@@ -177,7 +177,7 @@ fn evidence() -> bool {
 }
 
 fn states() -> bool {
-    let rows = cases(["shared/states", "more-states"], 8)
+    let rows = cases(["shared/states", "shared/more-states"], 8)
     var bad = 0
     for r in rows {
         let got = target_lock.state(target_lock.Names {
@@ -253,7 +253,7 @@ fn tables() -> bool {
 }
 
 fn records() -> bool {
-    let rows = cases(["records"], 6)
+    let rows = cases(["shared/records"], 6)
     var bad = 0
     for r in rows {
         let error = db.record(filled(r[3], r[2]), filled(r[5], r[4]))
