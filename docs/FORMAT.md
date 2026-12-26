@@ -55,27 +55,19 @@ Names, architectures and ABI slots match `[a-z0-9][a-z0-9_+.-]*`, maximum 128
 bytes, excluding `.` and `..`. Licence is a nonempty descriptive string, at most
 4096 bytes. Version follows V1–V2. Invalid identity: `bad-identity`; invalid digest:
 `bad-digest`. Comparator-equal versions in the same snapshot slot reject even
-when spelling differs. Maximum snapshot packages: 64 (`snapshot-limit`).
+when spelling differs.
 
-install and upgrade do not hand the solver every trusted package. They hand it the
-closure: eligible packages that can meet a request, every installed package and
-eligible packages that can stand in for one (another version in its slot, or a
-package that replaces it), and then eligible packages meeting a requirement of a
-package already in it. A version older than an installed package of the same name,
-architecture and slot is ineligible unless a direct versioned request for that
-name matches the older version and excludes the installed version. For example,
-`install foo=1-1` or `install 'foo<2-1'` can downgrade an installed `foo 2-1`;
-`install foo`, `install 'foo>=1-1'`, a dependency edge or a request for a differently
-named provided capability cannot authorize that downgrade. The eligibility rule
-applies at every step of closure expansion, not just its initial set. Thus an
-incompatible dependency refuses `unsatisfiable` instead of implicitly downgrading.
-The plan is the one the whole eligible set would give. If the closure passes 64 packages, install and
-upgrade refuse `snapshot-limit` and change nothing. An installed generation record
-holds at most 256 packages (`database-invalid snapshot-limit`), so a root can hold
-more packages than one install may hand the solver: on such a root `status`,
-`verify`, `remove`, `autoremove` and `rescue` still work, while install and upgrade
-refuse until the closure is back within 64. Raising 64 is a later change; it needs
-the solver's and the planner's memory measured at the larger size first.
+install and upgrade hand the solver every eligible package: each version the trusted
+repository lists, and each installed one it does not list any more. A version older than
+an installed package of the same name, architecture and slot is ineligible unless a direct
+versioned request for that name matches the older version and excludes the installed
+version. For example, `install foo=1-1` or `install 'foo<2-1'` can downgrade an installed
+`foo 2-1`; `install foo`, `install 'foo>=1-1'`, a dependency edge or a request for a
+differently named provided capability cannot authorize that downgrade. Thus an
+incompatible dependency refuses `unsatisfiable` instead of implicitly downgrading. No
+number of packages or versions is refused: the search is bounded by its work alone (SOLVER
+S2). An installed generation record holds at most 256 packages (`database-invalid
+snapshot-limit`).
 
 A signed manifest this client cannot read does not stop install or upgrade for the
 rest of the repository. A manifest whose `schema` is an integer above 1, or whose
