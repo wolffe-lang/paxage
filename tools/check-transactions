@@ -465,13 +465,13 @@ def raise_setup(row, what, p):
 
 
 def status(root):
+    """What status says, or None unless it exits 1 exactly when work is pending and 0 otherwise."""
     p = pxg('status', '--root', root, '--json')
-    if p.returncode != 0:
-        return None
     try:
-        return json.loads(p.stdout)
+        said = json.loads(p.stdout)
     except ValueError:
         return None
+    return said if p.returncode == int(said.get('pending') != '') else None
 
 
 def installed(root):
@@ -2457,6 +2457,31 @@ def rescue_entry(r):
     refused(pxg('rescue', '--root', bad), 'rescue-malformed-intent', 9, 'rescue-malformed-intent')
 
 
+@row('status-exit')
+def status_exit(r):
+    # Work that was cut stops every change until rescue has run, so status exits 1 and still says everything it knows.
+    root = r.ready('status-exit', 'alpha')
+    ok(pxg('status', '--root', root), 'status-exit-idle')
+    p = pxg('install', '--root', root, 'lone', '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
+    check(p.returncode == CRASH_EXIT, 'status-exit-setup', describe(p))
+    before = tree_digest(root)
+    p = pxg('status', '--root', root)
+    lines = p.stdout.splitlines()
+    check(p.returncode == 1 and p.stderr == '' and 'recovery-needed t2' in lines and 'installed alpha 1-1 explicit' in lines,
+          'status-exit-pending', describe(p))
+    p = pxg('status', '--root', root, '--json')
+    check(p.returncode == 1 and p.stderr == '' and json.loads(p.stdout)['pending'] == 't2', 'status-exit-pending-json', describe(p))
+    check(tree_digest(root) == before, 'status-exit-no-writes')
+    ok(pxg('rescue', '--root', root), 'status-exit-rescue', last='rescue: finished t2')
+    ok(pxg('status', '--root', root), 'status-exit-rescued')
+    # On a plain directory it takes no lock, so it also meets the work of an install that is still running.
+    proc, fifo = stopped(root, 'intent', '', 'install', 'gamma', '--now', NOW)
+    p = pxg('status', '--root', root)
+    check(p.returncode == 1 and 'recovery-needed t3' in p.stdout, 'status-exit-beside-install', describe(p))
+    ok(resume(proc, fifo), 'status-exit-install')
+    ok(pxg('status', '--root', root), 'status-exit-installed')
+
+
 @row('race-ancestors')
 def races(r):
     if not FPBIN.exists():
@@ -2997,6 +3022,8 @@ def target_raw_name(r):
         return
     refused(pxg('verify', '--root', root), 'target-raw-name-verify', 8, 'recovery-needed')
     refused(pxg('install', '--root', root, 'lone', '--now', NOW), 'target-raw-name-install', 8, 'recovery-needed')
+    p = pxg('status', '--root', root)
+    check(p.returncode == 1 and 'recovery-needed (1 not UTF-8)' in p.stdout, 'target-raw-name-status', describe(p))
     refused(pxg('rescue', '--root', root), 'target-raw-name-rescue', 9, 'rescue-ambiguous-generation')
     os.rmdir(stray)
     ok(pxg('verify', '--root', root), 'target-raw-name-gone', last='verify ok')
@@ -3017,7 +3044,7 @@ def target_mounted_rescue(r):
         mark(root)
         refused(verb('verify', root, place=ADMITTED), f'target-mounted-rescue-{point}-verify', 8, 'recovery-needed')
         p = verb('status', root, place=ADMITTED)
-        check(p.returncode == 0 and 'recovery-needed t2' in p.stdout, f'target-mounted-rescue-{point}-status', describe(p))
+        check(p.returncode == 1 and 'recovery-needed t2' in p.stdout, f'target-mounted-rescue-{point}-status', describe(p))
         # The lock files change after admission: nothing is written.
         proc, fifo = stopped(root, 'read', ADMITTED, 'rescue')
         os.chmod(root / WITNESS, 0o600)
@@ -3313,9 +3340,9 @@ def evidence_damaged(r):
         before = reset_tree(root)
         for place in (RECORDED, LIVE):
             kind = 'running' if place == LIVE else 'mounted'
-            for name in ('status', 'rescue'):
+            for name, code in (('status', 1), ('rescue', 0)):
                 p = running(name, root, place=place, env=env)
-                check(p.returncode == 0 and p.stderr == DAMAGED, f'evidence-damaged-{label}-{kind}-{name}', describe(p))
+                check(p.returncode == code and p.stderr == DAMAGED, f'evidence-damaged-{label}-{kind}-{name}', describe(p))
             p = running('verify', root, place=place, env=env)
             refused(p, f'evidence-damaged-{label}-{kind}-verify', 1, 'package-state-invalid')
         for name, args in CHANGES.items():
@@ -3325,9 +3352,11 @@ def evidence_damaged(r):
     root = r.copy(base, 'evidence-damaged-work')
     p = running('install', root, 'gamma', env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
     check(p.returncode == CRASH_EXIT, 'evidence-damaged-work-setup', describe(p))
+    p = running('status', root)
+    check(p.returncode == 1 and 'recovery-needed t2' in p.stdout and p.stderr == '', 'evidence-work-status', describe(p))
     DAMAGE['bytes'](root / EVIDENCE)
     p = running('status', root, '--json')
-    check(p.returncode == 0 and json.loads(p.stdout)['pending'] == 't2' and p.stderr == DAMAGED,
+    check(p.returncode == 1 and json.loads(p.stdout)['pending'] == 't2' and p.stderr == DAMAGED,
           'evidence-damaged-work-status', describe(p))
     p = running('rescue', root, place=f'{ADMITTED} phase=recovering')
     check(p.returncode == 0 and p.stdout == 'rescue: finished t2\n' and p.stderr == DAMAGED, 'evidence-damaged-work', describe(p))
