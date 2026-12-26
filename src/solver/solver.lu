@@ -370,7 +370,7 @@ fn untried(
 }
 
 // kind: 1 hold, 2 want, 3 dependency, 4 installed. A failed node leaves in blame[depth] the choices that made it fail:
-// the owner of the dependency it could not meet, the choices its candidates clash with, and what its children blame.
+// the one whose dependency it could not meet, the choices its candidates clash with, and what its children blame.
 // While none of a later choice's failures blame an earlier one, other versions of that one cannot help, and the search
 // goes straight back to one that can. It skips only subtrees without a plan, so the first plan found is the same one.
 fn walk(
