@@ -4,8 +4,10 @@
 //! - `apply DIR INDEX CHANGES OUT`: INDEX is a file with the index field alone in an object, or `{}`; each line of
 //!   CHANGES is an entry. Writes the pages that are not there and the new field to OUT, and prints how many it wrote.
 //! - `diff DIR OLD NEW`: prints the kind and the key of each difference, and then `read=N`.
+//! - `field ENTRY NAME VALUE`: prints the entry in the file ENTRY with that field of its value set, or without it when VALUE
+//!   is `-`.
 //!
-//! Either prints `refused CODE` instead, exit 1.
+//! Each prints `refused CODE` instead, exit 1.
 
 use index_tree
 use package_index
@@ -46,6 +48,15 @@ fn apply(a: List[str]) -> int {
 fn main() -> int {
     let a = env_args()
     if a.len == 5 && a[0] == "apply" { return apply(a) }
+    if a.len == 4 && a[0] == "field" {
+        let input = io.read(a[1], 65536)
+        var value = copy a[3]
+        if value == "-" { value = "" }
+        let i = index_tree.with_field(str_from_utf8(input.bytes) else "", a[2], value)
+        if i.text == "" { print("refused field"); return 1 }
+        print(i.text)
+        return 0
+    }
     if a.len != 4 || a[0] != "diff" { return 2 }
     let r = index_tree.diff(a[1], top(a[2]), top(a[3]))
     if r.error != "" { print("refused {r.error}"); return 1 }

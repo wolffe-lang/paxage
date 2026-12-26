@@ -283,6 +283,61 @@ pub fn apply(dir: str, old: index.Top, items: List[Item]) -> Tree {
     out
 }
 
+/// An entry's own bytes, empty when there is none; the refusal when a page on the way is not sound.
+pub struct Raw { text: str, error: str }
+
+/// Finds an entry as it stands in the tree, so that a change to one field keeps every other, known or not.
+pub fn raw(dir: str, t: index.Top, key: List[str]) -> Raw {
+    var page = copy t.root
+    var height = t.height
+    var low = List[str]()
+    var high = List[str]()
+    while height > 0 {
+        let l = load(dir, page, height, low, high)
+        if l.s.error != "" { return Raw { text: "", error: l.s.error } }
+        var at = -1
+        for i in 0..l.s.keys.len { if index.compare(l.s.keys[i], key) <= 0 { at = i } }
+        if at < 0 { break }
+        if height == 1 {
+            if index.compare(l.s.keys[at], key) != 0 { break }
+            return Raw { text: span(l.bytes, l.s.d, l.s.nodes[at]), error: "" }
+        }
+        if at + 1 < l.s.keys.len { high = copy l.s.keys[at + 1] }
+        low = copy l.s.keys[at]
+        page = copy l.s.below[at]
+        height -= 1
+    }
+    Raw { text: "", error: "" }
+}
+
+/// The entry with one text field of its value set, or taken away when `value` is empty. The rest stays byte for byte. An
+/// empty text when the field cannot be written.
+pub fn with_field(entry: str, name: str, value: str) -> Item {
+    let bytes = entry.bytes()
+    let d = json.parse(bytes)
+    let key = index.key(d, json.field(d, 0, "key"))
+    let quoted = writer.quote(value)
+    if value != "" && quoted == "" { return Item { key, text: "" } }
+    var fields = ""
+    var placed = value == ""
+    for f in json.children(d, json.field(d, 0, "value")) {
+        let own = d.nodes[f].key
+        if !placed && json.before(name, own) {
+            if fields != "" { fields += "," }
+            fields += "{writer.quote(name)}:{quoted}"
+            placed = true
+        }
+        if own == name { continue }
+        if fields != "" { fields += "," }
+        fields += "{writer.quote(own)}:{span(bytes, d, f)}"
+    }
+    if !placed {
+        if fields != "" { fields += "," }
+        fields += "{writer.quote(name)}:{quoted}"
+    }
+    Item { text: "{{\"key\":{key_text(key)},\"value\":{{{fields}}}}}", key }
+}
+
 /// The signed list's index field, canonical.
 pub fn field(t: index.Top) -> str {
     let root = "{{\"length\":{t.root.length},\"sha256\":\"{t.root.sha256}\"}}"

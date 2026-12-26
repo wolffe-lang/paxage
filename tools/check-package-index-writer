@@ -241,6 +241,30 @@ def diffs(name, work, a):
     check(len(said) == len(old) and {s[0] for s in said} == {'added'}, f'{name}-from-none')
 
 
+@row('index-field')
+def one_field(name, work, a):
+    """A mark on an entry: that field and no other, also beside fields a later program may have put there."""
+    base = {'key': ['package', 'a', 'x86_64', 'default', '1-1'],
+            'value': {'files': {'manifest': {'length': 1, 'sha256': '1' * 64}}, 'features': [], 'schema': 1}}
+    wrong, n = [], 0
+    for more in ({}, {'aaa': 'first'}, {'zzz': {'b': [1, 'two'], 'a': None}}, {'s': '\\"', 'tzz': 'x', 'withdrawnx': 'y'},
+                 {'withdrawn': 'Before.'}, {'removed': 'Gone.', 'withdrawn': 'Before.'}):
+        entry = {'key': base['key'], 'value': {**base['value'], **more}}
+        path = work / 'entry.json'
+        path.write_bytes(gi.canonical(entry))
+        for field in 'withdrawn', 'removed':
+            for value in 'It says "no" to a\\b, \u00e9\u00e8.', 'x', '-':
+                want = copy.deepcopy(entry)
+                want['value'].pop(field, None)
+                if value != '-':
+                    want['value'][field] = value
+                code, said = probe('field', path, field, value)
+                n += 1
+                if code or said != [gi.canonical(want).decode()]:
+                    wrong.append((more, field, value, said))
+    check(n == 36 and not wrong, name, str(wrong[:2]))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--rows', default='')
