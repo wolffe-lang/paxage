@@ -184,10 +184,17 @@ attached, then placed.
 - `repo draft-index --repo file:///STAGE --previous TARGETS --version N --expires UTC --manifest FILE...
   --buildinfo FILE... [--site-data FILE...] --out FILE` writes the next list from the last signed one, with a
   package index ([Trust](TRUST.md) T22 to T24). The batch is staged as by `draft-targets`; only the pages on its
-  way are read, and new ones are written to `STAGE/index`. The plain list stays as it is. When TARGETS has no
+  way are read, and new ones are written to `STAGE/index`. The plain list stays as it is, except that
+  `--plain NAME`, which may be repeated, puts the batch's versions of NAME into it too. When TARGETS has no
   index yet, everything it lists goes into the first one. TARGETS must carry a sound signature under the newest
-  root in STAGE. It prints `added NAME VERSION` for each version, then `index added N changed 0 dropped 0
-  versions V new-pages P`. The comparison of T24 is made before FILE is written.
+  root in STAGE. It prints `added NAME VERSION` for each version, then `index added N marked M changed 0
+  dropped 0 versions V new-pages P`. The comparison of T24 is made before FILE is written.
+- `repo draft-mark --repo file:///STAGE --previous TARGETS --version N --expires UTC --package NAME=VERSION
+  [--arch ARCH] [--slot SLOT] (--withdrawn REASON | --removed REASON | --lift withdrawn | --lift removed)
+  --out FILE` writes the next list from the last signed one with that one mark changed, and prints
+  `marked NAME VERSION` with it. A version listed for several architectures or slots needs `--arch` and `--slot`,
+  or it refuses `mark-ambiguous`. A mark that is as asked already refuses `mark-unchanged`, a version that is not
+  listed `not-listed`, a list without an index `mark-no-index`.
 - `repo draft-snapshot --repo file:///DOCROOT --version N --targets-version M --expires UTC --out FILE` and
   `repo draft-timestamp ... --version N --snapshot-version S ...` write the canonical signed bytes of a
   snapshot or a timestamp that names the current file below it, after checking that file against the newest
