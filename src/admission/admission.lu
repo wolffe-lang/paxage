@@ -134,17 +134,14 @@ fn directory(r: walk.Root, i: walk.Ident, mut out: Look, mut text: List[str]) ->
         target.state = "bad"
         return target
     }
+    // Another version may have other files: only its marker is this one's to judge.
+    if marker.error == "version" { target.state = "version"; return target }
     let lock = file(r, d, "lock", 384)
     (mut text).push(lock.line)
     if lock.state != "sound" || lock.bytes.len != 0 {
         close_file(lock)
         out.why = "/{LOCK}"
         target.state = if lock.state == "unknown" { "unknown" } else { "bad" }
-        return target
-    }
-    if marker.error == "version" {
-        close_file(lock)
-        target.state = "version"
         return target
     }
     out.id = marker.id
