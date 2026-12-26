@@ -6,6 +6,7 @@
 use walk
 use live as gate
 use admission
+use reserved
 use txn
 use literal
 use staging
@@ -218,6 +219,22 @@ fn denied(c: txn.Ctx) -> int {
     1
 }
 
+/// Why an installed system without a state directory is not a new one, or "".
+fn lost_state(c: txn.Ctx) -> str {
+    let trace = admission.state_trace(c.root)
+    if trace == "" { return "" }
+    "state-lost: {txn.state()} is missing, and {trace} says that packages were set up here"
+}
+
+/// Say that the record of package set-up is damaged, wherever a command goes on in spite of it.
+fn warn_damaged() {
+    eprint("warning: package-state-invalid {admission.path()}")
+    eprint("warning: package and boot updates are refused until it is repaired")
+}
+
+/// Whether an installed system's record of package set-up is damaged.
+fn damaged(c: txn.Ctx) -> bool { c.root.marked && admission.record_state(c.root) == "damaged" }
+
 /// Take the persistent lock inode: never created here, never followed, never waited for. On an installed system
 /// a reader shares it. It is the last lock, so the look that found the root's kind is made again under it.
 fn take_lock(c: txn.Ctx, verb: str) -> Open {
@@ -235,6 +252,10 @@ fn take_lock(c: txn.Ctx, verb: str) -> Open {
         out.code = 1
         if walk.missing(sd) {
             out.error = "no-state: {txn.state()} is not initialized"
+            if c.root.marked {
+                let lost = lost_state(c)
+                if lost != "" { out.error = lost }
+            }
         } else {
             out.error = sd.error
         }
@@ -576,6 +597,10 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place)
     if existing.kind != "absent" {
         return fail("state-exists: {txn.state()}")
     }
+    if c.root.marked {
+        let lost = lost_state(c)
+        if lost != "" { return fail(lost) }
+    }
     let input = io.read(o.pinned, 65536)
     if online {
         // Independent fingerprint of the complete image root, not its self-signature.
@@ -621,6 +646,14 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place)
     trust.repository = repo
     let e = enroll(c, db.empty(o.arch, o.slot, repo, ownership), trust)
     if e != "" { return fail("init: {e}") }
+    if c.root.marked {
+        let why = admission.write_record(c.root, c.fail)
+        if why != "" {
+            return fail(
+                "init: the package database is good, but {admission.path()} was not written ({why}); the next pxg rescue completes it",
+            )
+        }
+    }
     print("init ok")
     0
 }
@@ -1165,6 +1198,7 @@ fn mutate(
             "recovery-needed: {waiting} pending; run pxg rescue --root {c.root.path}",
         )
     }
+    if damaged(c) { return finish_open(o, 1, "package-state-invalid {admission.path()}") }
     let approved = gate.recheck(c.root, verb)
     if approved != "" { return finish_open(o, 1, approved) }
     let v = qualify.root(c.root.path)
@@ -1421,6 +1455,13 @@ fn mutate(
         let denied = package_policy(news)
         if denied != "" { return finish_open(o, 1, denied) }
     }
+    if verb == "install" || verb == "upgrade" {
+        for p in news {
+            for rec in p.recs {
+                if reserved.owned(rec.path) { return finish_open(o, 1, "reserved-path {rec.path}") }
+            }
+        }
+    }
     var plan = txn.plan(c, o.g, o.pkgs, news, purge)
     if plan.error != "" { return finish_open(o, 1, plan.error) }
     if c.root.running {
@@ -1525,6 +1566,7 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
         if o.g.error != "" { return finish_open(o, 1, o.g.error) }
     }
     let g = copy o.g
+    if damaged(c) { warn_damaged() }
     release(o)
     if opts.as_json {
         var s = "{{\"generation\":{g.generation},\"pending\":{quote(waiting)},\"ownership\":{quote(g.ownership)},\"packages\":["
@@ -1579,6 +1621,7 @@ fn verify(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     let pend = txn.pending(c)
     if pend.error != "" { return finish_open(o, 1, pend.error) }
     if pend.name != "" { return finish_open(o, 8, "recovery-needed: {pend.name} pending") }
+    if damaged(c) { return finish_open(o, 1, "package-state-invalid {admission.path()}") }
     load(mut o)
     if o.error != "" { return finish_open(o, o.code, o.error) }
     var drift = 0
@@ -1679,6 +1722,20 @@ fn unowned_rules(o: Open, patterns: List[unowned.Pattern]) -> unowned.Rules {
     }
     unowned.record(mut r, txn.state(), true)
     unowned.record(mut r, "var/cache/paxage", true)
+    // An admitted root's lock files are sound; the record counts only while it is. Their neighbours stay visible.
+    if o.c.root.marked {
+        for path in [
+            "var/lib/pax-update",
+            "var/lib/pax-update/lock",
+            "var/lib/pax-update/target",
+            "etc/pax-install/target-lock",
+        ] {
+            unowned.record(mut r, path, false)
+        }
+        if admission.record_state(o.c.root) == "good" {
+            unowned.record(mut r, admission.path(), false)
+        }
+    }
     r
 }
 
@@ -1742,6 +1799,23 @@ fn settle(o: Open, c: txn.Ctx, generation: int, line: str) -> int {
     let why = unsettled(c, generation)
     if why != "" { return finish_open(o, 9, why) }
     print(line)
+    rescued(o, c)
+}
+
+/// The end of every rescue that leaves nothing to recover. An installed system without a record of its package set-up
+/// gets one now; a damaged one is named and left for repair. Neither keeps a sound machine from starting.
+fn rescued(o: Open, c: txn.Ctx) -> int {
+    if !c.root.marked { return finish_open(o, 0, "") }
+    let found = admission.record_state(c.root)
+    if found == "damaged" { warn_damaged() }
+    if found == "missing" {
+        let moved = admission.still(c.root)
+        if moved != "" { return finish_open(o, 1, moved) }
+        let why = admission.write_record(c.root, c.fail)
+        if why != "" {
+            eprint("warning: package-state-missing {admission.path()} was not written: {why}")
+        }
+    }
     finish_open(o, 0, "")
 }
 
@@ -1770,11 +1844,18 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     var d = gate.reconcile(installed, file_sha, measured_kernel(c), record, present, attempts)
     if d.action == "none" {
         print("rescue: nothing to do")
-        return finish_open(o, 0, "")
+        return rescued(o, c)
     }
     if d.action != "reconcile" {
         print(gate.reconcile_line(d))
-        return finish_open(o, 0, "")
+        return rescued(o, c)
+    }
+    if damaged(c) {
+        // Begun work is finished whatever the record says; new work waits for its repair.
+        print(
+            "rescue: kernel not reconciled: package-state-invalid; it waits until that is repaired",
+        )
+        return rescued(o, c)
     }
     // The latest earlier generation whose pax-kernel has the running kernel.
     var earlier = txn.kernel_in(c, -1)
@@ -1795,14 +1876,14 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     if earlier.name == "" {
         d.action = "no-earlier-manifest"
         print(gate.reconcile_line(d))
-        return finish_open(o, 0, "")
+        return rescued(o, c)
     }
     let rel = "{txn.reserve()}/{earlier.digest}.payload"
     let (why, length, digest) = reserve_stages(c, rel, earlier)
     if why != "" {
         d.action = why
         print(gate.reconcile_line(d))
-        return finish_open(o, 0, "")
+        return rescued(o, c)
     }
     var back = copy earlier
     back.reason = reason
@@ -1842,7 +1923,7 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     }
     d.action = "transaction {denied}"
     print(gate.reconcile_line(d))
-    finish_open(o, 0, "")
+    rescued(o, c)
 }
 
 fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
@@ -1948,6 +2029,8 @@ pub fn run_with(
     }
     let opts = parse(args)
     if opts.error != "" { return usage(opts.error) }
+    let kept = reserved.refusal(opts.root)
+    if kept != "" { return fail(kept) }
     if verb == "trust" {
         if opts.names.len != 0 ||
             opts.repo != "" ||
