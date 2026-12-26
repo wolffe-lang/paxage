@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Publishing with a package index: `repo draft-index`, and what `repo commit` refuses (TRUST T24).
+
+A docroot is published step by step with throw-away OpenSSL keys, as the publisher does it. The index the client writes
+is compared with tools/generate-package-index, which reads the same packages by itself. Then lists that lose or change
+something are signed with the right keys and committed: each must be refused by name, and the docroot stay as it was.
+"""
+import copy
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / 'tools' / file))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+oc = load('openssl_ceremony', 'check-openssl-ceremony')
+fx = load('fetch_fixture', 'fetch-fixture')
+gi = load('generate_package_index', 'generate-package-index')
+ct = oc.ct
+BIN = ROOT / 'target/bin/paxage'
+WORK = ROOT / 'target/package-index-publish'
+ct.BIN, ct.WORK, ct.KEEP_GOING = BIN, WORK, True
+oc.BIN, oc.WORK = BIN, WORK
+check, refused, ok, pxg = oc.check, oc.refused, oc.ok, oc.pxg
+NOW, EXPIRES = ct.NOW, oc.EXPIRES
+
+
+def entries_of(docroot, targets):
+    """What the index must say about the plain entries `targets`, read here with a regular expression or two."""
+    versions = {}
+    for logical, t in targets.items():
+        c = t['custom']
+        versions.setdefault((c['name'], c['version'], c['architecture']), {})[c['kind']] = (logical, t)
+    out = []
+    for (name, version, arch), files in versions.items():
+        logical, t = files['manifest']
+        text = (docroot / 'targets' / f'{t["hashes"]["sha256"]}.{logical}').read_text()
+        slot = re.search(r'slot: "([^"]+)", license:', text)[1]
+        features = re.findall(r'"([^"]+)"', re.search(r'features: \[(.*?)\]', text)[1])
+        value = {'schema': 1, 'features': features,
+                 'files': {k: {'length': f['length'], 'sha256': f['hashes']['sha256']} for k, (_, f) in files.items()}}
+        out.append({'key': ['package', name, arch, slot, version], 'value': value})
+        for field, kind in (('provides', 'provides'), ('replaces', 'replaces')):
+            for other in re.findall(r'name: "([^"]+)"', re.search(field + r': \[(.*?)\], [a-z]+:', text)[1]):
+                out.append({'key': [kind, other, name], 'value': {}})
+    return out
+
+
+class Site:
+    def __init__(self):
+        self.keys = {n: oc.Key(n) for n in ('r1', 'r2', 'r3', 'tg', 'sn', 'ts')}
+        self.out, self.doc, self.n = WORK / 'out', WORK / 'doc', 0
+        self.out.mkdir()
+        self.doc.mkdir()
+        k = self.keys
+        signed = self.out / '1.root.signed'
+        pxg(*oc.root_args(1, [k['r1'], k['r2'], k['r3']], k['tg'], k['sn'], k['ts'], 2, signed))
+        self.root = self.out / '1.root.json'
+        oc.attach(signed, [(k['r1'], k['r1'].sign(signed)), (k['r2'], k['r2'].sign(signed))], self.root)
+        self.commit(self.root)
+
+    def commit(self, *files, doc=None):
+        args = ['repo', 'commit', '--repo', (doc or self.doc).as_uri(), '--now', NOW]
+        for f in files:
+            args += ['--add', f]
+        return pxg(*args)
+
+    def sign(self, role, signed, name):
+        out = self.out / f'{name}.json'
+        key = self.keys[{'targets': 'tg', 'snapshot': 'sn', 'timestamp': 'ts'}[role]]
+        oc.attach(signed, [(key, key.sign(signed))], out, root=self.root)
+        return out
+
+    def draft(self, verb, packages, version, previous=None, name=None):
+        out = self.out / f'{name or version}.targets.signed'
+        args = ['repo', verb, '--repo', self.doc.as_uri(), '--version', version, '--expires', EXPIRES, '--now', NOW]
+        for p in packages:
+            manifest, buildinfo = p.build(WORK / f'packages-{name or version}')
+            args += ['--manifest', manifest, '--buildinfo', buildinfo]
+        if previous:
+            args += ['--previous', previous]
+        return pxg(*args, '--out', out), out
+
+    def publish(self, targets):
+        """Commits a signed list, and the snapshot and timestamp that make it the one clients see."""
+        self.n = json.loads(targets.read_bytes())['signed']['version']
+        first = self.commit(targets)
+        if first.returncode:
+            return first
+        for role, below in (('snapshot', 'targets'), ('timestamp', 'snapshot')):
+            signed = self.out / f'{self.n}.{role}.signed'
+            pxg('repo', f'draft-{role}', '--repo', self.doc.as_uri(), '--version', self.n, f'--{below}-version', self.n,
+                '--expires', EXPIRES, '--now', NOW, '--out', signed)
+            p = self.commit(self.sign(role, signed, f'{self.n}.{role}'))
+            if p.returncode:
+                return p
+        return first
+
+    def forge(self, name, listed, tree=None):
+        """A list made here and signed with the right key, its pages placed as an upload would place them."""
+        doc = WORK / f'doc-{name}'
+        shutil.copytree(self.doc, doc)
+        if tree:
+            listed['index'] = tree.index
+            for page in gi.reachable(tree):
+                (doc / 'index' / page).write_bytes(tree.pages[page])
+        signed = self.out / f'{name}.signed'
+        signed.write_bytes(gi.canonical(listed))
+        return doc, self.sign('targets', signed, name)
+
+
+def shape(doc):
+    return {str(p.relative_to(doc)): hashlib.sha256(p.read_bytes()).hexdigest() for p in doc.rglob('*') if p.is_file()}
+
+
+def rows():
+    site = Site()
+    first = [ct.simple(f'p{i:02d}', f'{v}-1') for i in range(20) for v in (1, 2)] + [
+        ct.Package('cap', '1-1', ct.simple('cap').files, provides=[('letter', '1-1')], replaces=[ct.dep('gone')])]
+    p, signed = site.draft('draft-targets', first, 1)
+    one = site.sign('targets', signed, '1.targets')
+    ok(site.publish(one), 'index-publish-plain-list', last='repo commit ok')
+    plain = json.loads(one.read_bytes())['signed']['targets']
+
+    # The first list with an index: all that was listed, and the batch. The plain list stays as it was.
+    p, signed = site.draft('draft-index', [ct.simple('new'), ct.simple('p00', '3-1')], 2, one)
+    ok(p, 'index-publish-first', last='repo draft-index ok')
+    two = site.sign('targets', signed, '2.targets')
+    listed = json.loads(two.read_bytes())['signed']
+    batch = {}
+    for name, version in (('new', '1-1'), ('p00', '3-1')):
+        for f in (site.doc / 'targets').glob(f'*.{name}-{version}.*'):
+            sha, logical = f.name.split('.', 1)
+            kind = {'manifest': 'manifest', 'payload.tar': 'payload', 'buildinfo': 'buildinfo'}[logical[len(f'{name}-{version}.'):]]
+            batch[logical] = {'length': f.stat().st_size, 'hashes': {'sha256': sha},
+                              'custom': {'name': name, 'version': version, 'architecture': 'x86_64', 'kind': kind}}
+    everything = entries_of(site.doc, plain) + entries_of(site.doc, batch)
+    tree = gi.Tree()
+    # The client had no tree before, so its first pages are cut in one go, as the generator's are.
+    tree.apply(everything)
+    pages = {f.name: f.read_bytes() for f in (site.doc / 'index').iterdir()}
+    check(listed['index'] == tree.index and pages == {k: tree.pages[k] for k in gi.reachable(tree)}, 'index-publish-equal',
+          f'{listed["index"]} {tree.index}')
+    check(listed['targets'] == plain, 'index-publish-plain-kept')
+    check('added new 1-1' in p.stdout and re.search(r'^index added 43 changed 0 dropped 0 versions 43 new-pages \d+$',
+                                                    p.stdout, re.M), 'index-publish-says', ct.describe(p))
+    ok(site.publish(two), 'index-publish-commit', last='repo commit ok')
+
+    # One more version: its files and the pages on its way, nothing else.
+    before = shape(site.doc)
+    p, signed = site.draft('draft-index', [ct.simple('p07', '3-1')], 3, two)
+    ok(p, 'index-publish-one', last='repo draft-index ok')
+    three = site.sign('targets', signed, '3.targets')
+    new = sorted(set(shape(site.doc)) - set(before))
+    kinds = [n.split('/')[0] for n in new]
+    check(kinds.count('targets') == 3 and 1 <= kinds.count('index') <= 2 * tree.index['height'] and
+          kinds.count('targets') + kinds.count('index') == len(new) and
+          all(shape(site.doc)[k] == v for k, v in before.items()), 'index-publish-one-files', repr(new))
+    p = site.publish(three)
+    ok(p, 'index-publish-one-commit', last='repo commit ok')
+    check(re.search(r'^index added 1 changed 0 dropped 0 versions 44 pages-read \d$', p.stdout, re.M),
+          'index-publish-one-compared', ct.describe(p))
+    v = pxg('repo', 'verify', '--repo', site.doc.as_uri(), '--root', site.root, '--state', WORK / 'vs', '--cache',
+            WORK / 'vc', '--now', NOW)
+    ok(v, 'index-publish-plain-client', last='repo verify ok')
+
+    # Lists that may not follow. Each is signed with the right key; only the comparison can stop it.
+    live = json.loads(three.read_bytes())['signed']
+    held = {f.name: f.read_bytes() for f in (site.doc / 'index').iterdir()}
+    said = list(gi.walk(held.get, live['index']))
+
+    def changed(edit):
+        out = copy.deepcopy(said)
+        out = edit(out) or out
+        fresh = gi.Tree()
+        fresh.apply(out)
+        return fresh
+
+    def at(items, name, version='1-1'):
+        return next(e for e in items if e['key'][0] == 'package' and e['key'][1] == name and e['key'][4] == version)
+
+    def alter(name, version, **value):
+        def edit(items):
+            at(items, name, version)['value'].update(value)
+        return edit
+
+    def payload(items):
+        at(items, 'p03', '2-1')['value']['files']['payload']['sha256'] = '7' * 64
+
+    def ghost(items):
+        e = copy.deepcopy(at(items, 'p03', '2-1'))
+        e['key'][4] = '9-1'
+        items.append(e)
+
+    def other(items):
+        # A version whose own manifest is another package's.
+        e = copy.deepcopy(at(items, 'cap'))
+        e['key'][1] = 'cap2'
+        items.append(e)
+    lists = [
+        ('dropped', 'version-dropped p05 1-1', live['targets'], changed(lambda s: [e for e in s if e is not at(s, 'p05')])),
+        ('dropped-name', 'version-dropped provides letter cap', live['targets'],
+         changed(lambda s: [e for e in s if e['key'][0] != 'provides'])),
+        ('altered', 'version-changed p03 2-1', live['targets'], changed(payload)),
+        ('features', 'version-changed p03 2-1', live['targets'], changed(alter('p03', '2-1', features=['later']))),
+        ('ghost', 'commit-dangling p03 9-1', live['targets'], changed(ghost)),
+        ('borrowed', 'commit-dangling cap2 1-1', live['targets'], changed(other)),
+        ('plain-dropped', 'version-dropped p05 1-1: not in the plain list as it was',
+         {k: v for k, v in live['targets'].items() if not k.startswith('p05-1-1.')}, changed(lambda s: None)),
+        ('lost', 'index-lost', live['targets'], None)]
+    for case, want, targets, fresh in lists:
+        body = {k: v for k, v in live.items() if k != 'index'}
+        doc, path = site.forge(case, {**body, 'targets': targets, 'version': 4}, fresh)
+        old = shape(doc)
+        p = site.commit(path, doc=doc)
+        refused(p, f'index-refused-{case}', 1, f'paxage: {want}\n')
+        check(shape(doc) == old, f'index-refused-{case}-no-writes')
+    # An added version with sound files, of which the index says something its manifest does not.
+    extra = [ct.simple('q'), ct.Package('r', '1-1', ct.simple('r').files, provides=[('word', '1-1')])]
+    p, out = site.draft('draft-targets', extra, 90, name='extra')
+    true = entries_of(site.doc, json.loads(out.read_bytes())['targets'])
+    ghosts = {'features': [{**e, 'value': {**e['value'], 'features': ['later']}} for e in true if e['key'][1] == 'q'],
+              'silent': [e for e in true if e['key'][:2] == ['package', 'r']]}
+    for case, more in ghosts.items():
+        doc, path = site.forge(f'says-{case}', {**live, 'version': 4}, changed(lambda s: s + more))
+        refused(site.commit(path, doc=doc), f'index-refused-says-{case}', 1,
+                f"paxage: index-manifest {more[0]['key'][1]} 1-1\n")
+    doc, path = site.forge('says-true', {**live, 'version': 4}, changed(lambda s: s + true))
+    ok(site.commit(path, doc=doc), 'index-says-true', last='repo commit ok')
+    # The same files committed again, as after an interruption: nothing to compare, nothing to write.
+    ok(site.commit(three), 'index-publish-again', last='repo commit ok')
+    ok(site.commit(two), 'index-publish-an-older-one-again', last='repo commit ok')
+
+    # A page that did not arrive, and one that arrived damaged.
+    body = {**live, 'version': 4}
+    fresh = changed(lambda s: [*s, {'key': ['space', 'x'], 'value': {}}])
+    for case, want in (('missing', 'index-missing'), ('damaged', 'index-hash')):
+        doc, path = site.forge(f'page-{case}', dict(body), fresh)
+        page = doc / 'index' / fresh.index['root']['sha256']
+        page.unlink() if case == 'missing' else page.write_bytes(page.read_bytes() + b' ')
+        refused(site.commit(path, doc=doc), f'index-refused-page-{case}', 1, f'paxage: {want}\n')
+    # A plain entry the index does not have.
+    small = gi.Tree()
+    small.apply(entries_of(site.doc, {k: v for k, v in plain.items() if not k.startswith('p05-1-1.')}))
+    doc, path = site.forge('unlisted', {**{k: v for k, v in json.loads(one.read_bytes())['signed'].items()}, 'version': 9},
+                           small)
+    for role in ('timestamp', '2.snapshot', '3.snapshot', '2.targets', '3.targets'):
+        (doc / 'metadata' / f'{role}.json').unlink()
+    refused(site.commit(path, doc=doc), 'index-refused-unlisted', 1, 'paxage: index-plain p05 1-1\n')
+
+    # The marks are the one change that is allowed, and they are said.
+    doc, path = site.forge('marked', dict(body), changed(alter('p03', '2-1', withdrawn='It loses "data".')))
+    p = site.commit(path, doc=doc)
+    ok(p, 'index-marked', last='repo commit ok')
+
+    # What a draft refuses, before anything is there to sign.
+    def draft(case, want, packages, version, previous):
+        p, out = site.draft('draft-index', packages, version, previous, name=case)
+        refused(p, f'index-draft-{case}', 1, f'paxage: {want}\n')
+        check(not out.exists(), f'index-draft-{case}-no-list')
+    draft('same-version', 'version-changed p07 3-1', [ct.simple('p07', '3-1', body=b'other bytes\n')], 4, three)
+    draft('version', 'publish-version', [ct.simple('q')], 3, three)
+    unknown = site.out / 'unknown.signed'
+    unknown.write_bytes(gi.canonical({**live, 'spaces': {}}))
+    draft('unknown-field', 'list-field spaces', [ct.simple('q')], 4, site.sign('targets', unknown, 'unknown'))
+    refused(site.draft('draft-index', [ct.simple('q')], 4, name='no-previous')[0], 'index-draft-no-previous', 1,
+            'missing-option-value')
+    unsigned = site.out / 'unsigned.json'
+    unsigned.write_bytes(b'{"signatures":[],"signed":' + gi.canonical(live) + b'}')
+    refused(site.draft('draft-index', [ct.simple('q')], 4, unsigned, name='unsigned')[0], 'index-draft-unsigned', 1, 'threshold')
+
+
+def main():
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True, mode=0o755)
+    oc.TOOL, version = fx.openssl_binary()
+    print(f'package-index-publish: {version}', flush=True)
+    try:
+        rows()
+    except Exception as error:
+        check(False, 'index-publish-setup', f'{type(error).__name__}: {error}')
+    if ct.FAILED:
+        print(f'package-index-publish: {len(ct.FAILED)} red rows: {" ".join(ct.FAILED)}')
+        return 1
+    print('PASS package-index-publish')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
