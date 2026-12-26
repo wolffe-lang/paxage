@@ -1,0 +1,17 @@
+//! Where the root's volume is mounted, and how large its disk and partition are.
+
+/// A volume's mount point, or `cut` or `unproven`.
+pub struct Mount { point: str, error: str }
+
+/// A disk's size and a partition's place on it in 512-byte sectors, or `refused`.
+pub struct Extent { disk: int, start: int, size: int, error: str }
+
+/// The mount point of the ext volume with this device number, from a whole mountinfo table.
+pub fn mount(table: List[byte], device: str) -> Mount {
+    Mount { point: "", error: "unread {table.len} {device}" }
+}
+
+/// Read three sizes as the kernel prints them; the partition must lie on the disk.
+pub fn extent(disk: List[byte], start: List[byte], size: List[byte]) -> Extent {
+    Extent { disk: 0, start: 0, size: 0, error: "unread {disk.len} {start.len} {size.len}" }
+}
