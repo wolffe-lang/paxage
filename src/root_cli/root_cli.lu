@@ -1660,8 +1660,36 @@ fn reserve_stages(c: txn.Ctx, rel: str, earlier: txn.Pkg) -> (str, int, str) {
     ("", length, digest)
 }
 
+/// Why rescue may not report success yet, or "": a transaction still pending or unreadable, or a pointer that does
+/// not name the complete generation the work ended at. Read again under the lock, after the last write.
+fn unsettled(c: txn.Ctx, generation: int) -> str {
+    let pend = txn.pending(c)
+    if pend.error != "" { return pend.error }
+    if pend.name != "" { return "recovery-needed: {pend.name} pending" }
+    let cur = txn.current(c)
+    if cur.error != "" { return "rescue-ambiguous-generation ({cur.error})" }
+    if cur.generation != generation {
+        return "rescue-ambiguous-generation (current {cur.generation}, not {generation})"
+    }
+    let g = txn.load(c, cur)
+    if g.error != "" { return "rescue-ambiguous-generation ({g.error})" }
+    for p in txn.installed(c, g) {
+        if p.name == "" { return "rescue-ambiguous-generation (database-invalid manifest)" }
+    }
+    ""
+}
+
+/// The one way out of rescue after it wrote: its line and exit 0 only once nothing is left to recover, else exit 9.
+fn settle(o: Open, c: txn.Ctx, generation: int, line: str) -> int {
+    let why = unsettled(c, generation)
+    if why != "" { return finish_open(o, 9, why) }
+    print(line)
+    finish_open(o, 0, "")
+}
+
 /// After PAX rolled back a failed kernel trial (R-1221-kernel-reconcile), put the database back on the running
-/// kernel from the reserve, or say in one line why not. Never fails the boot.
+/// kernel from the reserve, or say in one line why not. A decline that changed nothing never fails the boot; a
+/// transaction this leaves unresolved does.
 fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     var installed = ""
     var file_sha = ""
@@ -1739,11 +1767,19 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
         let done = txn.execute(c, plan, o.g.generation)
         denied = done.error
         if denied == "" {
-            print(
+            return settle(
+                o,
+                c,
+                done.generation,
                 "rescue: reconciled pax-kernel {installed} to {d.version} at generation {done.generation}: " +
                     "PAX rolled back the kernel trial (/var/log/pax-boot.log)",
             )
-            return finish_open(o, 0, "")
+        }
+        // An error after the commit names the new generation; one before it leaves the old one current.
+        let at = if done.generation >= 0 then done.generation else o.cur.generation
+        let why = unsettled(c, at)
+        if why != "" {
+            return finish_open(o, 9, "{why}; kernel not reconciled: transaction {denied}")
         }
     }
     d.action = "transaction {denied}"
@@ -1790,8 +1826,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     if o.cur.transaction == t && o.cur.generation == n {
         let e = txn.finish(c, t)
         if e != "" { return finish_open(o, 9, "rescue: finish {t}: {e}") }
-        print("rescue: finished {t}")
-        return finish_open(o, 0, "")
+        return settle(o, c, n, "rescue: finished {t}")
     }
     if n != o.cur.generation + 1 {
         return finish_open(
@@ -1807,8 +1842,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     if present.kind == "absent" {
         let e = txn.undo_unprepared(c, t, n)
         if e != "" { return finish_open(o, 9, e) }
-        print("rescue: discarded {t}")
-        return finish_open(o, 0, "")
+        return settle(o, c, o.cur.generation, "rescue: discarded {t}")
     }
     let it = intent.parse(txn.read_rel(c, "{txn.state()}/transactions/{t}/intent", 268435456))
     if it.error != "" { return finish_open(o, 9, it.error) }
@@ -1823,8 +1857,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     }
     let e = txn.undo(c, it)
     if e != "" { return finish_open(o, 9, e) }
-    print("rescue: undone {t}")
-    finish_open(o, 0, "")
+    settle(o, c, o.cur.generation, "rescue: undone {t}")
 }
 
 /// Run one root verb. fail is inert for the shipped executable.
