@@ -1566,7 +1566,6 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
         if o.g.error != "" { return finish_open(o, 1, o.g.error) }
     }
     let g = copy o.g
-    if damaged(c) { warn_damaged() }
     release(o)
     if opts.as_json {
         var s = "{{\"generation\":{g.generation},\"pending\":{quote(waiting)},\"ownership\":{quote(g.ownership)},\"packages\":["
