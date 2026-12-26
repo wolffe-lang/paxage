@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""The package index of TRUST T22 and T23, written from that text and not from the client.
+
+    generate-package-index make --out DIR [--names N] [--versions V] [--seed S] [--files]
+    generate-package-index check DIR
+    generate-package-index vectors [--write]
+
+make writes a repository's index for a made-up site of any size: DIR/index/SHA256 for each page, DIR/index.json (the
+`index` field of the signed list) and DIR/expect.jsonl (every entry, one a line, in order). With --files it also writes
+DIR/targets/SHA256.NAME for every manifest, payload and build record. The same arguments give the same bytes. check reads
+such a directory back, every page of it, and compares it with expect.jsonl. vectors compares tests/package-index/vectors.json.
+"""
+import argparse
+import functools
+import hashlib
+import json
+from pathlib import Path
+import random
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+VECTORS = ROOT / 'tests/package-index/vectors.json'
+PAGE = 12288  # T23: a page over this is cut
+FILL = 9216  # T23: into pages of at most this
+ENTRY = 8192  # T23: the longest entry
+READ = 1048576  # T22: the longest page a reader takes
+NAME = re.compile(r'[a-z0-9][a-z0-9_+.-]{0,127}')
+HASH = re.compile(r'[0-9a-f]{64}')
+
+
+class Refused(Exception):
+    """A named refusal of T22 or T23."""
+
+
+def canonical(value):
+    """T3's canonical bytes."""
+    if isinstance(value, bool) or value is None:
+        return json.dumps(value).encode()
+    if isinstance(value, int):
+        assert 0 <= value <= 9223372036854775807
+        return str(value).encode()
+    if isinstance(value, str):
+        data = value.encode()
+        assert all(b >= 32 for b in data)
+        return b'"' + data.replace(b'\\', b'\\\\').replace(b'"', b'\\"') + b'"'
+    if isinstance(value, list):
+        return b'[' + b','.join(map(canonical, value)) + b']'
+    keys = sorted(value, key=str.encode)
+    return b'{' + b','.join(canonical(k) + b':' + canonical(value[k]) for k in keys) + b'}'
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+# --- VERSION V1 and V2
+
+VERSION = re.compile(r'(?:([0-9]+):)?([A-Za-z0-9._+~]+)-([0-9]+)')
+
+
+def number(text):
+    text = text.lstrip('0')
+    return len(text), text
+
+
+@functools.lru_cache(maxsize=None)
+def version_key(text):
+    """A tuple that sorts as V1 says: ~ < end < separator < letters < digits."""
+    m = VERSION.fullmatch(text)
+    if not m or not m[3].strip('0') or len(text) > 4096:
+        raise Refused('index-key')
+    tokens = []
+    for token in re.findall(r'[0-9]+|[A-Za-z]+|[._+~]', m[2]):
+        if token == '~':
+            tokens.append((0, 0, ''))
+        elif token in '._+':
+            tokens.append((2, '+._'.index(token), ''))
+        elif token[0].isdigit():
+            tokens.append((4, *number(token)))
+        else:
+            tokens.append((3, 0, token))
+    return number(m[1] or '0'), (*tokens, (1, 0, '')), number(m[3])
+
+
+def sort_key(key):
+    """T22's order of keys. Raises index-key for one that is not well formed."""
+    if not key or not all(isinstance(part, str) for part in key):
+        raise Refused('index-key')
+    kind, rest = key[0], key[1:]
+    if kind == 'package':
+        if len(rest) != 4 or not all(NAME.fullmatch(part) for part in rest[:3]):
+            raise Refused('index-key')
+        return kind.encode(), *(part.encode() for part in rest[:3]), version_key(rest[3])
+    if kind in ('provides', 'replaces') and (len(rest) != 2 or not all(NAME.fullmatch(part) for part in rest)):
+        raise Refused('index-key')
+    return kind.encode(), *(part.encode() for part in rest)
+
+
+# --- T23, writing
+
+def page_bytes(height, entries):
+    """The page over entries that are canonical bytes already."""
+    return b'{"entries":[' + b','.join(entries) + b'],"format":1,"height":' + str(height).encode() + b'}'
+
+
+class Tree:
+    """An index in memory: `pages` holds every page ever written, `index` is the signed field."""
+
+    def __init__(self):
+        self.pages = {}
+        self.written = 0
+        self.index = self._field(1, self._store(1, [])[0])
+
+    def _field(self, height, ref):
+        return {'format': 1, 'height': height, 'versions': ref['versions'],
+                'root': {'length': ref['length'], 'sha256': ref['sha256']}}
+
+    def _put(self, height, entries):
+        data = page_bytes(height, [canonical(e) for e in entries])
+        name = digest(data)
+        if name not in self.pages:
+            self.pages[name] = data
+            self.written += 1
+        if height == 1:
+            versions = sum(e['key'][0] == 'package' for e in entries)
+        else:
+            versions = sum(e['versions'] for e in entries)
+        first = (entries[0]['key'] if height == 1 else entries[0]['first']) if entries else []
+        return {'first': first, 'length': len(data), 'sha256': name, 'versions': versions}
+
+    def _store(self, height, entries):
+        """T23's cut: one page if they fit, or else pages filled in order."""
+        sizes = [len(canonical(e)) for e in entries]
+        if max(sizes, default=0) > ENTRY:
+            raise Refused('index-entry')
+        empty = len(page_bytes(height, []))
+        if empty + sum(sizes) + max(len(sizes) - 1, 0) <= PAGE:
+            return [self._put(height, entries)]
+        out, start, size = [], 0, empty
+        for i, length in enumerate(sizes):
+            more = length + (i > start)
+            if i > start and size + more > FILL:
+                out.append(self._put(height, entries[start:i]))
+                start, size, more = i, empty, length
+            size += more
+        return [*out, self._put(height, entries[start:])]
+
+    def _apply(self, name, height, changes):
+        entries = json.loads(self.pages[name])['entries']
+        if height == 1:
+            merged = {sort_key(e['key']): e for e in entries}
+            merged.update((sort_key(e['key']), e) for e in changes)
+            return self._store(1, [merged[k] for k in sorted(merged)])
+        starts = [sort_key(e['first']) for e in entries]
+        out, at = [], 0
+        for i, child in enumerate(entries):
+            end = at
+            while end < len(changes) and (i + 1 == len(entries) or sort_key(changes[end]['key']) < starts[i + 1]):
+                end += 1
+            if end == at:
+                out.append(child)
+            else:
+                out += self._apply(child['sha256'], height - 1, changes[at:end])
+            at = end
+        return self._store(height, out)
+
+    def apply(self, changes):
+        """Add entries, or put changed ones in place of the old."""
+        changes = sorted(changes, key=lambda e: sort_key(e['key']))
+        keys = [sort_key(e['key']) for e in changes]
+        if len(set(keys)) != len(keys):
+            raise Refused('index-order')
+        if not changes:
+            return
+        height = self.index['height']
+        refs = self._apply(self.index['root']['sha256'], height, changes)
+        while len(refs) > 1:
+            height += 1
+            refs = self._store(height, refs)
+        self.index = self._field(height, refs[0])
+
+
+# --- T22, reading
+
+def integer(value):
+    return type(value) is int and value >= 0
+
+
+def reference(value):
+    return (isinstance(value, dict) and integer(value.get('length')) and isinstance(value.get('sha256'), str) and
+            HASH.fullmatch(value['sha256']) is not None)
+
+
+def index_field(index):
+    if not isinstance(index, dict) or not integer(index.get('format')):
+        raise Refused('index-field')
+    if index['format'] != 1:
+        raise Refused('index-later')
+    if not integer(index.get('height')) or index['height'] < 1 or not integer(index.get('versions')) or \
+            not reference(index.get('root')):
+        raise Refused('index-field')
+
+
+def read_page(fetch, ref, height, low, high):
+    """One page and its entries' keys, after every check T22 asks for. low and high are sort keys or None."""
+    if ref['length'] > READ:
+        raise Refused('index-page')
+    data = fetch(ref['sha256'])
+    if data is None:
+        raise Refused('index-missing')
+    if len(data) != ref['length'] or digest(data) != ref['sha256']:
+        raise Refused('index-hash')
+    try:
+        page = json.loads(data)
+        if canonical(page) != data:
+            raise ValueError
+        entries = page['entries']
+        if page['format'] != 1 or not integer(page['height']) or not isinstance(entries, list):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AssertionError, RecursionError) as error:
+        raise Refused('index-page') from error
+    if page['height'] != height:
+        raise Refused('index-height')
+    try:
+        keys = []
+        for e in entries:
+            if height == 1:
+                key, good = e['key'], isinstance(e['value'], dict)
+            else:
+                key, good = e['first'], reference(e) and integer(e['versions'])
+            if not good or not isinstance(key, list):
+                raise ValueError
+            keys.append(sort_key(key))
+    except (ValueError, KeyError, TypeError, Refused) as error:
+        raise Refused('index-page') from error
+    if not entries and (height > 1 or low is not None):
+        raise Refused('index-page')
+    if any(a >= b for a, b in zip(keys, keys[1:])):
+        raise Refused('index-order')
+    if low is not None and keys[0] != low or high is not None and keys and keys[-1] >= high:
+        raise Refused('index-range')
+    versions = sum(e['key'][0] == 'package' if height == 1 else e['versions'] for e in entries)
+    if versions != ref['versions']:
+        raise Refused('index-count')
+    return entries, keys
+
+
+def top(index):
+    index_field(index)
+    return {**index['root'], 'versions': index['versions']}
+
+
+def walk(fetch, index):
+    """Every entry in order, with every page checked."""
+    def go(ref, height, low, high):
+        entries, keys = read_page(fetch, ref, height, low, high)
+        if height == 1:
+            yield from entries
+            return
+        for i, child in enumerate(entries):
+            yield from go(child, height - 1, keys[i], keys[i + 1] if i + 1 < len(entries) else high)
+    yield from go(top(index), index['height'], None, None)
+
+
+def lookup(fetch, index, key):
+    """The entry with that key, or None when the pages prove there is none."""
+    want = sort_key(key)
+    ref, height, low, high = top(index), index['height'], None, None
+    while True:
+        entries, keys = read_page(fetch, ref, height, low, high)
+        at = sum(k <= want for k in keys) - 1
+        if at < 0:
+            return None
+        if height == 1:
+            return entries[at] if keys[at] == want else None
+        ref, height, low, high = entries[at], height - 1, keys[at], keys[at + 1] if at + 1 < len(keys) else high
+
+
+# --- a made-up site
+
+def dep(name, op='any', version=''):
+    return f'dep {{ name: "{name}", op: "{op}", version: "{version}", arch: "x86_64", slot: "default" }}'
+
+
+BUILDINFO = (f'buildinfo {{ schema: 1, features: [], recipe: "{"0" * 64}", sources: [source {{ name: "test-source", '
+             f'sha256: "{"0" * 64}", length: 0 }}], toolchain: "{"0" * 64}", container: "{"0" * 64}", dependencies: [], '
+             f'source_date_epoch: 1793664000, source_package: "{"0" * 64}" }}\n').encode()
+PAYLOAD = bytes(1024)
+
+
+def package(name, version, requires=(), provides=(), replaces=(), features=()):
+    """A package without files: its entries, and its three files by logical name."""
+    offers = ', '.join(f'provide {{ name: "{p}", version: "{version}" }}' for p in provides)
+    manifest = (f'manifest {{ schema: 1, features: [{", ".join(json.dumps(f) for f in features)}], name: "{name}", '
+                f'version: "{version}", arch: "x86_64", slot: "default", license: "test-only", '
+                f'sources: [source {{ name: "test-source", sha256: "{"0" * 64}", length: 0 }}], '
+                f'buildinfo: "{digest(BUILDINFO)}", installed_bytes: 0, installed_inodes: 0, '
+                f'requires: [{", ".join(requires)}], optional: [], provides: [{offers}], conflicts: [], '
+                f'replaces: [{", ".join(dep(r) for r in replaces)}], files: [], configs: [], actions: [] }}\n').encode()
+    kinds = {'manifest': ('manifest', manifest), 'payload': ('payload.tar', PAYLOAD), 'buildinfo': ('buildinfo', BUILDINFO)}
+    files = {kind: {'length': len(data), 'sha256': digest(data)} for kind, (_, data) in kinds.items()}
+    entries = [{'key': ['package', name, 'x86_64', 'default', version],
+                'value': {'features': sorted(features), 'files': files, 'schema': 1}}]
+    entries += [{'key': ['provides', p, name], 'value': {}} for p in provides]
+    entries += [{'key': ['replaces', r, name], 'value': {}} for r in replaces]
+    return entries, {f'{name}-{version}.{suffix}': data for suffix, data in kinds.values()}
+
+
+def site(names, versions, seed):
+    """Packages of a site, oldest first within a name: a few names have most of the versions, and most have dependencies."""
+    assert 1 <= names <= versions
+    rng = random.Random(seed)
+    count = [1] * names
+    for i in rng.choices(range(names), [1 / (i + 1) ** 0.8 for i in range(names)], k=versions - names):
+        count[i] += 1
+    prefixes = ('lib', 'go', 'py', 'wolf', 'x', 'net', 'app', 'font')
+    called = [f'{rng.choice(prefixes)}-{digest(f"{seed} {i}".encode())[:rng.randint(4, 12)]}-{i}' for i in range(names)]
+    for i in range(names):
+        needs = sorted({rng.randrange(i) for _ in range(rng.randint(0, 3))}) if i else []
+        provides = [f'cap-{rng.randrange(names // 20 + 1)}'] if rng.random() < 0.1 else []
+        replaces = [f'old-{i}'] if rng.random() < 0.02 else []
+        for v in range(1, count[i] + 1):
+            features = ['later-feature'] if rng.random() < 0.01 else []
+            yield package(called[i], f'0.{v}.0-1', [dep(called[n]) for n in needs], provides, replaces, features)
+
+
+def unique(groups):
+    """The entries of many packages: several versions may provide or replace the same name."""
+    return list({tuple(e['key']): e for group in groups for e in group}.values())
+
+
+def make(a):
+    out = Path(a.out)
+    (out / 'index').mkdir(parents=True)
+    if a.files:
+        (out / 'targets').mkdir()
+    groups = []
+    for entries, files in site(a.names, a.versions, a.seed):
+        groups.append(entries)
+        if a.files:
+            for name, data in files.items():
+                (out / 'targets' / f'{digest(data)}.{name}').write_bytes(data)
+    tree = Tree()
+    tree.pages.clear()
+    tree._store(1, [])
+    changes = unique(groups)
+    tree.apply(changes)
+    live = reachable(tree)
+    for name in live:
+        (out / 'index' / name).write_bytes(tree.pages[name])
+    (out / 'index.json').write_bytes(canonical(tree.index) + b'\n')
+    with open(out / 'expect.jsonl', 'wb') as f:
+        for e in sorted(changes, key=lambda e: sort_key(e['key'])):
+            f.write(canonical(e) + b'\n')
+    sizes = [len(tree.pages[n]) for n in live]
+    print(f'index names={a.names} versions={a.versions} seed={a.seed} entries={len(changes)} '
+          f'height={tree.index["height"]} pages={len(sizes)} bytes={sum(sizes)} largest={max(sizes)} '
+          f'root={tree.index["root"]["sha256"]}')
+
+
+def reachable(tree):
+    """The pages of the present tree, top first."""
+    out, todo = [], [(tree.index['root']['sha256'], tree.index['height'])]
+    while todo:
+        name, height = todo.pop()
+        out.append(name)
+        if height > 1:
+            todo += [(e['sha256'], height - 1) for e in json.loads(tree.pages[name])['entries']]
+    return out
+
+
+def check(a):
+    base = Path(a.dir)
+
+    def fetch(name):
+        path = base / 'index' / name
+        return path.read_bytes() if path.is_file() else None
+    got = walk(fetch, json.loads((base / 'index.json').read_bytes()))
+    n = 0
+    with open(base / 'expect.jsonl', 'rb') as f:
+        for line in f:
+            if canonical(next(got, {})) + b'\n' != line:
+                raise SystemExit(f'FAIL index-check line {n + 1} differs')
+            n += 1
+    if next(got, None) is not None:
+        raise SystemExit('FAIL index-check has more entries than expected')
+    print(f'PASS index-check entries={n}')
+
+
+def small():
+    """The vectors' tree: 60 versions in three steps, so that pages are cut and cut again."""
+    tree, steps = Tree(), []
+    batches = [[package('alpha', f'{v}-1', provides=['letter']) for v in range(1, 41)],
+               [package('beta', f'1.{v}-1', [dep('alpha')], ['letter'], ['gamma']) for v in range(1, 20)],
+               [package('alpha', '1~rc-1')]]
+    for batch in batches:
+        tree.apply(unique(entries for entries, _ in batch))
+        steps.append({'index': tree.index, 'pages': sorted(reachable(tree))})
+    mark = lookup(tree.pages.get, tree.index, ['package', 'alpha', 'x86_64', 'default', '7-1'])
+    mark['value']['withdrawn'] = 'It loses "data".'
+    tree.apply([mark])
+    steps.append({'index': tree.index, 'pages': sorted(reachable(tree))})
+    return {'schema': 1, 'steps': steps, 'pages': {k: tree.pages[k].decode() for k in sorted(tree.pages)}}
+
+
+def vectors(a):
+    text = json.dumps(small(), indent=1, sort_keys=True) + '\n'
+    if a.write:
+        VECTORS.parent.mkdir(exist_ok=True)
+        VECTORS.write_text(text)
+    if not VECTORS.is_file() or VECTORS.read_text() != text:
+        raise SystemExit('FAIL index-vectors differ from this generator')
+    print('PASS index-vectors')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    verbs = p.add_subparsers(dest='verb', required=True)
+    q = verbs.add_parser('make')
+    q.add_argument('--out', required=True)
+    q.add_argument('--names', type=int, default=2000)
+    q.add_argument('--versions', type=int, default=20000)
+    q.add_argument('--seed', type=int, default=20261226)
+    q.add_argument('--files', action='store_true')
+    q.set_defaults(run=make)
+    q = verbs.add_parser('check')
+    q.add_argument('dir')
+    q.set_defaults(run=check)
+    q = verbs.add_parser('vectors')
+    q.add_argument('--write', action='store_true')
+    q.set_defaults(run=vectors)
+    a = p.parse_args()
+    a.run(a)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
