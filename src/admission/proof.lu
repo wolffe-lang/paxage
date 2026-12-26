@@ -76,9 +76,9 @@ const ATTRIBUTE: int = 4096
 /// What the kernel says a disk and one of its partitions measure, in sectors.
 pub fn measured(sys: str, part: str) -> target_lock.Extent {
     target_lock.extent(
-        io.read("{sys}/size", ATTRIBUTE).bytes,
-        io.read("{sys}/{part}/start", ATTRIBUTE).bytes,
-        io.read("{sys}/{part}/size", ATTRIBUTE).bytes,
+        io.read("{sys}/size", 64).bytes,
+        io.read("{sys}/{part}/start", 64).bytes,
+        io.read("{sys}/{part}/size", 64).bytes,
     )
 }
 
