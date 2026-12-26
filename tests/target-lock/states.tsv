@@ -41,7 +41,11 @@ witness-unknown-otherwise-complete	unreadable	sound	absent	unknown	absent	there	
 witness-temporary-unknown-alone	unreadable	absent	absent	absent	unknown	absent	absent
 witness-temporary-unknown-otherwise-complete	unreadable	sound	absent	same	unknown	there	absent
 evidence-unknown-alone	unreadable	absent	absent	absent	absent	unknown	absent
-evidence-unknown-otherwise-complete	unreadable	sound	absent	same	absent	unknown	absent
+evidence-unknown-otherwise-complete	complete	sound	absent	same	absent	unknown	absent
 evidence-temporary-unknown-alone	unreadable	absent	absent	absent	absent	absent	unknown
-evidence-temporary-unknown-otherwise-complete	unreadable	sound	absent	same	absent	there	unknown
+evidence-temporary-unknown-otherwise-complete	complete	sound	absent	same	absent	there	unknown
 unknown-beside-bad	unreadable	bad	absent	unknown	absent	absent	absent
+evidence-unknown-and-directory	lock-only	sound	absent	absent	absent	unknown	absent
+evidence-unknown-and-directory-temporary	unreadable	absent	there	absent	absent	unknown	absent
+evidence-unknown-and-bad-directory	malformed	bad	absent	absent	absent	unknown	absent
+evidence-and-its-temporary-unknown	malformed	absent	absent	absent	absent	there	unknown

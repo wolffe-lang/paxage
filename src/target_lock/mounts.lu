@@ -95,6 +95,12 @@ pub fn mount(table: List[byte], device: str) -> Mount {
     Mount { point, error: "" }
 }
 
+/// Whether the running system is PAX's installer or rescue session: its / is the memory file system.
+/// Only PAX has one. There, a table that was not read or does not answer counts as one.
+pub fn installer(system: str, read: bool, table: List[byte]) -> bool {
+    system == "" && read && table.len == 0
+}
+
 /// Decimal digits and one LF, small enough that the size in bytes fits; -1 otherwise.
 fn sectors(b: List[byte]) -> int {
     let bound: int = 18014398509481983

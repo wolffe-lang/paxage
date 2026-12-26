@@ -194,6 +194,20 @@ fn mounts() -> bool {
     verdict("mounts", rows.len, bad)
 }
 
+fn sessions() -> bool {
+    let rows = cases("sessions", 5)
+    var bad = 0
+    for r in rows {
+        let got = if target_lock.installer(r[2], r[3] == "read", plain(r[4])) {
+            "installer"
+        } else {
+            "other"
+        }
+        bad += wrong("sessions", r[0], got, r[1])
+    }
+    verdict("sessions", rows.len, bad)
+}
+
 fn sizes() -> bool {
     let rows = cases("sizes", 5)
     var bad = 0
@@ -244,6 +258,7 @@ fn main() -> int {
     if !evidence() { ok = false }
     if !states() { ok = false }
     if !mounts() { ok = false }
+    if !sessions() { ok = false }
     if !sizes() { ok = false }
     if !tables() { ok = false }
     if !records() { ok = false }
