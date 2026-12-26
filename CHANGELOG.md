@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `self-test` checks the client's hash, signature check and readers against answers built into it, and lists the formats it reads ([CLI](docs/CLI.md) C18). Nothing uses it yet; a client that is replaced is to ask the new one first.
 - `install` and `upgrade` choose from a package index when the repository's list has one, and fetch only the manifests they look at ([Trust](docs/TRUST.md) T22, T25, T26). Without an index nothing changes. A withdrawn version is installed only by its exact version, and a removed one is refused by name. No published list has an index yet.
 - `versions --root DIR NAME` prints every version the repository lists of a package, newest first ([CLI](docs/CLI.md) C19).
 - `repo draft-mark` marks one listed version withdrawn or removed, with a reason, or lifts the mark, and `repo draft-index --plain NAME` also puts a batch's version into the plain list that older clients read ([Trust](docs/TRUST.md) T22 and T24).
