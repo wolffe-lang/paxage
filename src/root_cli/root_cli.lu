@@ -200,6 +200,7 @@ fn open_root(opts: Opts, fp: failpoint.Fail, verb: str, place: admission.Place) 
             r.error = "live-root-unsupported"
         }
     }
+    if r.error == "" { r.error = gate.admit(r, verb) }
     if r.error == "" { admission.enter(mut r, verb, foreign_option(opts), fp, place) }
     // The journal and the two copies of this program are read under the target lock.
     if r.error == "" { r.error = gate.admit(r, verb) }
