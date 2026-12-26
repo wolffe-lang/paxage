@@ -1,0 +1,21 @@
+# name, answer, disk size, partition start, partition size (as the kernel prints them)
+small-disk	good	131072\n	20480\n	110559\n
+smallest-disk	good	68\n	34\n	1\n
+partition-to-the-last-sector	good	1000\n	100\n	900\n
+largest-disk	good	18014398509481983\n	20480\n	1000\n
+disk-too-small	refused	67\n	34\n	1\n
+one-past-the-end	refused	1000\n	100\n	901\n
+start-past-the-end	refused	1000\n	1001\n	1\n
+disk-over-the-bound	refused	18014398509481984\n	100\n	1\n
+start-over-the-bound	refused	18014398509481983\n	18014398509481984\n	1\n
+sum-over-the-bound	refused	18014398509481983\n	18014398509481983\n	18014398509481983\n
+signed-64-overflow	refused	9223372036854775808\n	100\n	1\n
+thirty-digits	refused	999999999999999999999999999999\n	100\n	1\n
+minus	refused	1000\n	-100\n	1\n
+plus	refused	1000\n	+100\n	1\n
+hexadecimal	refused	0x1000\n	100\n	1\n
+space-before	refused	 1000\n	100\n	1\n
+unit	refused	1000K\n	100\n	1\n
+empty-disk	refused	\n	100\n	1\n
+empty-start	refused	1000\n		1\n
+two-lines	refused	1000\n2000\n	100\n	1\n
