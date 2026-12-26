@@ -70,8 +70,10 @@ S2).
 
 An installed generation record holds at most 256 packages, and what the literal reader
 takes (F2). A plan whose record this client could not read back is refused before
-anything is written: `installed-limit` for more than 256 packages, `installed-record`
-for any other bound. A record that is already past them refuses `database-invalid`.
+anything is written: `installed-packages-limit` for more than 256 packages,
+`installed-record` for any other bound, and `transaction-limit` when the transaction's
+own record, which recovery needs, would pass 256 MiB. A record that is already past
+them refuses `database-invalid`.
 
 A signed manifest this client cannot read does not stop install or upgrade for the
 rest of the repository. A manifest whose `schema` is an integer above 1, or whose

@@ -382,7 +382,7 @@ def installed_257(e):
         p = ct.pxg('install', '--root', root, *names, '--now', NOW, timeout=600)
         many = 258 if 'z1' in names else 257
         ct.refused(p, f"bound-installed-{'-'.join(names).strip('-')}", 1,
-                   f'paxage: installed-limit: {many} packages would be installed, and the record of a root holds 256')
+                   f'paxage: installed-packages-limit: {many} packages would be installed, and the record of a root holds 256')
     ct.check(ct.tree_digest(root) == before, 'bound-installed-257-no-writes')
     ct.ok(ct.pxg('verify', '--root', root, timeout=600), 'bound-installed-257-verify')
     ct.ok(ct.pxg('remove', '--root', root, 'm000', timeout=600), 'bound-installed-257-remove')

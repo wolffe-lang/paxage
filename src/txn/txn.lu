@@ -783,7 +783,7 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
     next.residuals = residuals
     next.proposals = proposals
     if next.packages.len > db.limit() {
-        out.error = "installed-limit: {next.packages.len} packages would be installed, and the record of a root holds {db.limit()}"
+        out.error = "installed-packages-limit: {next.packages.len} packages would be installed, and the record of a root holds {db.limit()}"
         return out
     }
     let unreadable = db.unreadable(next)
