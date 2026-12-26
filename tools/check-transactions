@@ -1859,6 +1859,166 @@ def kernel_reconcile_cuts(r):
         r.repo.publish(universe())
 
 
+ROLLBACK_LINE = 'rescue: kernel not reconciled: transaction {}; at the maintenance prompt run: install pax-kernel=1-1\n'
+UNSETTLED = 'paxage: {}; kernel not reconciled: transaction {}\n'
+FINISH = 'committed generation 3; run pxg rescue to finish'
+
+
+def reconcile_result(r, label):
+    """The rolled-back root and the digest its uncut reconciliation leaves."""
+    base = rolled_back(r, label)
+    clean = r.copy(base, f'{label}-clean')
+    ok(pxg('rescue', '--root', clean), f'{label}-uncut', last=RECONCILED)
+    return base, tree_digest(clean)
+
+
+def settles(root, row, first, want):
+    """With the fault gone, plain rescues say what they did, end idle twice and leave the uncut result."""
+    said = []
+    for _ in range(4):
+        p = pxg('rescue', '--root', root)
+        said.append(f'{p.returncode}:{p.stdout.strip()}{p.stderr.strip()}')
+        if p.returncode != 0:
+            break
+    check(said[0] == f'0:{first}' and said[-2:] == ['0:rescue: nothing to do'] * 2 and tree_digest(root) == want,
+          f'{row}-retried', f'{said}')
+    ok(pxg('verify', '--root', root), f'{row}-verify')
+
+
+@row('kernel-unsettled-committed')
+def kernel_unsettled_committed(r):
+    # The reconciliation's pointer is renamed and the next step fails: its transaction is still there, so rescue must
+    # not report success (X6). A boot continues only on exit 0.
+    try:
+        root, want = reconcile_result(r, 'kernel-unsettled-committed')
+        p = pxg('rescue', '--root', root, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'commit-renamed:eio'})
+        exactly(p, 'kernel-unsettled-committed', 9,
+                stderr=UNSETTLED.format('recovery-needed: t3 pending', f'commit-renamed: io; {FINISH}'))
+        check(status(root)['pending'] == 't3', 'kernel-unsettled-committed-evidence', json.dumps(status(root)))
+        settles(root, 'kernel-unsettled-committed', 'rescue: finished t3', want)
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-unsettled-cleanup')
+def kernel_unsettled_cleanup(r):
+    # The shipped program, no failpoint: a directory where only reserves belong stops the cleanup after the commit.
+    try:
+        root, want = reconcile_result(r, 'kernel-unsettled-cleanup')
+        stray = root / 'var/lib/paxage/kernel-reserve/stray'
+        stray.mkdir()
+        failed = 'remove var/lib/paxage/kernel-reserve/stray'
+        exactly(pxg('rescue', '--root', root), 'kernel-unsettled-cleanup', 9,
+                stderr=UNSETTLED.format('recovery-needed: t3 pending', f'{failed}; {FINISH}'))
+        exactly(pxg('rescue', '--root', root), 'kernel-unsettled-cleanup-persists', 9,
+                stderr=f'paxage: rescue: finish t3: {failed}\n')
+        stray.rmdir()
+        settles(root, 'kernel-unsettled-cleanup', 'rescue: finished t3', want)
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-unsettled-rollback')
+def kernel_unsettled_rollback(r):
+    # The kernel file changes after the intent is durable: the delete refuses it, and so does the undo.
+    try:
+        root, want = reconcile_result(r, 'kernel-unsettled-rollback')
+        path = 'usr/lib/pax/kernel/2-1/pax'
+        kept = (root / path).read_bytes()
+        proc, fifo, line = paused(root, 'intent', 'rescue', '--root', root)
+        check(line == 'PAUSED intent', 'kernel-unsettled-rollback-paused', line)
+        (root / path).write_bytes(b'X' + kept[1:])
+        exactly(resume(proc, fifo), 'kernel-unsettled-rollback', 9,
+                stderr=UNSETTLED.format('recovery-needed: t3 pending', f'live-changed {path}; '
+                                        f'rollback refused: rescue-unknown-state {path}; run pxg rescue'))
+        exactly(pxg('rescue', '--root', root), 'kernel-unsettled-rollback-persists', 9,
+                stderr=f'paxage: rescue-unknown-state {path}\n')
+        (root / path).write_bytes(kept)
+        settles(root, 'kernel-unsettled-rollback', 'rescue: undone t3', want)
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-unsettled-unreadable')
+def kernel_unsettled_unreadable(r):
+    # The transactions directory is gone behind a file: the reconciliation fails, and what it left cannot be read.
+    try:
+        root, want = reconcile_result(r, 'kernel-unsettled-unreadable')
+        there, away = root / 'var/lib/paxage/transactions', root / 'var/lib/paxage/transactions.away'
+        proc, fifo, line = paused(root, 'intent', 'rescue', '--root', root)
+        check(line == 'PAUSED intent', 'kernel-unsettled-unreadable-paused', line)
+        there.rename(away)
+        there.write_bytes(b'')
+        p = resume(proc, fifo)
+        why = 'pending-unreadable var/lib/paxage/transactions (path-race var/lib/paxage/transactions)'
+        check(p.returncode == 9 and p.stdout == '' and p.stderr.count('\n') == 1 and
+              p.stderr.startswith(f'paxage: {why}; kernel not reconciled: transaction ') and
+              '; rollback refused: ' in p.stderr, 'kernel-unsettled-unreadable', describe(p))
+        exactly(pxg('rescue', '--root', root), 'kernel-unsettled-unreadable-persists', 9, stderr=f'paxage: {why}\n')
+        there.unlink()
+        away.rename(there)
+        settles(root, 'kernel-unsettled-unreadable', 'rescue: undone t3', want)
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-unsettled-parent-sync')
+def kernel_unsettled_parent_sync(r):
+    # The new transaction's directory is made and its parent's sync fails: nothing changed, but t3 is there.
+    if not sys.platform.startswith('linux'):
+        print('  skipped kernel-unsettled-parent-sync: the fsync failure is a Linux preload', flush=True)
+        return
+    try:
+        root, want = reconcile_result(r, 'kernel-unsettled-parent-sync')
+        shim, receipt = WORK / 'fail-fsync.so', WORK / 'fail-fsync.receipt'
+        cc = subprocess.run([os.environ.get('CC', 'cc'), '-shared', '-fPIC', '-Wall', '-Werror', '-o', str(shim),
+                             str(ROOT / 'tests/fail-fsync.c')], capture_output=True, text=True)
+        check(cc.returncode == 0, 'kernel-unsettled-parent-sync-shim', describe(cc))
+        path = 'var/lib/paxage/transactions'
+        p = pxg('rescue', '--root', root, env={'LD_PRELOAD': str(shim), 'FAIL_FSYNC': '/' + path,
+                                               'FAIL_FSYNC_RECEIPT': str(receipt)})
+        check(receipt.exists(), 'kernel-unsettled-parent-sync-injected', describe(p))
+        exactly(p, 'kernel-unsettled-parent-sync', 9,
+                stderr=UNSETTLED.format('recovery-needed: t3 pending', f'dir-sync {path}: io'))
+        check(status(root)['pending'] == 't3', 'kernel-unsettled-parent-sync-evidence', json.dumps(status(root)))
+        settles(root, 'kernel-unsettled-parent-sync', 'rescue: discarded t3', want)
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-unsettled-current')
+def kernel_unsettled_current(r):
+    # Nothing is pending, but the pointer no longer names a complete generation when rescue is about to say it is done.
+    try:
+        root, want = reconcile_result(r, 'kernel-unsettled-current')
+        current = root / 'var/lib/paxage/current'
+        proc, fifo, line = paused(root, 'done', 'rescue', '--root', root)
+        check(line == 'PAUSED done', 'kernel-unsettled-current-paused', line)
+        kept = current.read_bytes()
+        current.write_bytes(kept.replace(b'generation: 3', b'generation: 2'))
+        p = resume(proc, fifo)
+        check(p.returncode == 9 and p.stdout == '' and p.stderr.startswith('paxage: rescue-ambiguous-generation ('),
+              'kernel-unsettled-current', describe(p))
+        current.write_bytes(kept)
+        settles(root, 'kernel-unsettled-current', 'rescue: nothing to do', want)
+    finally:
+        r.repo.publish(universe())
+
+
+@row('kernel-rolled-back-declines')
+def kernel_rolled_back_declines(r):
+    # A reconciliation that fails and is undone whole changed nothing: it still declines in one line and exits 0.
+    try:
+        root, want = reconcile_result(r, 'kernel-rolled-back-declines')
+        before = tree_digest(root)
+        p = pxg('rescue', '--root', root, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'generation:eio'})
+        exactly(p, 'kernel-rolled-back-declines', 0, stdout=ROLLBACK_LINE.format('generation: io; rolled back'))
+        check(tree_digest(root) == before and status(root)['pending'] == '', 'kernel-rolled-back-declines-unchanged')
+        settles(root, 'kernel-rolled-back-declines', RECONCILED, want)
+    finally:
+        r.repo.publish(universe())
+
+
 @row('U-unread-install-refused')
 def unread_install_refused(r):
     # Installing by name a package none of whose manifests the client can read refuses by name and writes nothing.
