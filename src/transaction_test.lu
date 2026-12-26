@@ -295,6 +295,16 @@ fn main() -> int {
     print("bound-installed: 256 gives '{at_limit}', 257 gives '{past}'")
     if !row(at_limit == "", "bound-installed-256") { ok = false }
     if !row(past == "database-invalid snapshot-limit", "bound-installed-257-refused") { ok = false }
+    // Every bound of the reader counts, not only the packages: each configuration file is an entry of its own list.
+    var g = db.empty("x86_64", "default", "/repo", "logical")
+    for i in 0..4097 {
+        if i == 4000 { if !row(db.unreadable(g) == "", "bound-record-4000-files") { ok = false } }
+        (mut g.baselines).push(db.Baseline { path: "etc/c{i}", package: "p", sha256: live.sha256 })
+    }
+    if !row(db.unreadable(g) != "", "bound-record-4097-files-refused") { ok = false }
+    print("bound-record: 4097 files give '{db.unreadable(g)}'")
+    if !row(intent.fits(intent.limit()), "bound-intent-at-limit") { ok = false }
+    if !row(!intent.fits(intent.limit() + 1), "bound-intent-past-limit-refused") { ok = false }
     if ok { return 0 }
     1
 }
