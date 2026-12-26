@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""The client's writer and comparison of package indexes (TRUST T23) against tools/generate-package-index.
+
+    check-package-index-writer [--rows a,b] [--versions N]
+
+Runs target/bin/tree-probe (tools/check-test builds it). The generator shares no code with the client. Both must make the
+same pages, byte for byte, and a comparison must say what plain sets of entries say.
+"""
+import argparse
+import copy
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+PROBE = ROOT / 'target/bin/tree-probe'
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ct = load('check_package_index', 'tools/check-package-index')
+gi = ct.gi
+ROWS = {}
+check = ct.check
+
+
+def row(name):
+    def keep(f):
+        ROWS[name] = f
+        return f
+    return keep
+
+
+def probe(*args):
+    p = subprocess.run([str(PROBE), *map(str, args)], capture_output=True, text=True, timeout=300)
+    if p.returncode not in (0, 1) or not p.stdout:
+        raise RuntimeError(f'exit={p.returncode} {p.stdout[-200:]} {p.stderr[-200:]}')
+    return p.returncode, p.stdout.splitlines()
+
+
+class Store:
+    """One directory of pages, and the trees the client has made in it."""
+
+    def __init__(self, base):
+        self.base, self.count = base, 0
+        self.pages = base / 'index'
+        self.pages.mkdir(parents=True)
+        (base / '0.json').write_text('{}')
+
+    def field(self, n):
+        return json.loads((self.base / f'{n}.json').read_bytes()).get('index')
+
+    def write(self, index, pages=()):
+        """A tree the generator made."""
+        self.count += 1
+        for name, data in dict(pages).items():
+            (self.pages / name).write_bytes(data)
+        (self.base / f'{self.count}.json').write_bytes(gi.canonical({'index': index}))
+        return self.count
+
+    def apply(self, old, changes):
+        """The client adds changes to tree `old`: the new tree's number, or the refusal."""
+        self.count += 1
+        work = self.base / f'{self.count}.changes'
+        work.write_bytes(b''.join(gi.canonical(e) + b'\n' for e in changes))
+        code, lines = probe('apply', self.pages, self.base / f'{old}.json', work, self.base / f'{self.count}.json')
+        return (self.count, int(lines[-1].split('=')[1])) if code == 0 else (lines[-1], 0)
+
+    def diff(self, old, new):
+        code, lines = probe('diff', self.pages, self.base / f'{old}.json', self.base / f'{new}.json')
+        if code:
+            return lines[-1], 0
+        return [tuple(line.split('\t')) for line in lines[:-1]], int(lines[-1].split('=')[1])
+
+    def equal(self, n, tree):
+        """Whether tree n is the generator's: the same field, and every page there."""
+        return self.field(n) == tree.index and all((self.pages / name).is_file() and
+                                                   (self.pages / name).read_bytes() == tree.pages[name]
+                                                   for name in gi.reachable(tree))
+
+
+def grow(tree, changes):
+    out = gi.Tree()
+    out.pages, out.index = dict(tree.pages), copy.deepcopy(tree.index)
+    out.apply(changes)
+    return out
+
+
+@row('index-write-vectors')
+def vectors(name, work, a):
+    want = json.loads(gi.VECTORS.read_text())
+    store = Store(work / name)
+    batches = [[gi.package('alpha', f'{v}-1', provides=['letter']) for v in range(1, 41)],
+               [gi.package('beta', f'1.{v}-1', [gi.dep('alpha')], ['letter'], ['gamma']) for v in range(1, 20)],
+               [gi.package('alpha', '1~rc-1')]]
+    at, good = 0, []
+    for batch, step in zip(batches, want['steps']):
+        # Entries the versions share are given as often as they come: the client puts each in once.
+        at, _ = store.apply(at, [e for entries, _ in batch for e in entries])
+        good.append(store.field(at) == step['index'] and
+                    all((store.pages / p).read_text() == want['pages'][p] for p in step['pages']))
+    check(good == [True] * 3, name, repr(good))
+
+
+@row('index-write-grow')
+def growing(name, work, a):
+    changes, rng = ct.of_site(100, 2500, seed=11), random.Random(5)
+    rng.shuffle(changes)
+    store, tree, n, at, made, wrong = Store(work / name), gi.Tree(), 0, 0, 0, []
+    for size in [1] * 150 + [7] * 30 + [300] * 8:
+        batch = changes[at:at + size]
+        at += size
+        if not batch:
+            break
+        height = tree.index['height']
+        tree = grow(tree, batch)
+        n, new = store.apply(n, batch)
+        if size == 1:
+            made = max(made, new - 2 * height)
+        if isinstance(n, str) or not store.equal(n, tree):
+            wrong.append((at, n))
+            break
+    check(not wrong and at >= len(changes) and made <= 1, name, f'{wrong} at={at} of={len(changes)} made={made}')
+
+
+@row('index-write-same')
+def same(name, work, a):
+    changes, rng, fields = ct.of_site(80, 900, seed=13), random.Random(1), set()
+    store = Store(work / name)
+    first, _ = store.apply(0, changes[::3])
+    for _ in range(4):
+        rest = [e for i, e in enumerate(changes) if i % 3]
+        n, _ = store.apply(first, rng.sample(rest, len(rest)))
+        fields.add(json.dumps(store.field(n)))
+    again, new = store.apply(n, changes[5:9])
+    check(len(fields) == 1 and store.field(again) == store.field(n) and new == 0, name, f'{len(fields)} trees, {new} new pages')
+
+
+@row('index-write-refused')
+def refused(name, work, a):
+    store = Store(work / name)
+    tree = ct.tree_of(ct.of_site(300, 4000))
+    n = store.write(tree.index, {k: tree.pages[k] for k in gi.reachable(tree)})
+    long = {'key': ['later', 'x'], 'value': {'text': 'x' * 8192}}
+    a, b = gi.package('zz', '1.0-1')[0][0], gi.package('zz', '1.00-1')[0][0]
+    twice = copy.deepcopy(a)
+    twice['value']['files']['payload']['length'] += 1
+    for case, want, changes in (('long', 'refused index-entry', [long]), ('twice', 'refused index-order', [a, twice]),
+                                ('equal-versions', 'refused index-order', [a, b])):
+        got, _ = store.apply(n, changes)
+        check(got == want, f'{name}-{case}', repr(got))
+    key = gi.package('zz', '1-1')[0]
+    page = json.loads(tree.pages[tree.index['root']['sha256']])['entries'][-1]['sha256']
+    path = store.pages / page
+    data = path.read_bytes()
+    path.write_bytes(data[:-1] + b' ')
+    check(store.apply(n, [{'key': ['zz'], 'value': {}}])[0] == 'refused index-hash', f'{name}-altered')
+    path.unlink()
+    check(store.apply(n, [{'key': ['zz'], 'value': {}}])[0] == 'refused index-missing', f'{name}-missing')
+    check(store.diff(n, store.write({**tree.index, 'height': 2}))[0].startswith('refused index-'), f'{name}-diff')
+    path.write_bytes(data)
+    check(not isinstance(store.apply(n, key)[0], str), f'{name}-sound')
+
+
+@row('index-write-big')
+def big(name, work, a):
+    changes = ct.of_site(max(a.versions // 10, 1), a.versions, seed=20261226)
+    tree, store = ct.tree_of(changes), Store(work / name)
+    started = time.monotonic()
+    n, pages = store.apply(0, changes)
+    first = time.monotonic() - started
+    check(store.equal(n, tree) and pages == len(gi.reachable(tree)), name, f'pages={pages}')
+    batch = gi.package('one-more', '1-1')[0]
+    started = time.monotonic()
+    m, new = store.apply(n, batch)
+    one = time.monotonic() - started
+    height = tree.index['height']
+    check(store.equal(m, grow(tree, batch)) and new <= 2 * height, f'{name}-one-more', f'new={new}')
+    said, read = store.diff(n, m)
+    check(said == [('added', *batch[0]['key'])] and read <= 4 * height, f'{name}-diff', f'{said[:3]} read={read}')
+    print(f'  {name}: versions={a.versions} pages={pages} secs={first:.2f}; one more: new pages={new} secs={one:.2f}; '
+          f'compared by reading {read} pages')
+
+
+@row('index-diff')
+def diffs(name, work, a):
+    """Random pairs of trees, however they were built, against plain sets."""
+    changes, rng, wrong, kinds = ct.of_site(120, 1500, seed=23), random.Random(8), [], set()
+    store = Store(work / name)
+    for turn in range(40):
+        old = {gi.sort_key(e['key']): e for e in rng.sample(changes, rng.choice((1, 40, 700, 1400)))}
+        new = dict(old)
+        for e in rng.sample(changes, rng.choice((0, 1, 30, 400))):
+            new.setdefault(gi.sort_key(e['key']), e)
+        want = [('added', k) for k in new.keys() - old.keys()]
+        packages = [k for k in old if k[0] == b'package']
+        rng.shuffle(packages)
+        for kind in rng.sample(('dropped', 'changed', 'marked'), rng.randrange(4)):
+            for k in [packages.pop() for _ in range(min(rng.randrange(1, 4), len(packages)))]:
+                want.append((kind, k))
+                if kind == 'dropped':
+                    del new[k]
+                    continue
+                new[k] = copy.deepcopy(old[k])
+                if kind == 'changed':
+                    new[k]['value']['files'][rng.choice(('manifest', 'payload'))]['sha256'] = '7' * 64
+                else:
+                    new[k]['value'][rng.choice(('withdrawn', 'removed'))] = 'A reason.'
+        if not new:
+            continue
+        # The new tree grows from the old one when it can; otherwise it is made anew, with other page ends.
+        first = ct.tree_of(list(old.values()))
+        if any(kind == 'dropped' for kind, _ in want) or turn % 5 == 0:
+            second = ct.tree_of(list(new.values()))
+        else:
+            second = grow(first, [new[k] for _, k in want] or list(new.values())[:1])
+        pair = [store.write(t.index, {p: t.pages[p] for p in gi.reachable(t)}) for t in (first, second)]
+        said, _ = store.diff(*pair)
+        entries = {**new, **{k: old[k] for k in old.keys() - new.keys()}}
+        plain = [(kind, *entries[k]['key']) for kind, k in sorted(want, key=lambda x: x[1])]
+        kinds.update(kind for kind, _ in want)
+        if said != plain:
+            wrong.append((turn, len(want), str(said)[:200]))
+    check(not wrong and len(kinds) == 4, name, f'{wrong[:2]} {sorted(kinds)}')
+    n = store.write(first.index)
+    check(store.diff(n, n) == ([], 0) and store.diff(0, 0) == ([], 0), f'{name}-same')
+    said, _ = store.diff(0, n)
+    check(len(said) == len(old) and {s[0] for s in said} == {'added'}, f'{name}-from-none')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--rows', default='')
+    p.add_argument('--versions', type=int, default=20000)
+    a = p.parse_args()
+    names = a.rows.split(',') if a.rows else list(ROWS)
+    if set(names) - set(ROWS):
+        p.error(f'unknown rows {sorted(set(names) - set(ROWS))}')
+    if not PROBE.is_file():
+        raise SystemExit(f'FAIL index-writer: {PROBE} is not built; run tools/check-test')
+    with tempfile.TemporaryDirectory(prefix='package-index-') as work:
+        for name in names:
+            try:
+                ROWS[name](name, Path(work), a)
+            except Exception as error:
+                check(False, name, f'{type(error).__name__}: {error}')
+    print(f'check-package-index-writer rows={len(names)} failed={len(ct.FAILED)}')
+    return 1 if ct.FAILED else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
