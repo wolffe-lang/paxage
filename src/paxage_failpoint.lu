@@ -4,6 +4,7 @@
 
 use root_cli
 use failpoint
+use admission
 use transport
 use trust_options
 use trust_repo
@@ -35,5 +36,12 @@ fn main() -> int {
         return 2
     }
     let knobs = env_get("PAXAGE_FETCH_KNOBS") else |_| { "" }
-    root_cli.run_with(a, f, transport.knobs(knobs))
+    // The disk's answer, a volume and a session, for roots that are plain directories.
+    let given = env_get("PAXAGE_FAILPOINT_PLACE") else |_| { "" }
+    let place = admission.Place {
+        id: failpoint.word(given, "id"),
+        volume: failpoint.word(given, "volume") == "yes",
+        installer: failpoint.word(given, "session") == "installer",
+    }
+    root_cli.run_with(a, f, transport.knobs(knobs), place)
 }

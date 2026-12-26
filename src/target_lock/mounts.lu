@@ -24,15 +24,17 @@ fn fields(table: List[byte], start: int, end: int) -> List[List[byte]] {
     out
 }
 
+/// Where a line's separator is, or -1 for a line that is not one of this table's.
+fn separator(f: List[List[byte]]) -> int {
+    if f.len < 10 { return -1 }
+    for i in 6..f.len { if is(f[i], "-") { return if i + 3 < f.len { i } else { -1 } } }
+    -1
+}
+
 /// Whether a line shows the root of an ext volume, not a directory of it.
-fn whole_volume(f: List[List[byte]]) -> bool {
-    if f.len < 10 || !is(f[3], "/") { return false }
-    for i in 6..f.len {
-        if !is(f[i], "-") { continue }
-        if i + 3 >= f.len { return false }
-        return is(f[i + 1], "ext2") || is(f[i + 1], "ext3") || is(f[i + 1], "ext4")
-    }
-    false
+fn whole_volume(f: List[List[byte]], mark: int) -> bool {
+    if !is(f[3], "/") { return false }
+    is(f[mark + 1], "ext2") || is(f[mark + 1], "ext3") || is(f[mark + 1], "ext4")
 }
 
 /// The path in a mount-point field, or "": absolute, only the four escapes the kernel writes,
@@ -87,18 +89,47 @@ pub fn mount(table: List[byte], device: str) -> Mount {
         if table[i] != 10 as byte { continue }
         let f = fields(table, start, i)
         start = i + 1
-        if f.len < 3 || !is(f[2], device) { continue }
+        // One bad line anywhere, and this is not the table it should be.
+        let mark = separator(f)
+        if mark < 0 { return no_mount("unproven") }
+        if !is(f[2], device) { continue }
         found += 1
-        if whole_volume(f) { point = decoded(f[4]) }
+        if whole_volume(f, mark) { point = decoded(f[4]) }
     }
     if found != 1 || point == "" { return no_mount("unproven") }
     Mount { point, error: "" }
 }
 
-/// Decimal digits and one LF, small enough that the size in bytes fits; -1 otherwise.
+/// Whether the running system is PAX's installer or rescue session: its / is the memory file system.
+/// Only PAX has one. There, a table that was not read or does not answer counts as one.
+pub fn installer(system: str, read: bool, table: List[byte]) -> bool {
+    if system != "pax" { return false }
+    if !read || table.len == 0 || table.len == 4096 || table[table.len - 1] != 10 as byte {
+        return true
+    }
+    // The last line for / is the one on top.
+    var memory = true
+    var start = 0
+    for i in 0..table.len {
+        if table[i] != 10 as byte { continue }
+        let f = fields(table, start, i)
+        start = i + 1
+        if f.len < 5 || !is(f[4], "/") { continue }
+        memory = true
+        for k in 6..f.len {
+            if !is(f[k], "-") { continue }
+            memory = k + 1 >= f.len || is(f[k + 1], "rootfs")
+            break
+        }
+    }
+    memory
+}
+
+/// Decimal digits without a leading zero and one LF, small enough that the size in bytes fits; -1 otherwise.
 fn sectors(b: List[byte]) -> int {
     let bound: int = 18014398509481983
     if b.len < 2 || b[b.len - 1] != 10 as byte { return -1 }
+    if b.len > 2 && b[0] == 48 as byte { return -1 }
     var n = 0
     for i in 0..b.len - 1 {
         let c = b[i] as int

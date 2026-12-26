@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""The shared cases of the target lock (tests/target-lock/*.tsv).
+"""The cases of the target lock (tests/target-lock).
 
-A package client and PAX's boot-partition tool must answer the same question
-the same way, so both read these files. This program is their only author: it
-builds each case from the written rules, with Python's own CRC-32 and SHA-256,
-and shares no code with the readers under test.
+A package client and PAX's boot-partition tool must answer the same question the same way, so both run one set.
+tests/target-lock/shared and holder.c are copies of files in the PAX repository, held here to the digests below. To take
+a later set, copy the files and change SOURCE and COPIES together.
 
-    check-target-lock-cases           compare the committed files with the rules
-    check-target-lock-cases --write   write them again after a rule changes
+This program also builds this repository's own files, and the ones it first wrote of the shared set, from the written
+rules, with Python's own CRC-32 and SHA-256. It shares no code with the readers under test.
+
+    check-target-lock-cases           compare every file with its digest or with the rules
+    check-target-lock-cases --write   write this repository's own files again after a rule changes
 
 A line is one case; fields are separated by one tab. Byte fields print ASCII as
 it is and write a tab, LF, CR and backslash as \\t \\n \\r \\\\, any other byte as
@@ -86,7 +88,10 @@ def marker():
 
 
 def evidence():
-    """name, which (final or temporary), answer, type, mode, uid, gid, links, device, bytes"""
+    """name, which (final or temporary), answer, type, mode, uid, gid, links, device, bytes
+
+    Type unread: a regular file that could not be opened or read. Type unknown: the look at the name failed.
+    """
     rows = []
 
     def add(name, which, answer, data=STATE, kind='file', mode='0644', uid=0, gid=0, links=1, dev='same'):
@@ -104,6 +109,7 @@ def evidence():
         ('fifo', {'kind': 'other', 'data': b''}), ('mode-0600', {'mode': '0600'}),
         ('mode-0664', {'mode': '0664'}), ('mode-setuid', {'mode': '4644'}), ('owner', {'uid': 1000}),
         ('group', {'gid': 1000}), ('two-links', {'links': 2}), ('other-device', {'dev': 'other'}),
+        ('not-read', {'kind': 'unread', 'data': b''}), ('not-looked-at', {'kind': 'unknown', 'data': b''}),
     ):
         add(name, 'final', 'damaged', **change)
     # The temporary is ours when a cut in the writer can have left it: made 0600, given its mode after.
@@ -117,6 +123,7 @@ def evidence():
         ('mode-0640', {'mode': '0640'}), ('directory', {'kind': 'directory', 'data': b''}),
         ('link', {'kind': 'symlink', 'data': b''}), ('owner', {'uid': 1000}), ('group', {'gid': 5}),
         ('two-links', {'links': 2}), ('other-device', {'dev': 'other'}),
+        ('not-read', {'kind': 'unread', 'data': b''}), ('not-looked-at', {'kind': 'unknown', 'data': b''}),
     ):
         add(name, 'temporary', 'strange', **change)
     return rows
@@ -146,7 +153,7 @@ def states():
     add('all-and-both-evidence-names', 'complete', d='sound', w='same', e=there, en=there)
     add('version-alone', 'version', d='version')
     add('version-and-witness', 'version', d='version', w='same')
-    add('version-and-other-witness', 'malformed', d='version', w='differs')
+    add('version-and-other-witness', 'version', d='version', w='differs')
     add('directory-bad', 'malformed', d='bad')
     add('directory-bad-and-witness', 'malformed', d='bad', w='differs')
     add('witness-alone', 'malformed', w='differs')
@@ -172,9 +179,22 @@ def states():
         rows.append((f'{name}-unknown-alone', 'unreadable', *alone))
         whole = ['sound', 'absent', 'same', 'absent', there, 'absent']
         whole[i] = 'unknown'
-        rows.append((f'{name}-unknown-otherwise-complete', 'unreadable', *whole))
+        # Beside a sound lock, evidence that cannot be looked at is damaged evidence. It does not refuse the root.
+        rows.append((f'{name}-unknown-otherwise-complete', 'complete' if i > 3 else 'unreadable', *whole))
     add('unknown-beside-bad', 'unreadable', d='bad', w='unknown')
     return rows
+
+
+def more_states():
+    """name, answer, and the six names as in shared/states.tsv: what this side adds to it"""
+    a = 'absent'
+    return [
+        ('evidence-unknown-and-directory', 'lock-only', 'sound', a, a, a, 'unknown', a),
+        ('evidence-unknown-and-directory-temporary', 'unreadable', a, 'there', a, a, 'unknown', a),
+        ('evidence-unknown-and-bad-directory', 'malformed', 'bad', a, a, a, 'unknown', a),
+        ('evidence-and-its-temporary-unknown', 'unreadable', a, a, a, a, 'there', 'unknown'),
+        ('version-beside-directory-temporary', 'malformed', 'version', 'there', a, a, a, a),
+    ]
 
 
 def mounts():
@@ -253,6 +273,32 @@ def mounts():
     add('page-cut-before-the-line', 'cut', before)
     add('more-than-a-page', here, sized(4097))
     return rows
+
+
+def sessions():
+    """name, answer (installer or other), system, whether the table could be read, mountinfo table"""
+    def line(kind, point='/', number=1):
+        return f'{number} 0 0:{number} / {point} rw - {kind} {kind} rw\n'.encode()
+    memory, disk, other = line('rootfs'), line('ext4'), line('proc', '/proc', 2)
+    rows = [
+        ('pax-from-memory', 'installer', 'pax', memory + other),
+        ('pax-from-a-disk', 'other', 'pax', disk + other),
+        ('pax-disk-over-memory', 'other', 'pax', memory + other + line('ext4', number=3)),
+        ('pax-memory-over-disk', 'installer', 'pax', disk + other + line('rootfs', number=3)),
+        ('pax-rootfs-elsewhere', 'other', 'pax', disk + line('rootfs', '/mnt', 4)),
+        # Only PAX has an installer session, and there an answer that cannot be told means it is one.
+        ('pax-not-read', 'installer', 'pax', None),
+        ('pax-empty', 'installer', 'pax', b''),
+        ('pax-no-line-for-the-root', 'installer', 'pax', other),
+        ('pax-cut-line', 'installer', 'pax', disk[:-1]),
+        ('pax-whole-page', 'installer', 'pax', disk + line('tmpfs', '/' + 'z' * (4096 - len(disk) - len(
+            line('tmpfs', '/', 5))), 5)),
+        ('linux-from-memory', 'other', 'linux', memory + other),
+        ('linux-not-read', 'other', 'linux', None),
+        ('macos-not-read', 'other', 'macos', None),
+    ]
+    assert len(rows[9][3]) == 4096
+    return [(n, a, h, 'unread' if t is None else 'read', esc(t or b'')) for n, a, h, t in rows]
 
 
 def sizes():
@@ -574,8 +620,23 @@ def records():
     return rows
 
 
-FILES = {'marker': marker, 'evidence': evidence, 'states': states, 'mounts': mounts, 'sizes': sizes,
-         'tables': tables, 'records': records}
+# Copied from the PAX repository at this commit, tests/target-lock.d/.
+SOURCE = 'f8ee2735eba42297eba6e19458878ffb81fa7633'
+COPIES = {
+    'holder.c': '908861735bfd7966fe0fdebc2c8b37b04017e02139f87d67fe965f67115e0064',
+    'shared/marker.tsv': 'b4b5e4b5a450086029bb94e26d0666bcc3d4af2886c8bfda81d2852cf69892e1',
+    'shared/more-marker.tsv': '462dc1d4da234c534448b39f66757f8168442295173dac67e5c3c5e4e6b374e6',
+    'shared/more-mounts.tsv': '02bc520cb8da42041fdc1f19451388b8763fcfae9c50b800ea86a9b55df6718e',
+    'shared/more-sizes.tsv': '570daa57f315aec6d3f92885270cb6831eddffaba58b5b46ec003dddd7b303b4',
+    'shared/more-tables.tsv': '542828a30b09b7b6c19ca2f7987d5a0b92366fe0b994d093ceb92b2f9ddd9894',
+    'shared/mounts.tsv': '6e9b8b291f7d99ceb9917446f822412a83f192b252f2b09855355817b9bbd65a',
+    'shared/sizes.tsv': '53156c09f0bd9b5c7b70a6b3eedac0f4785565fd14d48317198f7b333ccac354',
+    'shared/states.tsv': '63a99f2c6a17ebc79a28f34d4dca12ec84dbeb63290f99bf75b64569cdac4089',
+    'shared/tables.tsv': 'a1581072d83e12d44cc4da038cecd3b2a4b20ea00d5d9c2479b8bcf3102f194d',
+}
+# Of the shared set, what the rules here must still give, byte for byte.
+SAME = {'marker': marker, 'mounts': mounts, 'sizes': sizes, 'states': states, 'tables': tables}
+OWN = {'evidence': evidence, 'records': records, 'sessions': sessions, 'more-states': more_states}
 
 
 def text(make):
@@ -594,23 +655,36 @@ def main():
         print('usage: check-target-lock-cases [--write]', file=sys.stderr)
         return 2
     bad = 0
-    for name, make in FILES.items():
+    for name, make in OWN.items():
         want, count = text(make)
         path = HOME / f'{name}.tsv'
         if write:
-            HOME.mkdir(parents=True, exist_ok=True)
             path.write_text(want, encoding='ascii')
             print(f'wrote {name}.tsv cases={count}')
-            continue
-        have = path.read_bytes() if path.is_file() else b''
-        if have != want.encode('ascii'):
+        elif not path.is_file() or path.read_bytes() != want.encode('ascii'):
             bad += 1
             print(f'FAIL target-lock-cases {name}.tsv is not what the rules give', file=sys.stderr)
         else:
-            digest = hashlib.sha256(have).hexdigest()
-            print(f'PASS target-lock-cases {name}.tsv cases={count} sha256={digest}')
-    extra = sorted(p.name for p in HOME.glob('*') if p.name not in {f'{n}.tsv' for n in FILES})
-    if extra and not write:
+            print(f'PASS target-lock-cases {name}.tsv cases={count}')
+    if write:
+        return 0
+    for name, digest in COPIES.items():
+        path = HOME / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            bad += 1
+            print(f'FAIL target-lock-cases {name} is not the copy taken from PAX {SOURCE[:8]}', file=sys.stderr)
+        else:
+            print(f'PASS target-lock-cases {name} sha256={digest}')
+    for name, make in SAME.items():
+        want, count = text(make)
+        if (HOME / f'shared/{name}.tsv').read_bytes() != want.encode('ascii'):
+            bad += 1
+            print(f'FAIL target-lock-cases the rules here do not give shared/{name}.tsv', file=sys.stderr)
+        else:
+            print(f'PASS target-lock-cases shared/{name}.tsv is what the rules here give, cases={count}')
+    known = {f'{n}.tsv' for n in OWN} | set(COPIES)
+    extra = sorted(str(p.relative_to(HOME)) for p in HOME.rglob('*') if p.is_file() and str(p.relative_to(HOME)) not in known)
+    if extra:
         bad += 1
         print(f'FAIL target-lock-cases unknown files: {" ".join(extra)}', file=sys.stderr)
     return 1 if bad else 0

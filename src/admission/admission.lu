@@ -1,0 +1,348 @@
+//! Who may use a root, decided before any of its state is read. A root that carries PAX's lock files is an
+//! installed system: its lock is taken and its disk proved. The locks live in the root handle, so closing it
+//! releases them in reverse order.
+
+use walk
+use target_lock
+use failpoint
+use trust_io as io
+use std.x.crypto.sha2 as sha2
+
+/// Stand-ins for what a test cannot have: a session, a volume of its own, a proved disk. All empty when shipped.
+pub struct Place { id: str, volume: bool, installer: bool }
+
+/// The shipped program's place: every answer comes from the system.
+pub fn real() -> Place { Place { id: "", volume: false, installer: false } }
+
+/// One name's bytes and whether everything about it is as its writer made it. state: absent, sound, bad or unknown.
+struct File { state: str, line: str, bytes: List[byte], fd: int }
+
+/// One look at every name that decides a root's kind. text holds all of it, for comparing whole.
+struct Look { state: str, id: str, text: str, trace: bool, lock: int, why: str }
+
+const UPDATE: str = "var/lib/pax-update"
+
+const LOCK: str = "var/lib/pax-update/lock"
+
+fn record(name: str, s: List[int]) -> str {
+    "{name} {s[0]} {s[1]} {s[4]} {s[5]} {s[6]} {s[7]} {s[9]} {s[10]}"
+}
+
+fn no_file(state: str) -> File {
+    File { state, line: state, bytes: List[byte](), fd: -1 }
+}
+
+/// Read one small file through a held directory: root's, private to its mode, one link, on the root's device.
+/// The handle stays open for the caller.
+fn file(r: walk.Root, d: walk.Dir, name: str, mode: int) -> File {
+    var state = "unknown"
+    let fd = fs_open_at(d.fd, name, 21, 0) else |e| match e {
+        not_found => { state = "bad"; -1 },
+        invalid => { state = "bad"; -1 },
+        _ => { -1 },
+    }
+    if fd < 0 { return no_file(state) }
+    let held = fs_fstat_record(fd) else |_| {
+        fs_close(fd) else |_| {}
+        return no_file("unknown")
+    }
+    let named = fs_lstat_at(d.fd, name) else |_| {
+        fs_close(fd) else |_| {}
+        return no_file("unknown")
+    }
+    if held[0] != 0 ||
+        held[4] != mode ||
+        held[5] != 1 ||
+        held[6] != 0 ||
+        held[7] != 0 ||
+        held[9] != r.dev ||
+        held[1] > 4096 ||
+        named[9] != held[9] ||
+        named[10] != held[10] {
+        fs_close(fd) else |_| {}
+        return no_file("bad")
+    }
+    var out = File { state: "sound", line: "", bytes: List[byte](), fd }
+    loop {
+        let chunk = fs_read_chunk(fd, 4097) else |e| match e {
+            eof => { break },
+            _ => { out.state = "unknown"; break },
+        }
+        if chunk.len == 0 { break }
+        for b in chunk { (mut out.bytes).push(b) }
+        if out.bytes.len > 4096 { break }
+    }
+    if out.state == "sound" && out.bytes.len != held[1] { out.state = "bad" }
+    out.line = "{record(name, held)} {sha2.to_hex(sha2.sum256(out.bytes))}"
+    out
+}
+
+fn close_file(f: File) { if f.fd >= 0 { fs_close(f.fd) else |_| {} } }
+
+fn same(a: List[byte], b: List[byte]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+/// A name in a directory that may itself be missing.
+fn name_in(r: walk.Root, d: walk.Dir, name: str) -> walk.Ident {
+    if d.fd < 0 { return walk.absent() }
+    walk.look(r, d, name, false)
+}
+
+fn there(i: walk.Ident) -> str {
+    if i.kind == "absent" { return "absent" }
+    if i.kind == "error" { return "unknown" }
+    "there"
+}
+
+/// Why a directory on the way to the lock files is not root's own, or "". line gets what was seen.
+fn parent(r: walk.Root, path: str, mut text: List[str]) -> str {
+    let d = walk.dir(r, path)
+    if d.error != "" {
+        if walk.missing(d) { (mut text).push("{path} absent"); return "" }
+        return "/{path}"
+    }
+    defer walk.close(d)
+    let s = fs_fstat_record(d.fd) else |_| { return "/{path}" }
+    (mut text).push("{path} {s[4]} {s[6]} {s[9]} {s[10]}")
+    if s[6] != 0 || s[4] & 18 != 0 || s[9] != r.dev { return "/{path}" }
+    ""
+}
+
+/// The lock directory: absent, sound, version, bad or unknown, with its marker's id and its lock file's handle.
+fn directory(r: walk.Root, i: walk.Ident, mut out: Look, mut text: List[str]) -> File {
+    if i.kind == "absent" { return no_file("absent") }
+    if i.kind == "error" { return no_file("unknown") }
+    (mut text).push("{UPDATE} {i.kind} {i.mode} {i.uid} {i.gid} {i.dev} {i.ino}")
+    if i.kind != "dir" || i.mode != 448 || i.uid != 0 || i.gid != 0 || i.dev != r.dev {
+        out.why = "/{UPDATE}"
+        return no_file("bad")
+    }
+    let d = walk.dir(r, UPDATE)
+    if d.error != "" { return no_file("unknown") }
+    defer walk.close(d)
+    var target = file(r, d, "target", 384)
+    close_file(target)
+    target.fd = -1
+    (mut text).push(target.line)
+    if target.state != "sound" { out.why = "/{UPDATE}/target"; return target }
+    let marker = target_lock.marker(target.bytes)
+    if marker.error == "malformed" {
+        out.why = "/{UPDATE}/target"
+        target.state = "bad"
+        return target
+    }
+    // Another version may have other files: only its marker is this one's to judge.
+    if marker.error == "version" { target.state = "version"; return target }
+    let lock = file(r, d, "lock", 384)
+    (mut text).push(lock.line)
+    if lock.state != "sound" || lock.bytes.len != 0 {
+        close_file(lock)
+        out.why = "/{LOCK}"
+        target.state = if lock.state == "unknown" { "unknown" } else { "bad" }
+        return target
+    }
+    out.id = marker.id
+    out.lock = lock.fd
+    target
+}
+
+/// Look at every name once. Nothing is decided here that a second look under the locks does not confirm.
+fn look(r: walk.Root) -> Look {
+    var out = Look { state: "", id: "", text: "none", trace: false, lock: -1, why: "" }
+    let lib = walk.dir(r, "var/lib")
+    let conf = walk.dir(r, "etc/pax-install")
+    defer walk.close(lib)
+    defer walk.close(conf)
+    if lib.error != "" && !walk.missing(lib) {
+        out.state = "unreadable"
+        out.why = "/var/lib"
+        return out
+    }
+    if conf.error != "" && !walk.missing(conf) {
+        out.state = "unreadable"
+        out.why = "/etc/pax-install"
+        return out
+    }
+    let update = name_in(r, lib, "pax-update")
+    let update_new = there(name_in(r, lib, "pax-update.new"))
+    let witness = name_in(r, conf, "target-lock")
+    let witness_new = there(name_in(r, conf, "target-lock.new"))
+    let evidence = there(name_in(r, conf, "package-state"))
+    let evidence_new = there(name_in(r, conf, "package-state.new"))
+    if update.kind == "absent" &&
+        update_new == "absent" &&
+        witness.kind == "absent" &&
+        witness_new == "absent" &&
+        evidence == "absent" &&
+        evidence_new == "absent" {
+        out.state = "absent"
+        return out
+    }
+    out.trace = true
+    var text = List[str]()
+    let target = directory(r, update, mut out, mut text)
+    var seen = "absent"
+    if witness.kind == "error" {
+        seen = "unknown"
+    } else if witness.kind != "absent" {
+        let w = file(r, conf, "target-lock", 420)
+        close_file(w)
+        (mut text).push(w.line)
+        seen = "differs"
+        if w.state == "unknown" { seen = "unknown" }
+        if w.state == "sound" && update.kind != "absent" && same(w.bytes, target.bytes) {
+            seen = "same"
+        }
+        if seen == "differs" && out.why == "" { out.why = "/etc/pax-install/target-lock" }
+    }
+    out.state = target_lock.state(target_lock.Names {
+        directory: target.state,
+        directory_new: update_new,
+        witness: seen,
+        witness_new,
+        evidence,
+        evidence_new,
+    })
+    if out.state == "malformed" && update.kind == "absent" && witness.kind == "absent" {
+        out.why = "the lock files are lost"
+    }
+    (mut text).push("{out.state} {update_new} {seen} {witness_new} {evidence} {evidence_new}")
+    for path in ["", "var", "var/lib", "etc", "etc/pax-install"] {
+        let bad = parent(r, path, mut text)
+        if bad != "" && out.state != "unreadable" {
+            out.state = "malformed"
+            out.why = bad
+        }
+    }
+    out.text = ""
+    for line in text { out.text += "{line}\n" }
+    out
+}
+
+fn forget(l: Look) { if l.lock >= 0 { fs_close(l.lock) else |_| {} } }
+
+/// Try a lock once: "", busy, io or unsupported.
+pub fn try_lock(fd: int, reading: bool) -> str {
+    let kind = if reading { 1 } else { 2 }
+    fs_lock(fd, kind) else |e| match e {
+        busy => { return "busy" },
+        io => { return "io" },
+        _ => { return "unsupported" },
+    }
+    ""
+}
+
+/// Whether a verb only reads.
+pub fn reader(verb: str) -> bool { verb == "status" || verb == "verify" }
+
+/// Whether a verb claims the root directory itself, which stands for the lock while no lock file is there: every
+/// verb on a mounted volume and in PAX's installer or rescue session, and init everywhere. Never the running root,
+/// whose directory any user could hold.
+fn claims(r: walk.Root, verb: str, place: Place) -> bool {
+    if verb == "init" || place.installer || place.volume { return true }
+    let system = os_name()
+    if system == "pax" {
+        let table = io.read("/proc/self/mountinfo", 1048576)
+        if target_lock.installer(system, table.error == "", table.bytes) { return true }
+    }
+    if r.ino != 2 { return false }
+    let running = fs_stat("/") else |_| { return true }
+    let volume = fs_statfs(r.path) else |_| { return true }
+    running[9] != r.dev && volume[10] == 61267
+}
+
+fn refuse(mut r: walk.Root, code: int, error: str) {
+    r.code = code
+    r.error = error
+}
+
+/// Stop at a named point of the test-only program. These points are not transitions, so a trace does not list them.
+pub fn stop(fp: failpoint.Fail, point: str) {
+    if fp.name == point { let _injected = failpoint.hit(fp, point, "") }
+}
+
+/// Decide what kind of root this is and take the locks that go before its state. option is the first option that is
+/// not for an installed system mounted elsewhere, or "". A refusal is left in the root's error and code.
+pub fn enter(mut r: walk.Root, verb: str, option: str, fp: failpoint.Fail, place: Place) {
+    let running = r.path == "/"
+    if !running && claims(r, verb, place) {
+        let why = try_lock(r.fd, reader(verb))
+        if why == "busy" {
+            refuse(mut r, 7, "locked: root claim: another program holds {r.path}")
+            return
+        }
+        if why != "" { refuse(mut r, 1, "lock-{why}: root claim {r.path}"); return }
+    }
+    let first = look(r)
+    stop(fp, "looked")
+    let uid = os_euid() else |_| { -1 }
+    if first.trace && uid != 0 {
+        forget(first)
+        refuse(mut r, 1, "needs-root: {r.path} is an installed PAX system; run this as root")
+        return
+    }
+    r.seen = first.text
+    if first.state == "absent" { return }
+    if first.state != "lock-only" && first.state != "complete" {
+        let at = if first.why == "" { r.path } else { first.why }
+        forget(first)
+        refuse(mut r, 1, "target-lock-{first.state}: {at}")
+        return
+    }
+    if !running && (!reader(verb) && verb != "rescue" || option != "") {
+        forget(first)
+        let what = if option != "" && (reader(verb) || verb == "rescue") { option } else { verb }
+        refuse(
+            mut r,
+            1,
+            "offline-target {what}: {r.path} is an installed PAX system, not the running one",
+        )
+        return
+    }
+    r.target = first.lock
+    let why = try_lock(first.lock, reader(verb))
+    if why == "busy" {
+        refuse(mut r, 7, "locked: target lock: another program holds /{LOCK}")
+        return
+    }
+    if why != "" { refuse(mut r, 1, "target-lock-{why}: /{LOCK}"); return }
+    r.marked = true
+    r.stand = place.id
+    let proof = prove(r)
+    if proof.error != "" { refuse(mut r, 1, proof.error); return }
+    if proof.id != first.id {
+        refuse(
+            mut r,
+            1,
+            "target-lock-foreign: the lock names partition {first.id}, the disk is {proof.id}",
+        )
+        return
+    }
+    r.proof = proof.facts
+}
+
+/// Look again under the locks and compare everything with the first look. Any difference refuses.
+pub fn confirm(r: walk.Root) -> str {
+    let changed = "target-lock-changed: {r.path} is not the root it was"
+    let s = fs_stat(r.path) else |_| { return changed }
+    if s[9] != r.dev || s[10] != r.ino { return changed }
+    let again = look(r)
+    forget(again)
+    if again.text != r.seen || (again.state != "absent") != r.marked { return changed }
+    ""
+}
+
+/// The same, with the disk proved again, before the first write to packages or state.
+pub fn still(r: walk.Root) -> str {
+    let changed = confirm(r)
+    if changed != "" || !r.marked { return changed }
+    let proof = prove(r)
+    if proof.error != "" { return proof.error }
+    if proof.facts != r.proof {
+        return "target-lock-changed: the disk under {r.path} is not the same"
+    }
+    ""
+}

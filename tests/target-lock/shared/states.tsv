@@ -14,7 +14,7 @@ all-and-evidence	complete	sound	absent	same	absent	there	absent
 all-and-both-evidence-names	complete	sound	absent	same	absent	there	there
 version-alone	version	version	absent	absent	absent	absent	absent
 version-and-witness	version	version	absent	same	absent	absent	absent
-version-and-other-witness	malformed	version	absent	differs	absent	absent	absent
+version-and-other-witness	version	version	absent	differs	absent	absent	absent
 directory-bad	malformed	bad	absent	absent	absent	absent	absent
 directory-bad-and-witness	malformed	bad	absent	differs	absent	absent	absent
 witness-alone	malformed	absent	absent	differs	absent	absent	absent
@@ -41,7 +41,7 @@ witness-unknown-otherwise-complete	unreadable	sound	absent	unknown	absent	there	
 witness-temporary-unknown-alone	unreadable	absent	absent	absent	unknown	absent	absent
 witness-temporary-unknown-otherwise-complete	unreadable	sound	absent	same	unknown	there	absent
 evidence-unknown-alone	unreadable	absent	absent	absent	absent	unknown	absent
-evidence-unknown-otherwise-complete	unreadable	sound	absent	same	absent	unknown	absent
+evidence-unknown-otherwise-complete	complete	sound	absent	same	absent	unknown	absent
 evidence-temporary-unknown-alone	unreadable	absent	absent	absent	absent	absent	unknown
-evidence-temporary-unknown-otherwise-complete	unreadable	sound	absent	same	absent	there	unknown
+evidence-temporary-unknown-otherwise-complete	complete	sound	absent	same	absent	there	unknown
 unknown-beside-bad	unreadable	bad	absent	unknown	absent	absent	absent

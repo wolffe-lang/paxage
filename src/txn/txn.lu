@@ -943,7 +943,7 @@ pub fn pending(c: Ctx) -> Pending {
     let path = "{state()}/transactions"
     let d = walk.dir(c.root, "{path}")
     if d.error != "" {
-        if walk.missing(d) && c.root.path != "/" { return Pending { name: "", error: "" } }
+        if walk.missing(d) && !walk.installed(c.root) { return Pending { name: "", error: "" } }
         return Pending { name: "", error: "pending-unreadable {path} ({d.error})" }
     }
     let listed = walk.names(d)
@@ -951,8 +951,9 @@ pub fn pending(c: Ctx) -> Pending {
     if listed.error != "" {
         return Pending { name: "", error: "pending-unreadable {path} ({listed.error})" }
     }
-    if listed.list.len == 0 { return Pending { name: "", error: "" } }
+    if listed.list.len == 0 && listed.odd == 0 { return Pending { name: "", error: "" } }
     var all = copy listed.list
+    if listed.odd > 0 { (mut all).push("({listed.odd} not UTF-8)") }
     list.sort_by(mut all, str_less)
     Pending { name: text.join(",", all), error: "" }
 }
