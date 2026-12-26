@@ -6,6 +6,7 @@ One binary, `paxage`; `pxg` is a symbolic link with identical behavior.
 Diagnostics start `paxage:` regardless of invocation name. Usage names both.
 
 - `version`: `paxage 0.5.1 (pxg; format v1, file trust, pack and stage, linux transactions)`.
+- `self-test`: C18 below; checks the client against answers built into it and lists the formats it reads.
 - `check-manifest FILE`: strict F2/F3 validation, exact-byte std SHA-256 and
   byte length. This does not authenticate a signer or a payload.
 - `compare V1 V2`: V2 versions, normalized result -1, 0 or 1.
@@ -511,3 +512,23 @@ and the error exits 1; the old directory is never restored or rewritten silently
 An interrupted staging operation can leave private `.trust-reset.N` directories
 or an empty reserved backup name. They are not accepted trust and are not selected
 as fallback state. Keep the named backup for inspection; reset does not delete it.
+
+## C18 — self-test
+
+`self-test [--expect RELEASE]`
+
+What a client says about itself, for the client it is about to replace. It checks its SHA-256, its strict Ed25519
+verification, and its readers for manifests, signed metadata, the package database, transaction intents and the
+record of a client replacement, each against an answer built into it, and each against a wrong input that must be
+refused. It needs no root directory, reads no file, no clock and no network, and writes nothing.
+
+Success prints, on stdout and in this order: `self-test paxage RELEASE`; `check NAME ok` for `sha256`, `ed25519`,
+`manifest`, `metadata`, `database`, `intent` and `client-record`; one line `reads NAME VERSION` for each format it
+reads, `reads feature F` for each manifest feature; and `self-test ok` last. A later client may add lines and never
+changes what one means.
+
+A failed check prints `check NAME failed` in its place, then `self-test-failed: NAME, ...` on stderr, exit 1. With
+`--expect`, another release than the one named refuses `self-test-release: this is HAVE, not RELEASE`, exit 1, before
+any check. Anything else on the command line is a usage error, exit 2.
+
+A client from before this section has no `self-test`: the verb is unknown to it, exit 2.
