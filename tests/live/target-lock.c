@@ -200,7 +200,8 @@ int main(void) {
     setbuf(stdout, NULL);
     signal(SIGPIPE, SIG_IGN);
     umask(022);
-    if (mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=755") || mkfifo(FIFO, 0600))
+    /* As PAX's init does it: the kernel gives a new tmpfs mode 1777, and a phase record below that is not believed. */
+    if (mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=755") || chmod("/run", 0755) || mkfifo(FIFO, 0600))
         printf("TROUBLE /run: errno %d\n", errno);
     FILE *f = fopen("/script", "re");
     while (f && fgets(line, sizeof line, f)) {
