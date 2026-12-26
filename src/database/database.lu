@@ -4,6 +4,7 @@
 
 use literal
 use schema
+use std.x.crypto.sha2 as sha2
 
 /// One installed package and the manifest object that describes its files.
 pub struct Installed { name: str, version: str, arch: str, slot: str, reason: str, manifest: str }
@@ -344,7 +345,21 @@ pub fn parse_current(bytes: List[byte]) -> Current {
 /// Whether a commit record and the generation it names are whole and belong to an installed root:
 /// "", current-invalid or database-invalid. The cases are tests/target-lock/records.tsv.
 pub fn record(current: List[byte], generation: List[byte]) -> str {
-    "unread {current.len} {generation.len}"
+    if current.len > 4096 { return "current-invalid" }
+    let c = parse_current(current)
+    if c.error != "" { return "current-invalid" }
+    if generation.len == 0 || generation.len > 1048576 { return "database-invalid" }
+    if sha2.to_hex(sha2.sum256(generation)) != c.database { return "database-invalid" }
+    let db = parse(generation)
+    let expected = if c.generation == 0 { "" } else { "t{c.generation}" }
+    if db.error != "" ||
+        db.generation != c.generation ||
+        c.transaction != expected ||
+        db.transaction != expected ||
+        db.ownership != "privileged" {
+        return "database-invalid"
+    }
+    ""
 }
 
 /// The package record for name, or -1.
