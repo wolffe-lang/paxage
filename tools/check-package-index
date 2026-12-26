@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""TRUST T22 and T23 against tools/generate-package-index: the rows a reader and a writer of the index are held to.
+
+    check-package-index [--rows a,b]
+
+Needs only Python. Each forged page has the hashes above it put right, except where the hash is the
+point. tests/package-index/vectors.json holds a small tree in four steps, with every page's bytes, for other readers and writers.
+"""
+import argparse
+import copy
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import random
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+loader = importlib.machinery.SourceFileLoader('generate_package_index', str(ROOT / 'tools/generate-package-index'))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+gi = importlib.util.module_from_spec(spec)
+loader.exec_module(gi)
+
+ROWS = {}
+FAILED = []
+
+
+def row(name):
+    def keep(f):
+        ROWS[name] = f
+        return f
+    return keep
+
+
+def check(ok, name, detail=''):
+    print(f'{"PASS" if ok else "FAIL"} {name}{"" if ok else f" {detail}"[:300]}', flush=True)
+    if not ok:
+        FAILED.append(name)
+
+
+def refusal(f):
+    try:
+        f()
+    except gi.Refused as error:
+        return str(error)
+    return 'accepted'
+
+
+def of_site(names, versions, seed=7):
+    changes = gi.unique(entries for entries, _ in gi.site(names, versions, seed))
+    return sorted(changes, key=lambda e: gi.sort_key(e['key']))
+
+
+def tree_of(changes):
+    tree = gi.Tree()
+    tree.apply(changes)
+    return tree
+
+
+def entries_of(tree):
+    return list(gi.walk(tree.pages.get, tree.index))
+
+
+@row('index-versions')
+def index_versions(name):
+    text = (ROOT / 'tests/versions.tsv').read_text().splitlines()
+    lines = [line.split('\t') for line in text if line and not line.startswith('#')]
+    seen, wrong = 0, []
+    for line in lines:
+        a, b = map(gi.version_key, line[:2])
+        seen += 1
+        if (a > b) - (a < b) != int(line[2]):
+            wrong.append(line)
+    check(seen >= 15 and not wrong, name, f'seen={seen} wrong={wrong}')
+
+
+@row('index-vectors')
+def index_vectors(name):
+    want = json.loads(gi.VECTORS.read_text())
+    check(gi.small() == want and len(want['steps']) == 4 and want['steps'][-1]['index']['height'] >= 2, name)
+
+
+@row('index-find')
+def index_find(name):
+    changes = of_site(300, 4000)
+    tree = tree_of(changes)
+    wrong = [e['key'] for e in changes if gi.lookup(tree.pages.get, tree.index, e['key']) != e]
+    check(not wrong and entries_of(tree) == changes, name, repr(wrong[:3]))
+
+
+@row('index-absent')
+def index_absent(name):
+    changes = of_site(300, 4000)
+    tree, rng = tree_of(changes), random.Random(3)
+    present = {gi.sort_key(e['key']) for e in changes}
+    wrong = []
+    for e in rng.sample(changes, 500):
+        for i, text in ((-1, '0.0.1-1'), (-1, '99-1'), (1, 'zz'), (1, '0')):
+            key = list(e['key'])
+            if key[0] != 'package' and i == -1:
+                continue
+            key[i] = text if i == -1 else key[i] + text
+            if gi.sort_key(key) not in present and gi.lookup(tree.pages.get, tree.index, key) is not None:
+                wrong.append(key)
+    ends = [['a'], ['zzz', 'later'], ['provides', '0', '0'], ['replaces', 'zzz', 'zzz']]
+    wrong += [k for k in ends if gi.lookup(tree.pages.get, tree.index, k) is not None]
+    check(not wrong, name, repr(wrong[:3]))
+
+
+@row('index-grow')
+def index_grow(name):
+    changes = of_site(100, 2500, seed=11)
+    rng = random.Random(5)
+    rng.shuffle(changes)
+    tree, have, worst, largest = gi.Tree(), {}, 0, 0
+    steps = [1] * 600 + [7] * 60 + [200] * 20
+    at, good = 0, True
+    for n in steps:
+        batch = changes[at:at + n]
+        at += n
+        if not batch:
+            break
+        before, height = tree.written, tree.index['height']
+        tree.apply(batch)
+        if n == 1:
+            worst = max(worst, tree.written - before - 2 * height)
+        have.update((gi.sort_key(e['key']), e) for e in batch)
+        good = good and entries_of(tree) == [have[k] for k in sorted(have)]
+        good = good and tree.index['versions'] == sum(k[0] == b'package' for k in have)
+    largest = max(map(len, tree.pages.values()))
+    # One entry more: at most two pages a level, and one page on top when the tree gets higher.
+    check(good and at >= len(changes) and worst <= 1 and largest <= gi.PAGE, name,
+          f'good={good} at={at} of={len(changes)} worst={worst} largest={largest}')
+
+
+@row('index-same')
+def index_same(name):
+    changes, rng = of_site(80, 900, seed=13), random.Random(1)
+    start, rest, roots = changes[::3], [e for i, e in enumerate(changes) if i % 3], set()
+    for _ in range(5):
+        tree = tree_of(rng.sample(start, len(start)))
+        tree.apply(rng.sample(rest, len(rest)))
+        roots.add(json.dumps(tree.index))
+    check(len(roots) == 1, name, f'{len(roots)} different trees')
+
+
+@row('index-kept')
+def index_kept(name):
+    # Pages that do not change keep their hash, and an entry put again as it was changes nothing.
+    changes = of_site(200, 3000, seed=17)
+    tree = tree_of(changes)
+    before, index = set(gi.reachable(tree)), copy.deepcopy(tree.index)
+    tree.apply(changes[10:12])
+    same = tree.index == index
+    mark = copy.deepcopy(changes[10])
+    mark['value']['withdrawn'] = 'It does not start.'
+    tree.apply([mark])
+    new = set(gi.reachable(tree)) - before
+    found = gi.lookup(tree.pages.get, tree.index, mark['key'])
+    check(same and len(new) <= 2 * index['height'] and found == mark, name, f'same={same} new={len(new)}')
+
+
+def forge(tree, edit, level=1, which=1):
+    """The tree with one page edited on `level` (1 is a leaf), and all hashes above it put right."""
+    pages, index = dict(tree.pages), copy.deepcopy(tree.index)
+    path, ref, height = [], index['root'], index['height']
+    while height > level:
+        page = json.loads(pages[ref['sha256']])
+        at = min(which, len(page['entries']) - 1)
+        path.append((page, at))
+        ref, height = page['entries'][at], height - 1
+    page = json.loads(pages[ref['sha256']])
+    data = edit(page)
+    while True:
+        if not isinstance(data, bytes):
+            data = gi.canonical(data)
+        ref = {'length': len(data), 'sha256': gi.digest(data)}
+        pages[ref['sha256']] = data
+        if not path:
+            break
+        data, at = path.pop()
+        data['entries'][at].update(ref)
+    index['root'] = ref
+    return pages, index
+
+
+def swap(page):
+    e = page['entries']
+    e[1], e[2] = e[2], e[1]
+    return page
+
+
+def changed(**fields):
+    return lambda page: {**page, **fields}
+
+
+def moved(field, value):
+    """The last entry of a page under another key."""
+    def edit(page):
+        page['entries'][-1][field] = value
+        return page
+    return edit
+
+
+@row('index-forged')
+def index_forged(name):
+    tree = tree_of(of_site(300, 4000))
+    assert tree.index['height'] == 3
+    last = ['replaces', 'zzz', 'zzz']
+    double = lambda p: {**p, 'entries': [p['entries'][0], *p['entries']]}
+    for case, want, edit, level in (
+            ('swapped', 'index-order', swap, 1), ('swapped-above', 'index-order', swap, 2),
+            ('twice', 'index-order', double, 1),
+            ('first-gone', 'index-range', lambda p: {**p, 'entries': p['entries'][1:]}, 1),
+            ('past-the-end', 'index-range', moved('key', last), 1),
+            ('past-the-end-above', 'index-range', moved('first', last), 2),
+            ('last-gone', 'index-count', lambda p: {**p, 'entries': p['entries'][:-1]}, 1),
+            ('last-gone-above', 'index-count', lambda p: {**p, 'entries': p['entries'][:-1]}, 2),
+            ('height', 'index-height', changed(height=2), 1), ('empty', 'index-page', changed(entries=[]), 1),
+            ('format', 'index-page', changed(format=2), 1),
+            ('spaces', 'index-page', lambda p: json.dumps(p).encode(), 1),
+            ('cut', 'index-page', lambda p: gi.canonical(p)[:-1], 1),
+            ('no-value', 'index-page', moved('value', None), 1),
+            ('bad-key', 'index-page', moved('key', ['package', 'a']), 1)):
+        pages, index = forge(tree, edit, level)
+        got = refusal(lambda: list(gi.walk(pages.get, index)))
+        check(got == want, f'{name}-{case}', f'{got}, not {want}')
+    victim = json.loads(tree.pages[tree.index['root']['sha256']])['entries'][1]['sha256']
+    other = json.loads(tree.pages[tree.index['root']['sha256']])['entries'][0]['sha256']
+    for case, want, data in (('altered', 'index-hash', tree.pages[victim].replace(b'"', b"'", 1)),
+                             ('other-page', 'index-hash', tree.pages[other]), ('short', 'index-hash', b''),
+                             ('missing', 'index-missing', None)):
+        got = refusal(lambda: list(gi.walk({**tree.pages, victim: data}.get, tree.index)))
+        check(got == want, f'{name}-{case}', f'{got}, not {want}')
+    # A lookup meets the same checks on its way.
+    pages, index = forge(tree, moved('key', last))
+    leaf = json.loads(pages[json.loads(pages[index['root']['sha256']])['entries'][1]['sha256']])['entries'][1]
+    got = refusal(lambda: gi.lookup(pages.get, index, leaf['first']))
+    check(got == 'index-range', f'{name}-lookup', got)
+
+
+@row('index-field')
+def index_field(name):
+    tree = tree_of(of_site(20, 100))
+    good = tree.index
+    for case, want, index in (
+            ('later', 'index-later', {**good, 'format': 2}), ('later-shape', 'index-later', {'format': 9}),
+            ('height', 'index-field', {**good, 'height': 0}), ('no-root', 'index-field', {**good, 'root': {}}),
+            ('list', 'index-field', []), ('count', 'index-count', {**good, 'versions': good['versions'] + 1}),
+            ('too-high', 'index-height', {**good, 'height': good['height'] + 1}),
+            ('long', 'index-page', {**good, 'root': {**good['root'], 'length': gi.READ + 1}})):
+        got = refusal(lambda: list(gi.walk(tree.pages.get, index)))
+        check(got == want, f'{name}-{case}', f'{got}, not {want}')
+    extra = {**good, 'later-field': 1}
+    check(len(list(gi.walk(tree.pages.get, extra))) == 100 + sum(e['key'][0] != 'package' for e in entries_of(tree)),
+          f'{name}-unknown')
+
+
+@row('index-later-kind')
+def index_later_kind(name):
+    # Entries of a kind this format does not know sort by their parts, and stand in nobody's way.
+    changes = of_site(100, 1200)
+    later = [{'key': ['space', f's{i:03d}', 'x'], 'value': {'n': i}} for i in range(200)]
+    later += [{'key': ['a-kind', f'{i:03d}'], 'value': {}} for i in range(50)]
+    tree = tree_of(changes + later)
+    wrong = [e['key'] for e in changes + later if gi.lookup(tree.pages.get, tree.index, e['key']) != e]
+    check(not wrong and tree.index['versions'] == 1200, name, repr(wrong[:3]))
+
+
+@row('index-long')
+def index_long(name):
+    # Entries near the limit each: pages stay under theirs. One over it is refused, and so are two of one key.
+    def entry(i, size):
+        return {'key': ['later', f'{i:03d}'], 'value': {'text': 'x' * size}}
+    tree = tree_of([entry(i, 8100) for i in range(40)])
+    check(max(map(len, tree.pages.values())) <= gi.PAGE and len(entries_of(tree)) == 40, name)
+    check(refusal(lambda: tree_of([entry(1, 8192)])) == 'index-entry', f'{name}-refused')
+    check(refusal(lambda: tree_of([entry(1, 1), entry(1, 2)])) == 'index-order', f'{name}-twice')
+    a, b = gi.package('a', '1.0-1')[0], gi.package('a', '1.00-1')[0]
+    check(refusal(lambda: tree_of(a + b)) == 'index-order', f'{name}-equal-versions')
+
+
+@row('index-big')
+def index_big(name):
+    # 2,000 packages, 20,000 versions: three pages find any of them.
+    changes = of_site(2000, 20000, seed=20261226)
+    tree, asked = tree_of(changes), []
+
+    def fetch(page):
+        asked.append(len(tree.pages[page]))
+        return tree.pages[page]
+    most, rng = (0, 0), random.Random(9)
+    for e in rng.sample(changes, 1000):
+        asked.clear()
+        assert gi.lookup(fetch, tree.index, e['key']) == e
+        most = max(most, (len(asked), sum(asked)))
+    before = tree.written
+    tree.apply(gi.package('one-more', '1-1')[0])
+    new = tree.written - before
+    check(tree.index['height'] == 3 and most[0] == 3 and most[1] <= 3 * gi.PAGE and new <= 6, name, f'{most} new={new}')
+    print(f'  {name}: pages a lookup={most[0]} bytes={most[1]} new pages for one version={new}')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--rows', default='')
+    a = p.parse_args()
+    names = a.rows.split(',') if a.rows else list(ROWS)
+    if set(names) - set(ROWS):
+        p.error(f'unknown rows {sorted(set(names) - set(ROWS))}')
+    for name in names:
+        try:
+            ROWS[name](name)
+        except Exception as error:
+            check(False, name, f'{type(error).__name__}: {error}')
+    print(f'check-package-index rows={len(names)} failed={len(FAILED)}')
+    return 1 if FAILED else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
