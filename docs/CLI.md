@@ -34,7 +34,8 @@ and `upgrade` use the stored origin. There `upgrade` takes package names, or
 exactly `all`, as TRANSACTIONS X1 describes. Neither `--now` nor `--tls-roots` is a live option. `<file>.paxage-new` is a three-way config
 proposal (TRANSACTIONS X9).
 
-Exit 0 success; 1 malformed data, I/O or safety refusal; 2 usage; 3 proven
+Exit 0 success; 1 malformed data, I/O or safety refusal, and `status` while something keeps
+packages from being changed (C14); 2 usage; 3 proven
 unsatisfiable snapshot; 4 budget exceeded (search incomplete); 5 independent
 checker disagreement; 6 refused verb (`sync`); 7 another program holds one of the root's
 locks (TRANSACTIONS X4, X13), and never anything else; 8 a transaction is pending and only `rescue` may act; 9 a rescue refusal (a
@@ -401,8 +402,17 @@ excluded, since they are recorded and never applied); drift prints `drift PATH (
 exits 1. While a writer runs it exits 7, and 8 when work was left behind. Success:
 `verify ok`.
 
-When a root's record of package set-up is damaged, `status` still answers and prints two
-warning lines on stderr; `verify` refuses `package-state-invalid` (TRANSACTIONS X13).
+`status` exits 1 when it finds something that keeps packages from being changed, so that a
+script notices without reading the text. It still prints everything it can read. There are
+two such cases:
+
+- **Work was cut.** It prints `recovery-needed t<N>`, and `pending` names it in the JSON. Run
+  `rescue`. On a plain directory, where `status` takes no lock, an install that is still
+  running looks the same.
+- **The record of package set-up is damaged** (TRANSACTIONS X13). It prints two warning lines
+  on stderr, with `--json` too. `verify` refuses `package-state-invalid`.
+
+Otherwise it exits 0. When it cannot answer at all, it exits 1 or 7 and says why on stderr.
 
 `verify --root DIR --unowned` does the same, then walks the whole root (TRANSACTIONS
 X12) and prints `unowned PATH` for each path that no record of the current generation
