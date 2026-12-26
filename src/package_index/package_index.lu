@@ -1,0 +1,309 @@
+//! Reads the package index (TRUST T22): a tree of pages under one signed hash, a page at a time.
+//!
+//! Nothing here reads a file or the network. A Walk says which page it needs next; the caller gets that page from
+//! wherever it has it and hands over the bytes. Every page is checked in full before any of it is used, so an entry that
+//! comes out is one the signature covers, and a key that does not come out is not in the index.
+
+use trust_json as json
+use trust_metadata as meta
+use schema
+use version
+
+/// A page as the one above it names it.
+pub struct Ref { length: int, sha256: str, versions: int }
+
+/// The signed list's `index` field. Without one, height is 0 and error is "".
+pub struct Top { height: int, root: Ref, error: str }
+
+/// One file of a package version; length is -1 when there is none.
+pub struct File { length: int, sha256: str }
+
+/// An entry. The fields after key are those of a package version, and empty for other kinds.
+pub struct Entry {
+    key: List[str],
+    schema: int,
+    features: List[str],
+    manifest: File,
+    payload: File,
+    buildinfo: File,
+    site_data: File,
+    withdrawn: str,
+    removed: str,
+}
+
+/// A page still to be read. An empty low or high is no bound.
+struct Todo { page: Ref, height: int, low: List[str], high: List[str] }
+
+/// A way through every entry whose key begins with some parts, a page at a time. `entries` holds what the last page
+/// gave; `read` counts pages. After an error nothing more is asked for, and entries is empty. The error is a number so
+/// that a caller can give each page its own region; error() names it.
+pub struct Walk {
+    prefix: List[str],
+    newest: bool,
+    todo: List[Todo],
+    entries: List[Entry],
+    read: int,
+    fault: int,
+}
+
+/// T22's refusals, by the number a Walk holds.
+fn faults() -> List[str] {
+    [
+        "",
+        "index-field",
+        "index-later",
+        "index-page",
+        "index-missing",
+        "index-hash",
+        "index-height",
+        "index-order",
+        "index-range",
+        "index-count",
+    ]
+}
+
+fn fault(name: str) -> int {
+    let names = faults()
+    for i in 0..names.len { if names[i] == name { return i } }
+    3
+}
+
+/// Why the walk ended early, by T22's name, or "".
+pub fn error(w: Walk) -> str { faults()[w.fault] }
+
+fn no_file() -> File { File { length: -1, sha256: "" } }
+
+/// A reference's length and hash, or a length of -1.
+fn reference(d: json.Data, n: int, versions: int) -> Ref {
+    let sha256 = meta.text(d, n, "sha256")
+    if !schema.digest(sha256) { return Ref { length: -1, sha256: "", versions: 0 } }
+    Ref { length: meta.number(d, n, "length"), sha256, versions }
+}
+
+/// Reads the index field of the signed object at node `signed`.
+pub fn top(d: json.Data, signed: int) -> Top {
+    var out = Top { height: 0, root: Ref { length: -1, sha256: "", versions: 0 }, error: "" }
+    let n = json.field(d, signed, "index")
+    if n < 0 { return out }
+    out.error = "index-field"
+    let format = meta.number(d, n, "format")
+    if format < 0 { return out }
+    if format != 1 { out.error = "index-later"; return out }
+    let height = meta.number(d, n, "height")
+    let versions = meta.number(d, n, "versions")
+    let root = reference(d, json.field(d, n, "root"), versions)
+    if height < 1 || versions < 0 || root.length < 0 { return out }
+    Top { height, root, error: "" }
+}
+
+/// Whether a key's parts are those its kind has.
+fn sound(key: List[str]) -> bool {
+    if key.len == 0 { return false }
+    if key[0] == "package" {
+        return key.len == 5 &&
+            schema.identity(key[1]) &&
+            schema.identity(key[2]) &&
+            schema.identity(key[3]) &&
+            version.valid(key[4])
+    }
+    if key[0] == "provides" || key[0] == "replaces" {
+        return key.len == 3 && schema.identity(key[1]) && schema.identity(key[2])
+    }
+    true
+}
+
+/// The order of two keys, or of a key and the first parts of others: only the parts both have are compared.
+fn parts(a: List[str], b: List[str]) -> int {
+    let n = if a.len < b.len then a.len else b.len
+    for i in 0..n {
+        let c = if i == 4 && a[0] == "package" {
+            version.compare(a[i], b[i])
+        } else {
+            version.lexical(a[i], b[i])
+        }
+        if c != 0 { return c }
+    }
+    0
+}
+
+/// T22's order of keys: negative, 0 or positive.
+pub fn compare(a: List[str], b: List[str]) -> int {
+    let c = parts(a, b)
+    if c != 0 { return c }
+    a.len - b.len
+}
+
+/// Whether no other key begins with these parts.
+fn whole(key: List[str]) -> bool {
+    if key.len == 5 { return key[0] == "package" }
+    key.len == 3 && (key[0] == "provides" || key[0] == "replaces")
+}
+
+/// Starts a walk over the entries whose key begins with prefix: a whole key finds one entry, ["package", NAME] every
+/// version of a name, and no parts everything. With newest the last entry comes first.
+pub fn start(t: Top, prefix: List[str], newest: bool) -> Walk {
+    var w = Walk {
+        prefix: copy prefix,
+        newest,
+        todo: List[Todo](),
+        entries: List[Entry](),
+        read: 0,
+        fault: fault(t.error),
+    }
+    if t.error == "" && t.height > 0 {
+        (mut w.todo).push(Todo {
+            page: copy t.root,
+            height: t.height,
+            low: List[str](),
+            high: List[str](),
+        })
+    }
+    w
+}
+
+/// The SHA-256 of the page to hand over next, or "" at the end and after an error.
+pub fn wants(w: Walk) -> str {
+    if w.fault != 0 || w.todo.len == 0 { return "" }
+    w.todo[w.todo.len - 1].page.sha256
+}
+
+/// The length that page must have. Nobody needs to fetch more than one byte beyond it.
+pub fn length(w: Walk) -> int {
+    if w.todo.len == 0 { return 0 }
+    w.todo[w.todo.len - 1].page.length
+}
+
+fn key(d: json.Data, n: int) -> List[str] {
+    var out = List[str]()
+    if n < 0 || d.nodes[n].kind != "array" { return out }
+    for i in json.children(d, n) {
+        if d.nodes[i].kind != "string" { return List[str]() }
+        (mut out).push(d.nodes[i].text)
+    }
+    out
+}
+
+fn file(d: json.Data, files: int, name: str) -> File {
+    let r = reference(d, json.field(d, files, name), 0)
+    File { length: r.length, sha256: r.sha256 }
+}
+
+/// An entry of a leaf, or one with an empty key when it is not sound.
+fn entry(d: json.Data, n: int) -> Entry {
+    var e = Entry {
+        key: List[str](),
+        schema: 0,
+        features: List[str](),
+        manifest: no_file(),
+        payload: no_file(),
+        buildinfo: no_file(),
+        site_data: no_file(),
+        withdrawn: "",
+        removed: "",
+    }
+    let k = key(d, json.field(d, n, "key"))
+    let v = json.field(d, n, "value")
+    if !sound(k) || v < 0 || d.nodes[v].kind != "object" { return e }
+    if k[0] != "package" { e.key = k; return e }
+    e.schema = meta.number(d, v, "schema")
+    let features = json.field(d, v, "features")
+    if e.schema < 1 || features < 0 || d.nodes[features].kind != "array" { return e }
+    for i in json.children(d, features) {
+        if d.nodes[i].kind != "string" || d.nodes[i].text == "" { return e }
+        (mut e.features).push(d.nodes[i].text)
+    }
+    let files = json.field(d, v, "files")
+    e.manifest = file(d, files, "manifest")
+    e.payload = file(d, files, "payload")
+    e.buildinfo = file(d, files, "buildinfo")
+    e.site_data = file(d, files, "site-data")
+    if e.manifest.length < 0 || e.payload.length < 0 || e.buildinfo.length < 0 { return e }
+    if e.site_data.length < 0 && json.field(d, files, "site-data") >= 0 { return e }
+    e.withdrawn = meta.text(d, v, "withdrawn")
+    e.removed = meta.text(d, v, "removed")
+    if e.withdrawn == "" && json.field(d, v, "withdrawn") >= 0 { return e }
+    if e.removed == "" && json.field(d, v, "removed") >= 0 { return e }
+    e.key = k
+    e
+}
+
+/// Gives the walk the page wants() named: checks it as T22 says, and goes on. What reading it needs is given back at the
+/// end; only the entries and the pages still to be read stay.
+pub fn give(mut w: Walk, bytes: List[byte]) {
+    (mut w.entries).reset()
+    if w.fault != 0 { return }
+    let t = (mut w.todo).pop() else |_| { return }
+    w.read += 1
+    region scratch { w.fault = fault(page(mut w, t, bytes)) }
+    if w.fault != 0 { (mut w.entries).reset() }
+}
+
+/// Ends the walk because the page it wants is not there.
+pub fn absent(mut w: Walk) {
+    (mut w.entries).reset()
+    if w.fault == 0 { w.fault = fault("index-missing") }
+}
+
+fn page(mut w: Walk, t: Todo, bytes: List[byte]) -> str {
+    if t.page.length > 1048576 { return "index-page" }
+    if bytes.len != t.page.length || meta.digest(bytes) != t.page.sha256 { return "index-hash" }
+    let d = json.parse(bytes)
+    if d.error != "" ||
+        !d.nodes[0].canonical ||
+        d.nodes[0].start != 0 ||
+        d.nodes[0].end != bytes.len {
+        return "index-page"
+    }
+    let height = meta.number(d, 0, "height")
+    let list = json.field(d, 0, "entries")
+    if meta.number(d, 0, "format") != 1 || height < 0 || list < 0 { return "index-page" }
+    if d.nodes[list].kind != "array" { return "index-page" }
+    if height != t.height { return "index-height" }
+    var keys = List[List[str]]()
+    var entries = List[Entry]()
+    var below = List[Ref]()
+    var versions = 0
+    for n in json.children(d, list) {
+        if height == 1 {
+            let e = entry(d, n)
+            if e.key.len == 0 { return "index-page" }
+            if e.key[0] == "package" { versions += 1 }
+            (mut keys).push(copy e.key)
+            (mut entries).push(e)
+        } else {
+            let first = key(d, json.field(d, n, "first"))
+            let r = reference(d, n, meta.number(d, n, "versions"))
+            if !sound(first) || r.length < 0 || r.versions < 0 { return "index-page" }
+            versions += r.versions
+            (mut keys).push(first)
+            (mut below).push(r)
+        }
+    }
+    let count = keys.len
+    if count == 0 && (height > 1 || t.low.len > 0) { return "index-page" }
+    for i in 1..count { if compare(keys[i - 1], keys[i]) >= 0 { return "index-order" } }
+    if count > 0 {
+        if t.low.len > 0 && compare(keys[0], t.low) != 0 { return "index-range" }
+        if t.high.len > 0 && compare(keys[count - 1], t.high) >= 0 { return "index-range" }
+    }
+    if versions != t.page.versions { return "index-count" }
+    // The next page is the last of todo, so what is to come first goes on last.
+    for k in 0..count {
+        let i = if w.newest == (height > 1) then k else count - 1 - k
+        let from = parts(keys[i], w.prefix)
+        if height == 1 {
+            if from == 0 && keys[i].len >= w.prefix.len { (mut w.entries).push(copy entries[i]) }
+            continue
+        }
+        if from > 0 { continue }
+        var high = copy t.high
+        if i + 1 < count {
+            high = copy keys[i + 1]
+            let to = parts(high, w.prefix)
+            if to < 0 || to == 0 && whole(w.prefix) { continue }
+        }
+        let next = Todo { page: copy below[i], height: height - 1, low: copy keys[i], high }
+        (mut w.todo).push(copy next)
+    }
+    ""
+}
