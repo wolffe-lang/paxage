@@ -148,8 +148,18 @@ and restores the record of package set-up. `live` and `live-reverse` do the same
 the guest's first program, `target-lock.c`, writes as PAX's init does. `boot` uses PAX's own init: a maintenance
 session, an ordinary start, and a start with a damaged record. `--group`, `--session`, `--fs` and `--leg` select rows.
 
-These rows do not run PAX's own boot tool against the client, and do not mount through PAX's rescue tool. A lock held
-by a test program shows what the client does, not that the two programs agree.
+A lock held by a test program shows what the client does, not that two programs agree. `tests/live/pax_boot.py` runs the
+shipped client against PAX's shipped `pax-boot` on one disk, made by the helpers of PAX's own rows:
+
+```sh
+python3 -I tests/live/pax_boot.py --pax "$PAX" --tools "$TOOLS" --stick "$STICK" --out "$OUT"
+```
+
+`TOOLS` holds static builds of that tree's `pax-boot`, `paxfat`, `paxgpt` and `pax-rescue`. `both` stops `pax-boot` while its
+real `paxfat` writes the boot partition and asks the client, then the other way round. `killed` kills `pax-boot` there,
+so only the lock its `paxfat` still holds keeps the client out; `killed-unmarked` does that on a disk without the update
+lock. `loop` starts both at once, many times. After each guest the host checks both partitions. In a rescue session the
+disk is mounted by PAX's `pax-rescue mount`.
 
 ## Public-site rows
 
