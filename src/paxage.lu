@@ -2,6 +2,7 @@
 //! The paxage CLI: formats, planning, pack and stage, file trust, and transactions
 //! over a synthetic root. The root verbs live in root_cli.
 
+use reserved
 use literal
 use schema
 use model
@@ -295,6 +296,12 @@ fn trust(args: List[str]) -> int {
     }
     let o = trust_options.parse(args, start)
     if o.error != "" { return bad_usage(o.error) }
+    for name in ["--keys", "--state", "--cache", "--repo", "--stage", "--out"] {
+        let value = trust_options.flag_value(o, name)
+        let path = if text.contains(value, "://") { trust_options.file_path(value) } else { value }
+        let kept = reserved.refusal(path)
+        if kept != "" { return fail(kept) }
+    }
     // key-id reads no clock and prints nothing but the key.
     var now = 0
     if operation != "key-id" { now = trust_options.now(o) }
