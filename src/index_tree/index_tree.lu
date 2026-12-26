@@ -1,0 +1,413 @@
+//! Writes the package index (TRUST T23), and says what changed between two of them.
+//!
+//! Pages are files of one directory, named by their SHA-256. Both functions read only the pages they must: adding a
+//! version reads the pages on its way, and a comparison passes over every page the two trees share. Each page read is
+//! checked as a client checks it (T22). Nothing here writes a file: new pages are given back.
+
+use model
+use package_index as index
+use std.list as list
+use trust_io as io
+use trust_json as json
+use trust_metadata as meta
+use trust_writer as writer
+
+/// An entry to put into the index: its key and its canonical bytes.
+pub struct Item { key: List[str], text: str }
+
+/// A page of the new tree that the old one may not have.
+pub struct Made { sha256: str, text: str }
+
+/// The tree after apply(): its top, the pages made for it, and T22's or T23's refusal, or "".
+pub struct Tree { top: index.Top, pages: List[Made], error: str }
+
+/// One difference: "added", "dropped", "changed", or "marked" when only withdrawn or removed differ. `entry` is the new
+/// one, or the old one when it was dropped.
+pub struct Change { kind: str, entry: index.Entry }
+
+/// What differs, in the order of the keys, and how many pages were read to know.
+pub struct Diff { changes: List[Change], read: int, error: str }
+
+/// T23: a page over PAGE bytes is cut into pages of at most FILL, and no entry is longer than LONGEST.
+const PAGE: int = 12288
+
+const FILL: int = 9216
+
+const LONGEST: int = 8192
+
+fn key_text(key: List[str]) -> str {
+    var out = ""
+    for part in key {
+        if out != "" { out += "," }
+        out += writer.quote(part)
+    }
+    "[{out}]"
+}
+
+fn file_text(f: index.File) -> str { "{{\"length\":{f.length},\"sha256\":\"{f.sha256}\"}}" }
+
+/// What the index says about one version: its own entry, and one for each name it provides or replaces. Nothing when a
+/// name or a feature cannot be written. Of `e` only the files, the schema and the features are read.
+pub fn items(p: model.Package, e: index.Entry) -> List[Item] {
+    var out = List[Item]()
+    var features = ""
+    for f in e.features {
+        let q = writer.quote(f)
+        if q == "" { return out }
+        if features != "" { features += "," }
+        features += q
+    }
+    var files = "\"buildinfo\":{file_text(e.buildinfo)},\"manifest\":{file_text(e.manifest)}"
+    files += ",\"payload\":{file_text(e.payload)}"
+    if e.site_data.length >= 0 { files += ",\"site-data\":{file_text(e.site_data)}" }
+    var keys = List[List[str]]()
+    (mut keys).push(["package", p.name, p.arch, p.slot, p.version])
+    for o in p.provides { (mut keys).push(["provides", o.name, p.name]) }
+    for r in p.replaces { (mut keys).push(["replaces", r.name, p.name]) }
+    for i in 0..keys.len {
+        if !index.sound(keys[i]) { return List[Item]() }
+        var value = ""
+        if i == 0 {
+            value = "\"features\":[{features}],\"files\":{{{files}}},\"schema\":{e.schema}"
+        }
+        (mut out).push(Item {
+            key: copy keys[i],
+            text: "{{\"key\":{key_text(keys[i])},\"value\":{{{value}}}}}",
+        })
+    }
+    out
+}
+
+fn earlier(a: Item, b: Item) -> bool { index.compare(a.key, b.key) < 0 }
+
+/// The items in order, each once: several versions may provide the same name. Two different entries of one key both
+/// stay, and apply() refuses them.
+pub fn gather(items: List[Item]) -> List[Item] {
+    var sorted = copy items
+    list.sort_by(mut sorted, earlier)
+    var out = List[Item]()
+    for i in 0..sorted.len {
+        if i > 0 && sorted[i].text == sorted[i - 1].text { continue }
+        (mut out).push(copy sorted[i])
+    }
+    out
+}
+
+/// A page as the one above it will name it.
+struct Up { first: List[str], page: index.Ref }
+
+fn page_text(height: int, entries: str) -> str {
+    "{{\"entries\":[{entries}],\"format\":1,\"height\":{height}}}"
+}
+
+/// Makes one page of items[from..to].
+fn put(height: int, items: List[Item], counts: List[int], from: int, to: int, mut out: Tree) -> Up {
+    var first = List[str]()
+    if from < to { first = copy items[from].key }
+    var versions = 0
+    var bytes = List[byte]()
+    for i in from..to {
+        versions += counts[i]
+        if i > from { (mut bytes).push(44 as byte) }
+        for b in items[i].text.bytes() { (mut bytes).push(b) }
+    }
+    let text = page_text(height, str_from_utf8(bytes) else "")
+    let whole = text.bytes()
+    let sha256 = meta.digest(whole)
+    let page = index.Ref { length: text.len, sha256: copy sha256, versions }
+    (mut out.pages).push(Made { sha256, text })
+    Up { first, page }
+}
+
+/// T23's cut: one page when the items fit, or else pages filled in order.
+fn cut(height: int, items: List[Item], counts: List[int], mut out: Tree) -> List[Up] {
+    var ups = List[Up]()
+    let empty = page_text(height, "").len
+    var size = empty
+    for i in 0..items.len {
+        if items[i].text.len > LONGEST { out.error = "index-entry"; return ups }
+        size += items[i].text.len
+        if i > 0 { size += 1 }
+    }
+    if size <= PAGE {
+        (mut ups).push(put(height, items, counts, 0, items.len, mut out))
+        return ups
+    }
+    var start = 0
+    size = empty
+    for i in 0..items.len {
+        var more = items[i].text.len
+        if i > start { more += 1 }
+        if i > start && size + more > FILL {
+            (mut ups).push(put(height, items, counts, start, i, mut out))
+            start = i
+            size = empty
+            more = items[i].text.len
+        }
+        size += more
+    }
+    (mut ups).push(put(height, items, counts, start, items.len, mut out))
+    ups
+}
+
+/// A page's bytes, and what they say after every check.
+struct Loaded { bytes: List[byte], s: index.Sheet }
+
+fn load(dir: str, page: index.Ref, height: int, low: List[str], high: List[str]) -> Loaded {
+    let input = io.read("{dir}/{page.sha256}", 1048576)
+    var s = index.sheet(page, height, low, high, input.bytes)
+    if input.error == "not-found" { s.error = "index-missing" }
+    Loaded { bytes: input.bytes, s }
+}
+
+/// The bytes of node n of a page.
+fn span(bytes: List[byte], d: json.Data, n: int) -> str {
+    var out = List[byte]()
+    for i in d.nodes[n].start..d.nodes[n].end { (mut out).push(bytes[i]) }
+    str_from_utf8(out) else ""
+}
+
+fn count(key: List[str]) -> int { if key[0] == "package" then 1 else 0 }
+
+/// The page `page` names with changes[from..to] in it: the pages that take its place.
+fn rebuild(
+    dir: str,
+    page: index.Ref,
+    height: int,
+    low: List[str],
+    high: List[str],
+    changes: List[Item],
+    from: int,
+    to: int,
+    mut out: Tree,
+) -> List[Up] {
+    let l = load(dir, page, height, low, high)
+    if l.s.error != "" { out.error = l.s.error; return List[Up]() }
+    var items = List[Item]()
+    var counts = List[int]()
+    var at = from
+    if height == 1 {
+        for i in 0..l.s.keys.len {
+            while at < to && index.compare(changes[at].key, l.s.keys[i]) < 0 {
+                (mut items).push(copy changes[at])
+                (mut counts).push(count(changes[at].key))
+                at += 1
+            }
+            (mut counts).push(count(l.s.keys[i]))
+            if at < to && index.compare(changes[at].key, l.s.keys[i]) == 0 {
+                (mut items).push(copy changes[at])
+                at += 1
+            } else {
+                let text = span(l.bytes, l.s.d, l.s.nodes[i])
+                (mut items).push(Item { key: copy l.s.keys[i], text })
+            }
+        }
+        while at < to {
+            (mut items).push(copy changes[at])
+            (mut counts).push(count(changes[at].key))
+            at += 1
+        }
+        return cut(1, items, counts, mut out)
+    }
+    for i in 0..l.s.keys.len {
+        let last = i + 1 == l.s.keys.len
+        let next = if last then copy high else copy l.s.keys[i + 1]
+        var end = at
+        while end < to && (last || index.compare(changes[end].key, next) < 0) { end += 1 }
+        var ups = List[Up]()
+        if end == at {
+            (mut ups).push(Up { first: copy l.s.keys[i], page: copy l.s.below[i] })
+        } else {
+            ups = rebuild(
+                dir,
+                l.s.below[i],
+                height - 1,
+                l.s.keys[i],
+                next,
+                changes,
+                at,
+                end,
+                mut out,
+            )
+            if out.error != "" { return List[Up]() }
+        }
+        at = end
+        for u in ups {
+            (mut items).push(up_item(u))
+            (mut counts).push(u.page.versions)
+        }
+    }
+    cut(height, items, counts, mut out)
+}
+
+fn up_item(u: Up) -> Item {
+    let page = "\"length\":{u.page.length},\"sha256\":\"{u.page.sha256}\",\"versions\":{u.page.versions}"
+    Item { key: copy u.first, text: "{{\"first\":{key_text(u.first)},{page}}}" }
+}
+
+/// The tree with the items added, or put in place of those with the same key. `old` with height 0 is no tree yet. The
+/// items come from gather().
+pub fn apply(dir: str, old: index.Top, items: List[Item]) -> Tree {
+    var out = Tree { top: copy old, pages: List[Made](), error: copy old.error }
+    if out.error != "" { return out }
+    for i in 1..items.len {
+        if index.compare(items[i - 1].key, items[i].key) >= 0 {
+            out.error = "index-order"
+            return out
+        }
+    }
+    if old.height > 0 && items.len == 0 { return out }
+    var ups = List[Up]()
+    var height = old.height
+    if height == 0 {
+        height = 1
+        var counts = List[int]()
+        for i in items { (mut counts).push(count(i.key)) }
+        ups = cut(1, items, counts, mut out)
+    } else {
+        let none = List[str]()
+        ups = rebuild(dir, old.root, height, none, none, items, 0, items.len, mut out)
+    }
+    while out.error == "" && ups.len > 1 {
+        height += 1
+        var above = List[Item]()
+        var counts = List[int]()
+        for u in ups {
+            (mut above).push(up_item(u))
+            (mut counts).push(u.page.versions)
+        }
+        ups = cut(height, above, counts, mut out)
+    }
+    if out.error != "" { out.pages = List[Made](); return out }
+    out.top = index.Top { height, root: copy ups[0].page, error: "" }
+    out
+}
+
+/// The signed list's index field, canonical.
+pub fn field(t: index.Top) -> str {
+    let root = "{{\"length\":{t.root.length},\"sha256\":\"{t.root.sha256}\"}}"
+    "{{\"format\":1,\"height\":{t.height},\"root\":{root},\"versions\":{t.root.versions}}}"
+}
+
+// ------------------------------------------------------------------ comparing
+
+/// What comes next in one of the trees: a page not opened yet (height above 0), or an entry. `bare` is the entry's text
+/// without its marks.
+struct Front {
+    height: int,
+    page: index.Ref,
+    first: List[str],
+    high: List[str],
+    entry: List[index.Entry],
+    text: str,
+    bare: str,
+}
+
+/// An entry's value without withdrawn and removed, the two fields that may change.
+fn unmarked(bytes: List[byte], d: json.Data, n: int) -> str {
+    var out = ""
+    for f in json.children(d, json.field(d, n, "value")) {
+        let name = d.nodes[f].key
+        if name != "withdrawn" && name != "removed" { out += "{name}={span(bytes, d, f)};" }
+    }
+    out
+}
+
+fn begin(t: index.Top) -> List[Front] {
+    var out = List[Front]()
+    if t.height > 0 {
+        (mut out).push(Front {
+            height: t.height,
+            page: copy t.root,
+            first: List[str](),
+            high: List[str](),
+            entry: List[index.Entry](),
+            text: "",
+            bare: "",
+        })
+    }
+    out
+}
+
+/// Opens the page at the end of the stack, and puts what is in it there, the first of it last.
+fn open(dir: str, mut stack: List[Front], mut out: Diff) {
+    let f = (mut stack).pop() else |_| { return }
+    out.read += 1
+    let l = load(dir, f.page, f.height, f.first, f.high)
+    if l.s.error != "" { out.error = l.s.error; return }
+    for k in 0..l.s.keys.len {
+        let i = l.s.keys.len - 1 - k
+        var next = Front {
+            height: f.height - 1,
+            page: index.Ref { length: 0, sha256: "", versions: 0 },
+            first: copy l.s.keys[i],
+            high: copy f.high,
+            entry: List[index.Entry](),
+            text: "",
+            bare: "",
+        }
+        if k > 0 { next.high = copy l.s.keys[i + 1] }
+        if f.height > 1 {
+            next.page = copy l.s.below[i]
+        } else {
+            (mut next.entry).push(copy l.s.entries[i])
+            next.text = span(l.bytes, l.s.d, l.s.nodes[i])
+            next.bare = unmarked(l.bytes, l.s.d, l.s.nodes[i])
+        }
+        (mut stack).push(next)
+    }
+}
+
+/// Takes the entry at the end of the stack, and reports it.
+fn pass(mut stack: List[Front], mut out: Diff, kind: str) {
+    let f = (mut stack).pop() else |_| { return }
+    if kind != "" { (mut out.changes).push(Change { kind, entry: copy f.entry[0] }) }
+}
+
+/// What `new` has that `old` has not, and the reverse. Pages both have are not read.
+pub fn diff(dir: str, old: index.Top, new: index.Top) -> Diff {
+    var out = Diff { changes: List[Change](), read: 0, error: copy old.error }
+    if out.error == "" { out.error = copy new.error }
+    var a = begin(old)
+    var b = begin(new)
+    while out.error == "" && (a.len > 0 || b.len > 0) {
+        // Which of the two goes on: c is below 0 for the old tree, above 0 for the new one, 0 for both.
+        var c = 0
+        if a.len == 0 {
+            c = 1
+        } else if b.len == 0 {
+            c = -1
+        } else {
+            c = index.compare(a[a.len - 1].first, b[b.len - 1].first)
+        }
+        let ha = if a.len > 0 then a[a.len - 1].height else 0
+        let hb = if b.len > 0 then b[b.len - 1].height else 0
+        if a.len > 0 &&
+            b.len > 0 &&
+            ha > 0 &&
+            ha == hb &&
+            a[a.len - 1].page.sha256 == b[b.len - 1].page.sha256 {
+            let _same = (mut a).pop() else |_| { return out }
+            let _too = (mut b).pop() else |_| { return out }
+        } else if c < 0 && ha == 0 {
+            // An entry before all of the other side, which need not be opened for it.
+            pass(mut a, mut out, "dropped")
+        } else if c > 0 && hb == 0 {
+            pass(mut b, mut out, "added")
+        } else if ha == 0 && hb == 0 {
+            let same = a[a.len - 1].text == b[b.len - 1].text
+            let marks = a[a.len - 1].bare == b[b.len - 1].bare
+            pass(mut a, mut out, "")
+            pass(mut b, mut out, if same then "" else if marks then "marked" else "changed")
+        } else if b.len == 0 || a.len > 0 && (ha > hb || ha == hb && c < 0) {
+            open(dir, mut a, mut out)
+        } else if a.len == 0 || hb > ha || c > 0 {
+            open(dir, mut b, mut out)
+        } else {
+            open(dir, mut a, mut out)
+            if out.error == "" { open(dir, mut b, mut out) }
+        }
+    }
+    if out.error != "" { out.changes = List[Change]() }
+    out
+}
