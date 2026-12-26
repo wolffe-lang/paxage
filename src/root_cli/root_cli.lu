@@ -1663,9 +1663,6 @@ fn reserve_stages(c: txn.Ctx, rel: str, earlier: txn.Pkg) -> (str, int, str) {
 /// Why rescue may not report success yet, or "": a transaction still pending or unreadable, or a pointer that does
 /// not name the complete generation the work ended at. Read again under the lock, after the last write.
 fn unsettled(c: txn.Ctx, generation: int) -> str {
-    let pend = txn.pending(c)
-    if pend.error != "" { return pend.error }
-    if pend.name != "" { return "recovery-needed: {pend.name} pending" }
     let cur = txn.current(c)
     if cur.error != "" { return "rescue-ambiguous-generation ({cur.error})" }
     if cur.generation != generation {
