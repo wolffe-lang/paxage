@@ -1,0 +1,214 @@
+//! Rows for the record of the client's own replacement and the table that decides what the next recovery pass does.
+
+use client_record as client
+use std.str as text
+
+const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+const C: str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+fn row(ok: bool, name: str) -> bool {
+    if ok { print("PASS {name}") } else { eprint("FAIL {name}") }
+    ok
+}
+
+fn expect(got: str, want: str, name: str) -> bool {
+    if got != want { eprint("want '{want}', got '{got}'") }
+    row(got == want, name)
+}
+
+fn doc(trial: str, attempt: str, failed: str) -> str {
+    "paxage-client 1\nactive 0.6.0 {A}\ntrial {trial}\nattempt {attempt}\nfailed {failed}\n"
+}
+
+/// A digest by its letter: `-` is a file that is absent or not a plain root-owned program.
+fn digest(letter: str) -> str {
+    if letter == "A" { return A }
+    if letter == "B" { return B }
+    if letter == "C" { return C }
+    ""
+}
+
+fn error_of(s: str) -> str { client.parse(s.bytes()).error }
+
+/// What is on the disk, letter by letter, and what the next recovery pass does about it.
+fn table() -> bool {
+    var ok = true
+    let open = doc("0.6.1-1 {B}", "0", "-")
+    let begun = doc("0.6.1-1 {B}", "1", "-")
+    let idle = doc("-", "0", "-")
+    // NAME, the record, bin/pxg, the recovery copy, the action.
+    let cases = [
+        ["idle", idle, "A", "A", "none"],
+        ["cut-before-rename", open, "A", "A", "clear"],
+        ["in-place", open, "B", "A", "trial"],
+        ["trial-without-result", begun, "B", "A", "restore"],
+        ["restored-not-recorded", begun, "A", "A", "record-failed"],
+        ["accepted-not-recorded", begun, "B", "B", "accept"],
+        ["both-new-untried", open, "B", "B", "adopt"],
+        ["both-by-hand", idle, "C", "C", "adopt"],
+        ["both-by-hand-in-trial", begun, "C", "C", "adopt"],
+        ["client-damaged", idle, "C", "A", "repair"],
+        ["client-damaged-in-trial", begun, "C", "A", "repair"],
+        ["client-missing", idle, "-", "A", "repair"],
+        ["recovery-damaged", idle, "A", "C", "unpaired"],
+        ["recovery-damaged-in-trial", open, "B", "C", "unpaired"],
+        ["recovery-missing", idle, "A", "-", "unpaired"],
+        ["both-damaged", idle, "B", "C", "unpaired"],
+        ["both-missing", idle, "-", "-", "unpaired"],
+        ["first-pair", "", "A", "A", "adopt"],
+        ["first-mismatch", "", "A", "B", "unpaired"],
+        ["damaged-record-pair", "paxage-client 1\n", "A", "A", "adopt"],
+        ["damaged-record-mismatch", "paxage-client 1\n", "B", "A", "unpaired"],
+        ["newer-record", "paxage-client 2\nanything\n", "B", "A", "newer"],
+        ["newer-record-pair", "paxage-client 2\nanything\n", "A", "A", "newer"],
+    ]
+    for c in cases {
+        let got = client.decide(client.parse(c[1].bytes()), digest(c[2]), digest(c[3]))
+        if !expect(got, c[4], "CLIENT-table-{c[0]}") { ok = false }
+    }
+    ok
+}
+
+/// Only the one spelling is read; a later version is told apart from damage.
+fn grammar() -> bool {
+    var ok = true
+    let good = doc("0.6.1-1 {B}", "1", "0.5.9-1 {C} exit-1")
+    let cases = [
+        ["whole", good, ""],
+        ["idle", doc("-", "0", "-"), ""],
+        ["empty", "", "client-record-absent"],
+        ["newer", "paxage-client 2\nactive 0.6.0 {A}\n", "client-record-version"],
+        ["newer-long", "paxage-client 10\n", "client-record-version"],
+        ["version-zero", "paxage-client 0\n", "client-record-malformed"],
+        ["version-padded", "paxage-client 01\n", "client-record-malformed"],
+        ["version-word", "paxage-client two\n", "client-record-malformed"],
+        ["version-unended", "paxage-client 2", "client-record-malformed"],
+        ["other-file", "pax-target-lock 1\n", "client-record-malformed"],
+        ["unended", text.strip_suffix(good, "\n") else "", "client-record-malformed"],
+        ["trailing", good + "x\n", "client-record-malformed"],
+        ["cut", "paxage-client 1\nactive 0.6.0 {A}\n", "client-record-malformed"],
+        [
+            "no-active",
+            "paxage-client 1\nactive -\ntrial -\nattempt 0\nfailed -\n",
+            "client-record-malformed",
+        ],
+        [
+            "order",
+            "paxage-client 1\ntrial -\nactive 0.6.0 {A}\nattempt 0\nfailed -\n",
+            "client-record-malformed",
+        ],
+        ["two-spaces", doc("0.6.1-1  {B}", "0", "-"), "client-record-malformed"],
+        ["short-digest", doc("0.6.1-1 bbbb", "0", "-"), "client-record-malformed"],
+        ["upper-digest", doc("0.6.1-1 {text.upper(B)}", "0", "-"), "client-record-malformed"],
+        ["bad-version", doc("0.6/1 {B}", "0", "-"), "client-record-malformed"],
+        ["attempt-two", doc("0.6.1-1 {B}", "2", "-"), "client-record-malformed"],
+        ["attempt-without-trial", doc("-", "1", "-"), "client-record-malformed"],
+        ["trial-is-active", doc("0.6.1-1 {A}", "0", "-"), "client-record-malformed"],
+        ["failed-is-active", doc("-", "0", "0.5.9-1 {A} exit-1"), "client-record-malformed"],
+        [
+            "failed-is-trial",
+            doc("0.6.1-1 {B}", "0", "0.6.1-1 {B} exit-1"),
+            "client-record-malformed",
+        ],
+        ["failed-without-reason", doc("-", "0", "0.5.9-1 {C}"), "client-record-malformed"],
+        ["reason-spelling", doc("-", "0", "0.5.9-1 {C} Exit"), "client-record-malformed"],
+        ["carriage-return", "paxage-client 1\r\n", "client-record-malformed"],
+    ]
+    for c in cases {
+        if !expect(error_of(c[1]), c[2], "CLIENT-record-{c[0]}") { ok = false }
+    }
+    let raw = [255 as byte, 10 as byte]
+    if !expect(client.parse(raw).error, "client-record-malformed", "CLIENT-record-not-text") {
+        ok = false
+    }
+    let again = client.render(client.parse(good.bytes()))
+    if !expect(again, good, "CLIENT-record-same-bytes") { ok = false }
+    ok
+}
+
+/// The file itself: a private regular file of root's with one name, on the root's own volume.
+fn file() -> bool {
+    var ok = true
+    if !row(client.private("file", 0, 0, 384, 1, true), "CLIENT-file-private") { ok = false }
+    let wrong = [
+        !client.private("symlink", 0, 0, 384, 1, true),
+        !client.private("dir", 0, 0, 384, 1, true),
+        !client.private("file", 1000, 0, 384, 1, true),
+        !client.private("file", 0, 1000, 384, 1, true),
+        !client.private("file", 0, 0, 420, 1, true),
+        !client.private("file", 0, 0, 384, 2, true),
+        !client.private("file", 0, 0, 384, 1, false),
+    ]
+    let names = ["link", "directory", "owner", "group", "mode", "second-name", "other-volume"]
+    for i in 0..wrong.len { if !row(wrong[i], "CLIENT-file-{names[i]}") { ok = false } }
+    ok
+}
+
+/// One whole replacement, step by step, each written record read back and judged.
+fn steps() -> bool {
+    var ok = true
+    let first = client.adopted("0.6.0", A)
+    if !expect(client.render(first), doc("-", "0", "-"), "CLIENT-step-adopted") { ok = false }
+    let open = client.opened(first, "0.6.1-1", B)
+    if !expect(client.render(open), doc("0.6.1-1 {B}", "0", "-"), "CLIENT-step-opened") {
+        ok = false
+    }
+    let begun = client.started(open)
+    if !expect(client.render(begun), doc("0.6.1-1 {B}", "1", "-"), "CLIENT-step-started") {
+        ok = false
+    }
+    let taken = client.render(client.accepted(begun))
+    if !expect(
+        taken,
+        "paxage-client 1\nactive 0.6.1-1 {B}\ntrial -\nattempt 0\nfailed -\n",
+        "CLIENT-step-accepted",
+    ) {
+        ok = false
+    }
+    let lost = client.rejected(begun, "exit-1")
+    if !expect(client.render(lost), doc("-", "0", "0.6.1-1 {B} exit-1"), "CLIENT-step-rejected") {
+        ok = false
+    }
+    if !expect(client.render(client.cleared(open)), doc("-", "0", "-"), "CLIENT-step-cleared") {
+        ok = false
+    }
+    // A failed client asked for again by name is tried again; another one leaves the failure on record.
+    if !expect(
+        client.render(client.opened(lost, "0.6.1-1", B)),
+        doc("0.6.1-1 {B}", "0", "-"),
+        "CLIENT-step-again",
+    ) {
+        ok = false
+    }
+    if !expect(
+        client.render(client.opened(lost, "0.6.2-1", C)),
+        doc("0.6.2-1 {C}", "0", "0.6.1-1 {B} exit-1"),
+        "CLIENT-step-other",
+    ) {
+        ok = false
+    }
+    // Each step's bytes are a record this client reads: a power cut between two steps finds one of them.
+    for r in [first, copy open, copy begun, lost, client.accepted(begun), client.cleared(open)] {
+        let back = client.parse(client.render(r).bytes())
+        if !row(
+            back.error == "" && client.render(back) == client.render(r),
+            "CLIENT-step-reads-back",
+        ) {
+            ok = false
+        }
+    }
+    ok
+}
+
+fn main() -> int {
+    var ok = table()
+    if !grammar() { ok = false }
+    if !file() { ok = false }
+    if !steps() { ok = false }
+    if !ok { return 1 }
+    print("unit-client_record ok")
+    0
+}
