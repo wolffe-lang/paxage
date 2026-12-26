@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An install that would leave more than 256 packages in a root refuses `installed-limit` before it writes anything, and `installed-record` when the record would pass another bound of its reader ([Format](docs/FORMAT.md) F3). Until now nothing checked this; the limit of 64 kept a root away from it.
 - Install and upgrade work however many versions the repository lists. Until now they refused `snapshot-limit` once more than 64 versions could be chosen from, and every newer version of every installed package counted. The solver looks up packages by name instead of comparing every pair ([Solver](docs/SOLVER.md) S2, [Format](docs/FORMAT.md) F3).
 - `install NAME=VERSION` goes back to a listed version on a root with many explicitly installed packages. The search tried the newest version first and then every combination of the other packages, and ended in `budget-exceeded`. It now goes straight back to the choice that caused the failure. Plans are the same as before.
 - `--budget N` sets how long install and upgrade may search, and a search that is stopped says so ([CLI](docs/CLI.md) C13).
