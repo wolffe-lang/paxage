@@ -42,6 +42,7 @@ fn main() -> int {
         id: failpoint.word(given, "id"),
         volume: failpoint.word(given, "volume") == "yes",
         installer: failpoint.word(given, "session") == "installer",
+        phase: failpoint.word(given, "phase"),
     }
     root_cli.run_with(a, f, transport.knobs(knobs), place)
 }

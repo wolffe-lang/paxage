@@ -8,11 +8,12 @@ use failpoint
 use trust_io as io
 use std.x.crypto.sha2 as sha2
 
-/// Stand-ins for what a test cannot have: a session, a volume of its own, a proved disk. All empty when shipped.
-pub struct Place { id: str, volume: bool, installer: bool }
+/// Stand-ins for what a test cannot have: a session, a volume of its own, a proved disk, and the boot phase of a
+/// running root. All empty when shipped.
+pub struct Place { id: str, volume: bool, installer: bool, phase: str }
 
 /// The shipped program's place: every answer comes from the system.
-pub fn real() -> Place { Place { id: "", volume: false, installer: false } }
+pub fn real() -> Place { Place { id: "", volume: false, installer: false, phase: "" } }
 
 /// One name's bytes and whether everything about it is as its writer made it. state: absent, sound, bad or unknown.
 struct File { state: str, line: str, bytes: List[byte], fd: int }
@@ -267,7 +268,7 @@ pub fn stop(fp: failpoint.Fail, point: str) {
 /// Decide what kind of root this is and take the locks that go before its state. option is the first option that is
 /// not for an installed system mounted elsewhere, or "". A refusal is left in the root's error and code.
 pub fn enter(mut r: walk.Root, verb: str, option: str, fp: failpoint.Fail, place: Place) {
-    let running = r.path == "/"
+    let running = r.running
     if !running && claims(r, verb, place) {
         let why = try_lock(r.fd, reader(verb))
         if why == "busy" {

@@ -12,8 +12,9 @@ use std.x.crypto.sha2 as sha2
 
 /// The held root: its canonical path, handle and identity, and what admission found and took.
 /// marked: it is an installed PAX system. target: the held lock file every PAX writer shares, or -1. A lock on
-/// the root directory itself is on fd. seen and proof are what a second look must find again. stand is the
-/// test-only program's answer for the disk. code is the exit status that goes with error; 0 means 1.
+/// the root directory itself is on fd. seen and proof are what a second look must find again. running: it is this
+/// system's own root. stand and phase are the test-only program's answers for the disk and for the boot phase.
+/// code is the exit status that goes with error; 0 means 1.
 pub struct Root {
     path: str,
     fd: int,
@@ -27,10 +28,12 @@ pub struct Root {
     seen: str,
     proof: str,
     stand: str,
+    running: bool,
+    phase: str,
 }
 
 /// Whether the root is an installed PAX system: the running one, or one that carries its lock files.
-pub fn installed(r: Root) -> bool { r.path == "/" || r.marked }
+pub fn installed(r: Root) -> bool { r.running || r.marked }
 
 /// A held directory reached by the walk, with every level's identity for pinning.
 pub struct Dir { fd: int, rel: str, names: List[str], devs: List[int], inos: List[int], error: str }
@@ -123,11 +126,14 @@ pub fn open_root(path: str) -> Root {
         seen: "none",
         proof: "",
         stand: "",
+        running: false,
+        phase: "",
     }
     let cwd = os_cwd() else |_| { r.error = "root-cwd"; return r }
     r.cwd = cwd
     let real = fs_realpath(path) else |_| { r.error = "root-missing"; return r }
     r.path = real
+    r.running = real == "/"
     let fd = fs_open_mode(real, 48) else |_| { r.error = "root-not-directory"; return r }
     let rec = fs_fstat_record(fd) else |_| {
         fs_close(fd) else |_| {}
