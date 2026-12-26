@@ -1,28 +1,27 @@
 //! member: false
-//! Test-only solver memory witness: one adversarial snapshot built in memory and resolved once.
-//! Arguments: ENTRIES BUDGET. The snapshot has `top`, `last` and (ENTRIES - 2) / 2 names of two
-//! versions each; `top` requires every name and `last`, and `last` requires a name nothing
-//! provides, so the search tries every assignment of the names until the budget stops it. The
-//! schema's snapshot limit does not apply here: this measures the search, not the reader.
+//! Test-only solver witness: one snapshot built in memory and resolved once. Arguments: SHAPE A B BUDGET.
+//!
+//! - `pigeons A B`: `top` requires A names of A - 1 versions each, and two names never share a version. There is no
+//!   plan, and only trying nearly every assignment shows it, so the budget stops the search.
+//! - `newer A B`: A installed names at version 1, each wanted, and B newer versions of each.
+//! - `broken A B`: the same, but every newer version of the first name requires a name nothing provides.
+//! - `back A B`: `newer`, and the first name is also wanted at exactly version 1: the way back to an older version.
+//! - `chain A B`: name i of A requires name i + 1, B versions each, and the last one's newest versions are broken.
 
 use model
 use solver
 
 fn count(s: str) -> int {
-    let b = s.bytes()
-    if b.len == 0 || b.len > 12 { return -1 }
-    var n = 0
-    for c in b {
-        let v = c as int
-        if v < 48 || v > 57 { return -1 }
-        n = n * 10 + v - 48
-    }
+    let n = s.to_int() else -1
+    if "{n}" != s { return -1 }
     n
 }
 
-fn any(name: str) -> model.Need {
-    model.Need { name, op: "any", version: "", arch: "x86_64", slot: "default" }
+fn need(name: str, op: str, version: str) -> model.Need {
+    model.Need { name, op, version, arch: "x86_64", slot: "default" }
 }
+
+fn any(name: str) -> model.Need { need(name, "any", "") }
 
 fn package(name: str, version: str, requires: List[model.Need]) -> model.Package {
     model.Package {
@@ -40,30 +39,69 @@ fn package(name: str, version: str, requires: List[model.Need]) -> model.Package
 
 fn main() -> int {
     let a = env_args()
-    if a.len != 2 { return 2 }
-    let entries = count(a[0])
-    let budget = count(a[1])
-    if entries < 4 || budget < 1 { return 2 }
-    var top = List[model.Need]()
+    if a.len != 4 { return 2 }
+    let shape = a[0]
+    let names = count(a[1])
+    let versions = count(a[2])
+    let budget = count(a[3])
+    if names < 2 || versions < 1 || budget < 1 { return 2 }
+    let none = List[model.Need]()
     var packages = List[model.Package]()
-    for i in 0..(entries - 2) / 2 {
-        let name = "a{i}"
-        (mut top).push(any(name))
-        (mut packages).push(package(name, "2-1", List[model.Need]()))
-        (mut packages).push(package(name, "1-1", List[model.Need]()))
+    var installed = List[str]()
+    var wants = List[model.Need]()
+    if shape == "pigeons" {
+        var top = List[model.Need]()
+        for i in 0..names {
+            (mut top).push(any("p{i}"))
+            for v in 1..names {
+                var p = package("p{i}", "{v}-1", none)
+                for j in i + 1..names { (mut p.conflicts).push(need("p{j}", "=", "{v}-1")) }
+                (mut packages).push(p)
+            }
+        }
+        (mut packages).push(package("top", "1-1", top))
+        (mut wants).push(any("top"))
+    } else if shape == "chain" {
+        for i in 0..names {
+            for v in 1..versions + 1 {
+                var r = copy none
+                if i + 1 < names { (mut r).push(any("c{i + 1}")) }
+                if i + 1 == names && v > 1 { (mut r).push(any("nowhere")) }
+                (mut packages).push(package("c{i}", "{v}-1", r))
+            }
+        }
+        (mut wants).push(any("c0"))
+    } else {
+        if shape != "newer" && shape != "broken" && shape != "back" { return 2 }
+        for i in 0..names {
+            let old = package("n{i}", "1-1", none)
+            (mut installed).push(model.id(old))
+            (mut packages).push(old)
+            (mut wants).push(any("n{i}"))
+            for v in 2..versions + 2 {
+                var r = copy none
+                if shape == "broken" && i == 0 { (mut r).push(any("nowhere")) }
+                (mut packages).push(package("n{i}", "{v}-1", r))
+            }
+        }
+        if shape == "back" { (mut wants).push(need("n0", "=", "1-1")) }
     }
-    (mut top).push(any("last"))
-    (mut packages).push(package("top", "1-1", top))
-    (mut packages).push(package("last", "1-1", [any("nowhere")]))
     let s = model.Snapshot {
         packages,
-        installed: List[str](),
+        installed,
         holds: List[str](),
         arch: "x86_64",
         slot: "default",
         budget,
     }
-    let p = solver.resolve(s, [any("top")])
-    print("solver-probe entries={s.packages.len} budget={budget} status={p.status} nodes={p.nodes}")
+    let p = solver.resolve(s, wants)
+    var first = ""
+    for i in p.selected {
+        let q = copy s.packages[i]
+        if q.name == "n0" || q.name == "c{names - 1}" { first = " {q.name}={q.version}" }
+    }
+    print(
+        "solver-probe {shape} packages={s.packages.len} budget={budget} status={p.status} nodes={p.nodes} selected={p.selected.len}{first}",
+    )
     0
 }
