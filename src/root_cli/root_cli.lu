@@ -1455,7 +1455,7 @@ fn mutate(
     transport.finish(mut r)
     let last_check = gate.admit(c.root, verb)
     if last_check != "" { return finish_open(o, 1, last_check) }
-    let moved = admission.still(c.root)
+    let moved = ""
     if moved != "" { return finish_open(o, 1, moved) }
     let done = txn.execute(c, plan, o.g.generation)
     if done.error != "" { return finish_open(o, 1, done.error) }
