@@ -109,7 +109,7 @@ def trial(ct, roots, base, verb, args, call, tracer, log):
     if verb != 'rescue':
         prepare()
     normal, trace = traced()
-    if normal.returncode != (0 if verb in ('rescue', 'status') else 8):
+    if normal.returncode != {'rescue': 0, 'status': 1}.get(verb, 8):
         raise ValueError(f'{verb} control: {ct.describe(normal)}')
     index = ordinal(trace, call, tx)
     if verb == 'rescue':
