@@ -181,6 +181,13 @@ For production metadata paxage writes bytes and attaches signatures; it signs no
 The publisher's side works on a docroot (`--repo file:///DOCROOT`) the same way: bytes out, signatures
 attached, then placed.
 
+- `repo draft-index --repo file:///STAGE --previous TARGETS --version N --expires UTC --manifest FILE...
+  --buildinfo FILE... [--site-data FILE...] --out FILE` writes the next list from the last signed one, with a
+  package index ([Trust](TRUST.md) T22 to T24). The batch is staged as by `draft-targets`; only the pages on its
+  way are read, and new ones are written to `STAGE/index`. The plain list stays as it is. When TARGETS has no
+  index yet, everything it lists goes into the first one. TARGETS must carry a sound signature under the newest
+  root in STAGE. It prints `added NAME VERSION` for each version, then `index added N changed 0 dropped 0
+  versions V new-pages P`. The comparison of T24 is made before FILE is written.
 - `repo draft-snapshot --repo file:///DOCROOT --version N --targets-version M --expires UTC --out FILE` and
   `repo draft-timestamp ... --version N --snapshot-version S ...` write the canonical signed bytes of a
   snapshot or a timestamp that names the current file below it, after checking that file against the newest
