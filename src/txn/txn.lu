@@ -782,6 +782,15 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
     next.baselines = baselines
     next.residuals = residuals
     next.proposals = proposals
+    if next.packages.len > db.limit() {
+        out.error = "installed-limit: {next.packages.len} packages would be installed, and the record of a root holds {db.limit()}"
+        return out
+    }
+    let unreadable = db.unreadable(next)
+    if unreadable != "" {
+        out.error = "installed-record: the record of this plan could not be read back ({unreadable})"
+        return out
+    }
     // Final order: mkdir shallowest-first, chmeta, puts, links, deletes, rmdirs deepest-first.
     var ops = List[intent.Op]()
     var srcs = List[Source]()
@@ -1266,7 +1275,7 @@ fn pack_reserve(fd: int, src: int, old: Pkg, path: str) -> str {
 /// into the reserve, synced, before the backup may go. Returns the reserve's name ("" when there is nothing to
 /// keep) and the error. Packing again after a cut writes the same bytes.
 fn keep_reserve(c: Ctx, t: str) -> (str, str) {
-    let it = intent.parse(read_rel(c, "{tx_rel(t)}/intent", 16777216))
+    let it = intent.parse(read_rel(c, "{tx_rel(t)}/intent", intent.limit()))
     if it.error != "" { return ("", "") }
     let old = kernel_in(c, it.from)
     if old.name == "" { return ("", "") }
@@ -1575,7 +1584,7 @@ pub struct Done { generation: int, error: str }
 fn rollback(c: Ctx, t: str, to: int, durable: bool, error: str) -> Done {
     var e = ""
     if durable {
-        let bytes = read_rel(c, "{tx_rel(t)}/intent", 268435456)
+        let bytes = read_rel(c, "{tx_rel(t)}/intent", intent.limit())
         let it = intent.parse(bytes)
         if it.error != "" { e = it.error } else { e = undo(c, it) }
     } else {
@@ -1708,6 +1717,22 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     if !intent.valid_ops(p.ops) {
         return Done { generation: -1, error: "invalid transaction plan" }
     }
+    // The next generation's bytes are fixed now so the intent can bind them.
+    let db_bytes = db.render(p.next).bytes()
+    let intent_bytes = intent.render(intent.Intent {
+        transaction: t,
+        from,
+        to,
+        database: sha2.to_hex(sha2.sum256(db_bytes)),
+        ops: copy p.ops,
+        error: "",
+    })
+    if !intent.fits(intent_bytes.len) {
+        return Done {
+            generation: -1,
+            error: "transaction-limit: the record of this transaction could not be read back",
+        }
+    }
     let stored = storage(c)
     if stored != "" { return Done { generation: -1, error: stored } }
     let boundary_error = paths_on_root(c, p.ops)
@@ -1751,20 +1776,9 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     walk.close(bd)
     e = step(c, "backups-synced", "", e)
     if e != "" { return rollback(c, t, to, false, e) }
-    // The next generation's bytes are fixed now so the intent can bind them.
-    let db_text = db.render(p.next)
-    let db_bytes = db_text.bytes()
-    let it = intent.Intent {
-        transaction: t,
-        from,
-        to,
-        database: sha2.to_hex(sha2.sum256(db_bytes)),
-        ops: copy p.ops,
-        error: "",
-    }
     let td2 = walk.dir(c.root, tx_rel(t))
     if td2.error != "" { return rollback(c, t, to, false, td2.error) }
-    e = write_new(td2, "intent.tmp", intent.render(it), 384)
+    e = write_new(td2, "intent.tmp", intent_bytes, 384)
     e = step(c, "intent-written", "", e)
     if e != "" { walk.close(td2); return rollback(c, t, to, false, e) }
     e = walk.rename(c.root, td2, "intent.tmp", "intent")
@@ -1810,8 +1824,12 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     e = step(c, "generation", "", e)
     if e != "" { return rollback(c, t, to, true, e) }
     // The commit decision.
-    let record = db.render_current(db.
-        Current { generation: to, database: it.database, transaction: t, error: "" })
+    let record = db.render_current(db.Current {
+        generation: to,
+        database: sha2.to_hex(sha2.sum256(db_bytes)),
+        transaction: t,
+        error: "",
+    })
     let sdir = walk.dir(c.root, state())
     if sdir.error != "" { return rollback(c, t, to, true, sdir.error) }
     e = write_new(sdir, "current.{t}", record.bytes(), 384)

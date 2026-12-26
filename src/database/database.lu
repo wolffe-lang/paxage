@@ -4,6 +4,7 @@
 
 use literal
 use schema
+use std.str as text
 
 /// One installed package and the manifest object that describes its files.
 pub struct Installed { name: str, version: str, arch: str, slot: str, reason: str, manifest: str }
@@ -163,6 +164,17 @@ fn bad(why: str) -> Db {
     d
 }
 
+/// The most installed packages a record holds.
+pub fn limit() -> int { 256 }
+
+/// Why this client could not read the record of db back, or "". A record that cannot be read back locks every command
+/// out of its root, so none is ever written: a plan asks this first.
+pub fn unreadable(db: Db) -> str {
+    let error = parse(render(db).bytes()).error
+    if text.starts_with(error, "database-invalid ") { return error[17..] }
+    error
+}
+
 /// Parse and validate a generation record; any deviation refuses database-invalid.
 pub fn parse(bytes: List[byte]) -> Db {
     var db = empty("", "", "", "")
@@ -237,7 +249,7 @@ pub fn parse(bytes: List[byte]) -> Db {
         if !schema.digest(p.manifest) { return bad("manifest") }
         (mut db.packages).push(p)
     }
-    if db.packages.len > 256 { return bad("snapshot-limit") }
+    if db.packages.len > limit() { return bad("snapshot-limit") }
     for c in rows(d, "baselines") {
         let e = schema.shape(
             d,

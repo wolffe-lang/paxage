@@ -42,6 +42,12 @@ fn want_fields(w: Want) -> str {
     "{w.kind}\t{w.mode}\t{w.uid}\t{w.gid}\t{w.length}\t{w.sha256}\t{w.target}"
 }
 
+/// The most bytes of an intent that a reader takes.
+pub fn limit() -> int { 268435456 }
+
+/// Whether an intent of so many bytes can be read back. Recovery needs it, so a longer one is never written.
+pub fn fits(bytes: int) -> bool { bytes <= limit() }
+
 /// Canonical bytes of an intent, trailer included.
 pub fn render(i: Intent) -> List[byte] {
     var body = "paxage-intent\t1\ntransaction\t{i.transaction}\nfrom\t{i.from}\nto\t{i.to}\ndatabase\t{i.database}\nops\t{i.ops.len}\n"
