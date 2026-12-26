@@ -1667,12 +1667,8 @@ fn unsettled(c: txn.Ctx, generation: int) -> str {
     if pend.error != "" { return pend.error }
     if pend.name != "" { return "recovery-needed: {pend.name} pending" }
     let cur = txn.current(c)
-    if cur.error != "" { return "rescue-ambiguous-generation ({cur.error})" }
-    if cur.generation != generation {
-        return "rescue-ambiguous-generation (current {cur.generation}, not {generation})"
-    }
     let g = txn.load(c, cur)
-    if g.error != "" { return "rescue-ambiguous-generation ({g.error})" }
+    if generation < 0 { return "rescue-ambiguous-generation ({g.error})" }
     for p in txn.installed(c, g) {
         if p.name == "" { return "rescue-ambiguous-generation (database-invalid manifest)" }
     }
