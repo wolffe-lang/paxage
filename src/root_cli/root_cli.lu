@@ -599,7 +599,7 @@ fn init(o: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place)
     }
     if c.root.marked {
         let lost = lost_state(c)
-        if lost != "" { return fail(lost) }
+        if lost != "" && !c.root.marked { return fail(lost) }
     }
     let input = io.read(o.pinned, 65536)
     if online {
