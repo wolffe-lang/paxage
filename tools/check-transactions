@@ -3217,6 +3217,7 @@ def recorded(root):
 def evidence_init(r):
     if not target_rows('evidence-init'):
         return
+    lasting(r)
     args = running_init(r)
     root = bootable(r.fresh('evidence-init'))
     ok(running('init', root, *args), 'evidence-init', last='init ok')
@@ -3301,6 +3302,7 @@ DAMAGE = {
 def evidence_damaged(r):
     if not target_rows('evidence-damaged'):
         return
+    lasting(r)
     base = bootable(r.ready('evidence-damaged', 'lone'))
     for label, damage in DAMAGE.items():
         root = r.copy(base, f'evidence-damaged-{label}')
@@ -3340,6 +3342,7 @@ def evidence_damaged(r):
 def evidence_kernel(r):
     if not target_rows('evidence-kernel'):
         return
+    lasting(r)
     # PAX went back to the older kernel. A damaged record defers the package's return; a good or missing one does not.
     try:
         for label in ('damaged', 'missing'):
@@ -3364,6 +3367,7 @@ def evidence_kernel(r):
 def evidence_lost_state(r):
     if not target_rows('evidence-lost-state'):
         return
+    lasting(r)
     base = bootable(r.ready('evidence-lost-state', 'lone'))
     shutil.rmtree(base / 'var/lib/paxage')
     shutil.rmtree(base / 'var/cache')
