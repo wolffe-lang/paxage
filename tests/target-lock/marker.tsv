@@ -1,0 +1,41 @@
+# name, answer (the partition's id, or a refusal), bytes
+good	01234567-89ab-cdef-0123-456789abcdef	pax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+good-other-id	fedcba98-7654-3210-fedc-ba9876543210	pax-target-lock 1\npartuuid fedcba98-7654-3210-fedc-ba9876543210\n
+good-nearly-zero	00000000-0000-0000-0000-000000000001	pax-target-lock 1\npartuuid 00000000-0000-0000-0000-000000000001\n
+version-2	version	pax-target-lock 2\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+version-2-other-body	version	pax-target-lock 2\nsomething else\n
+version-10	version	pax-target-lock 10\n
+version-huge	version	pax-target-lock 9999999999999999999999999999999999999999\n
+empty	malformed	
+first-line-only	malformed	pax-target-lock 1\n
+cut-one-byte	malformed	pax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef
+cut-in-id	malformed	pax-target-lock 1\npartuuid 01234567-89ab
+extra-lf	malformed	pax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n\n
+extra-line	malformed	pax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\nonline 1\n
+blank-line-between	malformed	pax-target-lock 1\n\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+byte-order-mark	malformed	\xef\xbb\xbfpax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+space-before	malformed	 pax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+crlf	malformed	pax-target-lock 1\r\npartuuid 01234567-89ab-cdef-0123-456789abcdef\r\n
+cr-for-last-lf	malformed	pax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\r
+comment-first	malformed	# lock\npax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+two-spaces	malformed	pax-target-lock 1\npartuuid  01234567-89ab-cdef-0123-456789abcdef\n
+tab-for-space	malformed	pax-target-lock 1\npartuuid\t01234567-89ab-cdef-0123-456789abcdef\n
+uppercase-id	malformed	pax-target-lock 1\npartuuid 01234567-89AB-CDEF-0123-456789ABCDEF\n
+one-uppercase-digit	malformed	pax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdeF\n
+not-hex	malformed	pax-target-lock 1\npartuuid g1234567-89ab-cdef-0123-456789abcdef\n
+hyphen-moved	malformed	pax-target-lock 1\npartuuid 0123456-789ab-cdef-0123-456789abcdef\n
+no-hyphens	malformed	pax-target-lock 1\npartuuid 01234567089ab0cdef001230456789abcdef\n
+hyphen-extra	malformed	pax-target-lock 1\npartuuid 01234567-8-ab-cdef-0123-456789abcdef\n
+all-zero	malformed	pax-target-lock 1\npartuuid 00000000-0000-0000-0000-000000000000\n
+nul-in-id	malformed	pax-target-lock 1\npartuuid \x001234567-89ab-cdef-0123-456789abcdef\n
+other-key	malformed	pax-target-lock 1\ndiskuuid 01234567-89ab-cdef-0123-456789abcdef\n
+uppercase-key	malformed	pax-target-lock 1\nPARTUUID 01234567-89ab-cdef-0123-456789abcdef\n
+version-zero	malformed	pax-target-lock 0\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+version-leading-zero	malformed	pax-target-lock 02\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+version-signed	malformed	pax-target-lock +2\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+version-word	malformed	pax-target-lock two\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+version-suffix	malformed	pax-target-lock 2a\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+version-empty	malformed	pax-target-lock \npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+version-1-other-body	malformed	pax-target-lock 1\nanything\n
+other-name	malformed	pax-target-lick 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n
+not-utf-8	malformed	pax-target-lock 1\npartuuid 012\xff4567-89ab-cdef-0123-456789abcdef\n

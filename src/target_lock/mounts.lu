@@ -1,0 +1,119 @@
+//! Where the root's volume is mounted, and how large its disk and partition are.
+
+/// A volume's mount point, or `cut` or `unproven`.
+pub struct Mount { point: str, error: str }
+
+/// A disk's size and a partition's place on it in 512-byte sectors, or `refused`.
+pub struct Extent { disk: int, start: int, size: int, error: str }
+
+fn no_mount(error: str) -> Mount { Mount { point: "", error } }
+
+/// The fields of table[start..end], split at single spaces.
+fn fields(table: List[byte], start: int, end: int) -> List[List[byte]] {
+    var out = List[List[byte]]()
+    var field = List[byte]()
+    for i in start..end {
+        if table[i] == 32 as byte {
+            (mut out).push(field)
+            field = List[byte]()
+        } else {
+            (mut field).push(table[i])
+        }
+    }
+    (mut out).push(field)
+    out
+}
+
+/// Whether a line shows the root of an ext volume, not a directory of it.
+fn whole_volume(f: List[List[byte]]) -> bool {
+    if f.len < 10 || !is(f[3], "/") { return false }
+    for i in 6..f.len {
+        if !is(f[i], "-") { continue }
+        if i + 3 >= f.len { return false }
+        return is(f[i + 1], "ext2") || is(f[i + 1], "ext3") || is(f[i + 1], "ext4")
+    }
+    false
+}
+
+/// The path in a mount-point field, or "": absolute, only the four escapes the kernel writes,
+/// no empty, `.` or `..` component.
+fn decoded(b: List[byte]) -> str {
+    var out = List[byte]()
+    var i = 0
+    while i < b.len {
+        if b[i] != 92 as byte {
+            (mut out).push(b[i])
+            i += 1
+            continue
+        }
+        if has(b, i, "\\040") {
+            (mut out).push(32 as byte)
+        } else if has(b, i, "\\011") {
+            (mut out).push(9 as byte)
+        } else if has(b, i, "\\012") {
+            (mut out).push(10 as byte)
+        } else if has(b, i, "\\134") {
+            (mut out).push(92 as byte)
+        } else {
+            return ""
+        }
+        i += 4
+    }
+    if out.len == 0 || out[0] != 47 as byte { return "" }
+    let path = str_from_utf8(out) else |_| { return "" }
+    if path == "/" { return path }
+    // A component starts after each slash and ends at the next one or at the end.
+    var start = 1
+    for at in 1..out.len + 1 {
+        if at < out.len && out[at] != 47 as byte { continue }
+        let size = at - start
+        if size == 0 || size == 1 && out[start] == 46 as byte { return "" }
+        if size == 2 && out[start] == 46 as byte && out[start + 1] == 46 as byte { return "" }
+        start = at + 1
+    }
+    path
+}
+
+/// The mount point of the ext volume with this device number, from a whole mountinfo table.
+/// PAX writes the table into one page and cuts it there without a word, so 4096 bytes are never
+/// taken for a whole one. Exactly one line may name the device.
+pub fn mount(table: List[byte], device: str) -> Mount {
+    if table.len == 4096 { return no_mount("cut") }
+    if table.len == 0 || table[table.len - 1] != 10 as byte { return no_mount("unproven") }
+    var found = 0
+    var point = ""
+    var start = 0
+    for i in 0..table.len {
+        if table[i] != 10 as byte { continue }
+        let f = fields(table, start, i)
+        start = i + 1
+        if f.len < 3 || !is(f[2], device) { continue }
+        found += 1
+        if whole_volume(f) { point = decoded(f[4]) }
+    }
+    if found != 1 || point == "" { return no_mount("unproven") }
+    Mount { point, error: "" }
+}
+
+/// Decimal digits and one LF, small enough that the size in bytes fits; -1 otherwise.
+fn sectors(b: List[byte]) -> int {
+    let bound: int = 18014398509481983
+    if b.len < 2 || b[b.len - 1] != 10 as byte { return -1 }
+    var n = 0
+    for i in 0..b.len - 1 {
+        let c = b[i] as int
+        if c < 48 || c > 57 { return -1 }
+        n = n * 10 + (c - 48)
+        if n > bound { return -1 }
+    }
+    n
+}
+
+/// Read three sizes as the kernel prints them; the partition must lie on the disk.
+pub fn extent(disk: List[byte], start: List[byte], size: List[byte]) -> Extent {
+    let e = Extent { disk: sectors(disk), start: sectors(start), size: sectors(size), error: "" }
+    if e.disk < 68 || e.start < 0 || e.size < 0 || e.start > e.disk || e.size > e.disk - e.start {
+        return Extent { disk: 0, start: 0, size: 0, error: "refused" }
+    }
+    e
+}

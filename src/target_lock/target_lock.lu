@@ -1,0 +1,121 @@
+//! The lock every writer of an installed PAX system shares: how its files are read. Only bytes and
+//! looks already taken come in; nothing here opens, locks or writes. The cases are tests/target-lock.
+
+/// The lock's marker: the unique id of the root's partition, or `version` or `malformed`.
+pub struct Marker { id: str, error: str }
+
+/// What a look at one name found, for the files the package client owns.
+pub struct Look { kind: str, mode: int, uid: int, gid: int, links: int, same_device: bool }
+
+/// The six names that decide a root's kind. directory: absent, sound, version, bad or unknown.
+/// witness: absent, same, differs or unknown. The rest: absent, there or unknown.
+pub struct Names {
+    directory: str,
+    directory_new: str,
+    witness: str,
+    witness_new: str,
+    evidence: str,
+    evidence_new: str,
+}
+
+/// Whether text stands at an offset of b.
+fn has(b: List[byte], at: int, text: str) -> bool {
+    let t = text.bytes()
+    if at < 0 || t.len > b.len || at > b.len - t.len { return false }
+    for i in 0..t.len { if b[at + i] != t[i] { return false } }
+    true
+}
+
+fn is(b: List[byte], text: str) -> bool { b.len == text.len && has(b, 0, text) }
+
+/// The id at an offset: 36 bytes, lowercase, hyphens in their places, not all zero; "" otherwise.
+fn uuid(b: List[byte], at: int) -> str {
+    if at + 36 > b.len { return "" }
+    var out = List[byte]()
+    var zero = true
+    for i in 0..36 {
+        let c = b[at + i] as int
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != 45 { return "" }
+        } else {
+            if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return "" }
+            if c != 48 { zero = false }
+        }
+        (mut out).push(c as byte)
+    }
+    if zero { return "" }
+    str_from_utf8(out) else |_| { "" }
+}
+
+/// Whether the first line names a version of the marker other than 1.
+fn other_version(b: List[byte]) -> bool {
+    let name = "pax-target-lock "
+    if !has(b, 0, name) { return false }
+    var end = name.len
+    while end < b.len && b[end] != 10 as byte {
+        if b[end] < 48 as byte || b[end] > 57 as byte { return false }
+        end += 1
+    }
+    let digits = end - name.len
+    if end == b.len || digits == 0 || b[name.len] == 48 as byte { return false }
+    digits > 1 || b[name.len] != 49 as byte
+}
+
+/// Read a marker; anything but its exact 64 bytes is refused.
+pub fn marker(b: List[byte]) -> Marker {
+    let head = "pax-target-lock 1\npartuuid "
+    if b.len == 64 && has(b, 0, head) && b[63] == 10 as byte {
+        let id = uuid(b, head.len)
+        if id != "" { return Marker { id, error: "" } }
+    }
+    Marker { id: "", error: if other_version(b) { "version" } else { "malformed" } }
+}
+
+fn evidence_text() -> str { "pax-package-state 1\ninitialized\n" }
+
+fn ours(look: Look) -> bool {
+    look.kind == "file" && look.uid == 0 && look.gid == 0 && look.links == 1 && look.same_device
+}
+
+/// `good`, or `damaged`: the evidence that a root's package state was once initialized.
+pub fn evidence(look: Look, b: List[byte]) -> str {
+    if ours(look) && look.mode == 420 && is(b, evidence_text()) { return "good" }
+    "damaged"
+}
+
+/// `ours` when a cut in the evidence's writer can have left this temporary, else `strange`.
+pub fn evidence_leftover(look: Look, b: List[byte]) -> str {
+    if !ours(look) || look.mode != 384 && look.mode != 420 { return "strange" }
+    let whole = evidence_text().bytes()
+    if b.len > whole.len { return "strange" }
+    for i in 0..b.len { if b[i] != whole[i] { return "strange" } }
+    "ours"
+}
+
+/// Which state the names are in: absent, incomplete, lock-only, complete, version, malformed or
+/// unreadable. Evidence without a lock shows that the lock was lost, which is malformed, not absent.
+pub fn state(n: Names) -> str {
+    for name in [
+        n.directory,
+        n.directory_new,
+        n.witness,
+        n.witness_new,
+        n.evidence,
+        n.evidence_new,
+    ] {
+        if name == "unknown" { return "unreadable" }
+    }
+    if n.directory == "absent" {
+        if n.witness != "absent" { return "malformed" }
+        if n.evidence != "absent" || n.evidence_new != "absent" { return "malformed" }
+        if n.directory_new != "absent" || n.witness_new != "absent" { return "incomplete" }
+        return "absent"
+    }
+    // No cut in an enrollment leaves a temporary beside the finished name.
+    if n.directory_new != "absent" { return "malformed" }
+    if n.witness != "absent" && n.witness_new != "absent" { return "malformed" }
+    if n.witness != "absent" && n.witness != "same" { return "malformed" }
+    if n.directory == "version" { return "version" }
+    if n.directory != "sound" { return "malformed" }
+    if n.witness == "same" { "complete" } else { "lock-only" }
+}

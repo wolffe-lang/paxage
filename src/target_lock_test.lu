@@ -1,0 +1,251 @@
+//! The target lock's readers against the shared cases in tests/target-lock. Every case is asked and
+//! every wrong answer is named, so a red run says which rules are missing.
+
+use database as db
+use target_lock
+use trust_io as io
+use std.str as text
+
+struct Piece { at: int, bytes: List[byte] }
+
+/// A case file's lines, split into fields; an unreadable or short file has none.
+fn cases(name: str, fields: int) -> List[List[str]] {
+    var out = List[List[str]]()
+    let input = io.read("tests/target-lock/{name}.tsv", 1048576)
+    if input.error != "" { eprint("FAIL target-lock-{name} {input.error}"); return out }
+    let content = str_from_utf8(input.bytes) else |_| { "" }
+    for line in text.split(content, "\n") {
+        if line == "" || text.starts_with(line, "#") { continue }
+        let f = text.split(line, "\t")
+        if f.len != fields {
+            eprint("FAIL target-lock-{name} a line has {f.len} fields, not {fields}")
+            return List[List[str]]()
+        }
+        var row = List[str]()
+        for x in f { (mut row).push(x) }
+        (mut out).push(row)
+    }
+    out
+}
+
+fn verdict(name: str, count: int, wrong: int) -> bool {
+    if count == 0 || wrong > 0 {
+        eprint("FAIL target-lock-{name} cases={count} wrong={wrong}")
+        return false
+    }
+    print("PASS target-lock-{name} cases={count}")
+    true
+}
+
+/// 1 when the answer is wrong, after naming it.
+fn wrong(file: str, name: str, got: str, want: str) -> int {
+    if got == want { return 0 }
+    eprint("FAIL target-lock-{file} {name}: want '{want}', got '{got}'")
+    1
+}
+
+fn nibble(b: byte) -> int {
+    let c = b as int
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    0
+}
+
+/// A byte field: ASCII, with \t \n \r \\ and \xHH.
+fn plain(field: str) -> List[byte] {
+    let b = field.bytes()
+    var out = List[byte]()
+    var i = 0
+    while i < b.len {
+        if b[i] != 92 as byte || i + 1 >= b.len {
+            (mut out).push(b[i])
+            i += 1
+            continue
+        }
+        let c = b[i + 1] as int
+        i += 2
+        if c == 120 && i + 1 < b.len {
+            (mut out).push((nibble(b[i]) * 16 + nibble(b[i + 1])) as byte)
+            i += 2
+        } else if c == 116 {
+            (mut out).push(9 as byte)
+        } else if c == 110 {
+            (mut out).push(10 as byte)
+        } else if c == 114 {
+            (mut out).push(13 as byte)
+        } else {
+            (mut out).push(c as byte)
+        }
+    }
+    out
+}
+
+/// A byte field whose last byte is repeated until it is as long as the fill field says.
+fn filled(field: str, fill: str) -> List[byte] {
+    var out = plain(field)
+    if fill == "-" || out.len == 0 { return out }
+    let last = out[out.len - 1]
+    let size = number(fill, 10)
+    while out.len < size { (mut out).push(last) }
+    out
+}
+
+fn number(s: str, base: int) -> int {
+    var n = 0
+    for b in s.bytes() { n = n * base + (b as int - 48) }
+    n
+}
+
+fn pieces(field: str) -> List[Piece] {
+    var out = List[Piece]()
+    for item in text.split(field, " ") {
+        let p = text.split(item, ":")
+        if p.len != 2 { continue }
+        let hex = p[1].bytes()
+        var bytes = List[byte]()
+        var i = 0
+        while i + 1 < hex.len {
+            (mut bytes).push((nibble(hex[i]) * 16 + nibble(hex[i + 1])) as byte)
+            i += 2
+        }
+        (mut out).push(Piece { at: number(p[0], 10), bytes })
+    }
+    out
+}
+
+/// What a read of n bytes at an offset of the described disk gives.
+fn disk(all: List[Piece], at: int, n: int) -> List[byte] {
+    var out = List[byte]()
+    for _ in 0..n { (mut out).push(0 as byte) }
+    for p in all {
+        for i in 0..p.bytes.len {
+            let to = p.at + i - at
+            if to >= 0 && to < n { out[to] = p.bytes[i] }
+        }
+    }
+    out
+}
+
+/// One copy, read as the proof reads it: its header, then the array the header names.
+fn gpt(all: List[Piece], head: target_lock.Header) -> target_lock.Gpt {
+    target_lock.entries(head, disk(all, head.array * 512, head.count * 128))
+}
+
+fn marker() -> bool {
+    let rows = cases("marker", 3)
+    var bad = 0
+    for r in rows {
+        let m = target_lock.marker(plain(r[2]))
+        let got = if m.error == "" { m.id } else { m.error }
+        bad += wrong("marker", r[0], got, r[1])
+    }
+    verdict("marker", rows.len, bad)
+}
+
+fn evidence() -> bool {
+    let rows = cases("evidence", 10)
+    var bad = 0
+    for r in rows {
+        let look = target_lock.Look {
+            kind: r[3],
+            mode: number(r[4], 8),
+            uid: number(r[5], 10),
+            gid: number(r[6], 10),
+            links: number(r[7], 10),
+            same_device: r[8] == "same",
+        }
+        var got = ""
+        if r[1] == "final" {
+            got = target_lock.evidence(look, plain(r[9]))
+        } else {
+            got = target_lock.evidence_leftover(look, plain(r[9]))
+        }
+        bad += wrong("evidence", "{r[1]} {r[0]}", got, r[2])
+    }
+    verdict("evidence", rows.len, bad)
+}
+
+fn states() -> bool {
+    let rows = cases("states", 8)
+    var bad = 0
+    for r in rows {
+        let got = target_lock.state(target_lock.Names {
+            directory: r[2],
+            directory_new: r[3],
+            witness: r[4],
+            witness_new: r[5],
+            evidence: r[6],
+            evidence_new: r[7],
+        })
+        bad += wrong("states", r[0], got, r[1])
+    }
+    verdict("states", rows.len, bad)
+}
+
+fn mounts() -> bool {
+    let rows = cases("mounts", 4)
+    var bad = 0
+    for r in rows {
+        let m = target_lock.mount(plain(r[3]), r[2])
+        let got = if m.error == "" { m.point } else { m.error }
+        let want = str_from_utf8(plain(r[1])) else |_| { "" }
+        bad += wrong("mounts", r[0], got, want)
+    }
+    verdict("mounts", rows.len, bad)
+}
+
+fn sizes() -> bool {
+    let rows = cases("sizes", 5)
+    var bad = 0
+    for r in rows {
+        let e = target_lock.extent(plain(r[2]), plain(r[3]), plain(r[4]))
+        let got = if e.error == "" { "good" } else { e.error }
+        bad += wrong("sizes", r[0], got, r[1])
+    }
+    verdict("sizes", rows.len, bad)
+}
+
+fn tables() -> bool {
+    let rows = cases("tables", 6)
+    var bad = 0
+    for r in rows {
+        let all = pieces(r[5])
+        let total = number(r[2], 10)
+        let extent = target_lock.Extent {
+            disk: total,
+            start: number(r[3], 10),
+            size: number(r[4], 10),
+            error: "",
+        }
+        let one = target_lock.header(disk(all, 512, 512), true, total - 1)
+        let place = one.other
+        let two = target_lock.header(disk(all, place * 512, 512), false, place)
+        let id = target_lock.root_id(disk(all, 0, 512), gpt(all, one), gpt(all, two), extent)
+        let got = if id.error == "" { id.id } else { id.error }
+        bad += wrong("tables", r[0], got, r[1])
+    }
+    verdict("tables", rows.len, bad)
+}
+
+fn records() -> bool {
+    let rows = cases("records", 6)
+    var bad = 0
+    for r in rows {
+        let error = db.record(filled(r[3], r[2]), filled(r[5], r[4]))
+        let got = if error == "" { "good" } else { error }
+        bad += wrong("records", r[0], got, r[1])
+    }
+    verdict("records", rows.len, bad)
+}
+
+fn main() -> int {
+    var ok = true
+    if !marker() { ok = false }
+    if !evidence() { ok = false }
+    if !states() { ok = false }
+    if !mounts() { ok = false }
+    if !sizes() { ok = false }
+    if !tables() { ok = false }
+    if !records() { ok = false }
+    if ok { 0 } else { 1 }
+}
