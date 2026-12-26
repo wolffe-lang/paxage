@@ -97,7 +97,7 @@ pub fn top(d: json.Data, signed: int) -> Top {
 }
 
 /// Whether a key's parts are those its kind has.
-fn sound(key: List[str]) -> bool {
+pub fn sound(key: List[str]) -> bool {
     if key.len == 0 { return false }
     if key[0] == "package" {
         return key.len == 5 &&
@@ -173,7 +173,8 @@ pub fn length(w: Walk) -> int {
     w.todo[w.todo.len - 1].page.length
 }
 
-fn key(d: json.Data, n: int) -> List[str] {
+/// The parts of the key at node n, empty when it is not a list of strings.
+pub fn key(d: json.Data, n: int) -> List[str] {
     var out = List[str]()
     if n < 0 || d.nodes[n].kind != "array" { return out }
     for i in json.children(d, n) {
@@ -244,65 +245,124 @@ pub fn absent(mut w: Walk) {
     if w.fault == 0 { w.fault = fault("index-missing") }
 }
 
-fn page(mut w: Walk, t: Todo, bytes: List[byte]) -> str {
-    if t.page.length > 1048576 { return "index-page" }
-    if bytes.len != t.page.length || meta.digest(bytes) != t.page.sha256 { return "index-hash" }
-    let d = json.parse(bytes)
-    if d.error != "" ||
-        !d.nodes[0].canonical ||
-        d.nodes[0].start != 0 ||
-        d.nodes[0].end != bytes.len {
+/// A page that passed every check: its keys, and either its entries or the pages below. nodes[i] is the place of entry i
+/// in d, for a caller that needs its bytes. After an error everything but d is empty.
+pub struct Sheet {
+    d: json.Data,
+    nodes: List[int],
+    keys: List[List[str]],
+    entries: List[Entry],
+    below: List[Ref],
+    error: str,
+}
+
+/// Checks a page as T22 says, against what the page above gives: its reference, its height, its first key and the first
+/// key after it. An empty low or high is no bound.
+pub fn sheet(
+    page: Ref,
+    expected: int,
+    low: List[str],
+    high: List[str],
+    bytes: List[byte],
+) -> Sheet {
+    var out = Sheet {
+        d: json.Data { nodes: List[json.Node](), error: "" },
+        nodes: List[int](),
+        keys: List[List[str]](),
+        entries: List[Entry](),
+        below: List[Ref](),
+        error: "",
+    }
+    if page.length > 1048576 { out.error = "index-page"; return out }
+    if bytes.len != page.length || meta.digest(bytes) != page.sha256 {
+        out.error = "index-hash"
+        return out
+    }
+    out.d = json.parse(bytes)
+    let error = fill(mut out, page, expected, low, high, bytes.len)
+    if error != "" {
+        out.nodes = List[int]()
+        out.keys = List[List[str]]()
+        out.entries = List[Entry]()
+        out.below = List[Ref]()
+        out.error = error
+    }
+    out
+}
+
+fn fill(
+    mut out: Sheet,
+    page: Ref,
+    expected: int,
+    low: List[str],
+    high: List[str],
+    size: int,
+) -> str {
+    if out.d.error != "" ||
+        !out.d.nodes[0].canonical ||
+        out.d.nodes[0].start != 0 ||
+        out.d.nodes[0].end != size {
         return "index-page"
     }
-    let height = meta.number(d, 0, "height")
-    let list = json.field(d, 0, "entries")
-    if meta.number(d, 0, "format") != 1 || height < 0 || list < 0 { return "index-page" }
-    if d.nodes[list].kind != "array" { return "index-page" }
-    if height != t.height { return "index-height" }
-    var keys = List[List[str]]()
-    var entries = List[Entry]()
-    var below = List[Ref]()
+    let height = meta.number(out.d, 0, "height")
+    let list = json.field(out.d, 0, "entries")
+    if meta.number(out.d, 0, "format") != 1 || height < 0 || list < 0 { return "index-page" }
+    if out.d.nodes[list].kind != "array" { return "index-page" }
+    if height != expected { return "index-height" }
     var versions = 0
-    for n in json.children(d, list) {
+    for n in json.children(out.d, list) {
         if height == 1 {
-            let e = entry(d, n)
+            let e = entry(out.d, n)
             if e.key.len == 0 { return "index-page" }
             if e.key[0] == "package" { versions += 1 }
-            (mut keys).push(copy e.key)
-            (mut entries).push(e)
+            (mut out.keys).push(copy e.key)
+            (mut out.entries).push(e)
         } else {
-            let first = key(d, json.field(d, n, "first"))
-            let r = reference(d, n, meta.number(d, n, "versions"))
+            let first = key(out.d, json.field(out.d, n, "first"))
+            let r = reference(out.d, n, meta.number(out.d, n, "versions"))
             if !sound(first) || r.length < 0 || r.versions < 0 { return "index-page" }
             versions += r.versions
-            (mut keys).push(first)
-            (mut below).push(r)
+            (mut out.keys).push(first)
+            (mut out.below).push(r)
         }
+        (mut out.nodes).push(n)
     }
-    let count = keys.len
-    if count == 0 && (height > 1 || t.low.len > 0) { return "index-page" }
-    for i in 1..count { if compare(keys[i - 1], keys[i]) >= 0 { return "index-order" } }
+    let count = out.keys.len
+    if count == 0 && (height > 1 || low.len > 0) { return "index-page" }
+    for i in 1..count {
+        if compare(out.keys[i - 1], out.keys[i]) >= 0 { return "index-order" }
+    }
     if count > 0 {
-        if t.low.len > 0 && compare(keys[0], t.low) != 0 { return "index-range" }
-        if t.high.len > 0 && compare(keys[count - 1], t.high) >= 0 { return "index-range" }
+        if low.len > 0 && compare(out.keys[0], low) != 0 { return "index-range" }
+        if high.len > 0 && compare(out.keys[count - 1], high) >= 0 { return "index-range" }
     }
-    if versions != t.page.versions { return "index-count" }
+    if versions != page.versions { return "index-count" }
+    ""
+}
+
+fn page(mut w: Walk, t: Todo, bytes: List[byte]) -> str {
+    let s = sheet(t.page, t.height, t.low, t.high, bytes)
+    if s.error != "" { return s.error }
+    let height = t.height
+    let count = s.keys.len
     // The next page is the last of todo, so what is to come first goes on last.
     for k in 0..count {
         let i = if w.newest == (height > 1) then k else count - 1 - k
-        let from = parts(keys[i], w.prefix)
+        let from = parts(s.keys[i], w.prefix)
         if height == 1 {
-            if from == 0 && keys[i].len >= w.prefix.len { (mut w.entries).push(copy entries[i]) }
+            if from == 0 && s.keys[i].len >= w.prefix.len {
+                (mut w.entries).push(copy s.entries[i])
+            }
             continue
         }
         if from > 0 { continue }
         var high = copy t.high
         if i + 1 < count {
-            high = copy keys[i + 1]
+            high = copy s.keys[i + 1]
             let to = parts(high, w.prefix)
             if to < 0 || to == 0 && whole(w.prefix) { continue }
         }
-        let next = Todo { page: copy below[i], height: height - 1, low: copy keys[i], high }
+        let next = Todo { page: copy s.below[i], height: height - 1, low: copy s.keys[i], high }
         (mut w.todo).push(copy next)
     }
     ""
