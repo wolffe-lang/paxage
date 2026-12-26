@@ -1652,6 +1652,10 @@ def newer_versions(r):
     try:
         root = r.ready('newer-versions', ' '.join(names))
         r.repo.publish(shelf([4 if i < 14 else 3 for i in range(17)]) + [simple('lone')])
+        # The version that is there already, asked for by name: older clients searched for it until their budget ended.
+        for n in (names[0], names[16]):
+            p = pxg('install', '--root', root, f'{n}=1-1', '--dry-run', '--now', NOW)
+            check(p.returncode == 0, f'newer-versions-48-same-{n}', describe(p))
         ok(pxg('install', '--root', root, 'lone', '--now', NOW), 'newer-versions-48-install', last='install ok generation=2')
         many = shelf([13] * 17, broken={(16, v) for v in range(5, 14)})
         r.repo.publish(many + [simple('lone')])
@@ -1697,7 +1701,7 @@ def search_budget(r):
     p = pxg('remove', '--root', root, 'app', '--budget', '5')
     check(p.returncode == 2 and p.stderr.startswith('paxage: --budget is only for install and upgrade\n'), 'search-budget-verb', describe(p))
     p = pxg('trust', 'reset', '--root', root, '--pinned-root', root / 'none', '--budget', '5')
-    check(p.returncode == 2 and p.stderr.startswith('paxage: --budget is only for install and upgrade\n'), 'search-budget-trust', describe(p))
+    check(p.returncode == 2 and p.stderr.startswith('paxage: trust reset accepts only '), 'search-budget-trust', describe(p))
 
 
 @row('upgrade-synthetic-names')
