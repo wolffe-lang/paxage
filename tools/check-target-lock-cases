@@ -621,22 +621,26 @@ def records():
 
 
 # Copied from the PAX repository at this commit, tests/target-lock.d/.
-SOURCE = 'f8ee2735eba42297eba6e19458878ffb81fa7633'
+SOURCE = 'c025914af243783a00df6cbfe999587825ea51c3'
 COPIES = {
     'holder.c': '908861735bfd7966fe0fdebc2c8b37b04017e02139f87d67fe965f67115e0064',
+    'shared/evidence.tsv': '9a5a44bc41632ac17bb188b8ef200fff427edfc28d16e5b679373bbabd7f77c1',
     'shared/marker.tsv': 'b4b5e4b5a450086029bb94e26d0666bcc3d4af2886c8bfda81d2852cf69892e1',
     'shared/more-marker.tsv': '462dc1d4da234c534448b39f66757f8168442295173dac67e5c3c5e4e6b374e6',
     'shared/more-mounts.tsv': '02bc520cb8da42041fdc1f19451388b8763fcfae9c50b800ea86a9b55df6718e',
     'shared/more-sizes.tsv': '570daa57f315aec6d3f92885270cb6831eddffaba58b5b46ec003dddd7b303b4',
+    'shared/more-states.tsv': '04c38624e3263caf4f077dd043e3efedfc1dac1200a2336ae21e93bd71e567b6',
     'shared/more-tables.tsv': '542828a30b09b7b6c19ca2f7987d5a0b92366fe0b994d093ceb92b2f9ddd9894',
     'shared/mounts.tsv': '6e9b8b291f7d99ceb9917446f822412a83f192b252f2b09855355817b9bbd65a',
+    'shared/records.tsv': '466a8bb19e745f0601918a47132aceb5fd74a2e700ba8176ced84687a3666b76',
     'shared/sizes.tsv': '53156c09f0bd9b5c7b70a6b3eedac0f4785565fd14d48317198f7b333ccac354',
     'shared/states.tsv': '63a99f2c6a17ebc79a28f34d4dca12ec84dbeb63290f99bf75b64569cdac4089',
     'shared/tables.tsv': 'a1581072d83e12d44cc4da038cecd3b2a4b20ea00d5d9c2479b8bcf3102f194d',
 }
 # Of the shared set, what the rules here must still give, byte for byte.
-SAME = {'marker': marker, 'mounts': mounts, 'sizes': sizes, 'states': states, 'tables': tables}
-OWN = {'evidence': evidence, 'records': records, 'sessions': sessions, 'more-states': more_states}
+SAME = {'marker': marker, 'mounts': mounts, 'sizes': sizes, 'states': states, 'more-states': more_states,
+        'tables': tables, 'evidence': evidence, 'records': records}
+OWN = {'sessions': sessions}
 
 
 def text(make):
