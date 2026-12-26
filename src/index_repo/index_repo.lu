@@ -1,0 +1,317 @@
+//! The package index of a local repository: drafting the next list from the last one, and what a list must keep to be
+//! published. The pages are `index/SHA256` in the docroot. Nothing here signs or verifies a signature.
+
+use index_tree as tree
+use literal
+use model
+use package_index as index
+use schema
+use trust_cache as cache
+use trust_io as io
+use trust_json as json
+use trust_metadata as meta
+use trust_package as package
+
+/// A targets list as published: its version, its plain entries, those as canonical bytes, and its index.
+pub struct Listed {
+    version: int,
+    entries: List[meta.Entry],
+    plain: str,
+    top: index.Top,
+    error: str,
+}
+
+/// No list at all, which is what comes before the first one.
+pub fn nothing() -> Listed {
+    Listed {
+        version: 0,
+        entries: List[meta.Entry](),
+        plain: "{{}}",
+        top: index.Top {
+            height: 0,
+            root: index.Ref { length: 0, sha256: "", versions: 0 },
+            error: "",
+        },
+        error: "",
+    }
+}
+
+/// Reads a targets envelope. A field of its signed part that this program does not know refuses `list-field NAME`: the
+/// next list would lose it without a word.
+pub fn read(bytes: List[byte]) -> Listed {
+    var out = nothing()
+    let m = meta.parse(bytes, "targets")
+    if m.error != "" { out.error = m.error; return out }
+    let d = json.parse(bytes)
+    let signed = json.field(d, 0, "signed")
+    for n in json.children(d, signed) {
+        var known = false
+        for name in ["_type", "expires", "index", "spec_version", "targets", "version"] {
+            if d.nodes[n].key == name { known = true }
+        }
+        if !known { out.error = "list-field {d.nodes[n].key}"; return out }
+    }
+    out.version = m.version
+    out.entries = copy m.entries
+    out.top = index.top(d, signed)
+    out.error = copy out.top.error
+    let plain = json.field(d, signed, "targets")
+    var text = List[byte]()
+    for i in d.nodes[plain].start..d.nodes[plain].end { (mut text).push(bytes[i]) }
+    out.plain = str_from_utf8(text) else ""
+    out
+}
+
+fn no_file() -> index.File { index.File { length: -1, sha256: "" } }
+
+/// One package version of a list: its files, and what its manifest says.
+struct Known { p: model.Package, e: index.Entry, error: str }
+
+/// Reads a version's manifest from the docroot. `files` has its entries, the manifest's among them.
+fn known(repo: str, files: List[meta.Entry]) -> Known {
+    var e = index.Entry {
+        key: List[str](),
+        schema: 0,
+        features: List[str](),
+        manifest: no_file(),
+        payload: no_file(),
+        buildinfo: no_file(),
+        site_data: no_file(),
+        withdrawn: "",
+        removed: "",
+    }
+    var bytes = List[byte]()
+    var error = "target-incomplete"
+    for f in files {
+        let file = index.File { length: f.length, sha256: copy f.digest }
+        if f.kind == "manifest" {
+            e.manifest = file
+            let input = io.read("{repo}/targets/{f.digest}.{f.path}", 1048576)
+            bytes = copy input.bytes
+            error = copy input.error
+            if error == "" && meta.digest(bytes) != f.digest { error = "target-hash" }
+        } else if f.kind == "payload" {
+            e.payload = file
+        } else if f.kind == "buildinfo" {
+            e.buildinfo = file
+        } else if f.kind == "site-data" {
+            e.site_data = file
+        }
+    }
+    let d = package.parse(bytes)
+    if error == "" { error = copy d.error }
+    if error != "" {
+        return Known {
+            p: model.Package {
+                name: "",
+                version: "",
+                arch: "",
+                slot: "",
+                requires: List[model.Need](),
+                optional: List[model.Need](),
+                provides: List[model.Offer](),
+                conflicts: List[model.Need](),
+                replaces: List[model.Need](),
+            },
+            e,
+            error,
+        }
+    }
+    let p = schema.package(d, 0)
+    e.schema = schema.integer(d, 0, "schema")
+    for n in literal.children(d, literal.field(d, 0, "features")) {
+        (mut e.features).push(d.nodes[n].text)
+    }
+    e.key = ["package", p.name, p.arch, p.slot, p.version]
+    Known { p, e, error }
+}
+
+/// The entries of one list, by version.
+fn by_version(entries: List[meta.Entry]) -> List[List[meta.Entry]] {
+    var out = List[List[meta.Entry]]()
+    var at = Map[str, int]()
+    for e in entries {
+        let id = "{e.name}@{e.arch}={e.package_version}"
+        let i = at[id] else -1
+        if i >= 0 {
+            (mut out[i]).push(copy e)
+        } else {
+            at[id] = out.len
+            (mut out).push([copy e])
+        }
+    }
+    out
+}
+
+/// What the index must say about some versions, or the refusal that names the first one it cannot.
+pub struct Said { items: List[tree.Item], error: str }
+
+/// The index's entries for the versions of a list, from their manifests in the docroot.
+pub fn items(repo: str, entries: List[meta.Entry]) -> Said {
+    var out = Said { items: List[tree.Item](), error: "" }
+    for files in by_version(entries) {
+        let k = known(repo, files)
+        var made = List[tree.Item]()
+        if k.error == "" { made = tree.items(k.p, k.e) }
+        if made.len == 0 {
+            let why = if k.error == "" then "index-key" else copy k.error
+            out.error = "{why} {files[0].name} {files[0].package_version}"
+            return out
+        }
+        for i in made { (mut out.items).push(copy i) }
+    }
+    out
+}
+
+/// The entry with this key, or none; the refusal when a page on the way is not what it should be.
+struct Found { entry: List[index.Entry], error: str }
+
+fn lookup(repo: str, t: index.Top, key: List[str]) -> Found {
+    var w = index.start(t, key, false)
+    var out = List[index.Entry]()
+    var next = index.wants(w)
+    while next != "" {
+        let input = io.read("{repo}/index/{next}", 1048576)
+        if input.error == "not-found" {
+            index.absent(mut w)
+        } else {
+            index.give(mut w, input.bytes)
+        }
+        for e in w.entries { (mut out).push(copy e) }
+        next = index.wants(w)
+    }
+    Found { entry: out, error: index.error(w) }
+}
+
+fn same_file(a: index.File, b: index.File) -> bool { a.length == b.length && a.sha256 == b.sha256 }
+
+fn same_files(a: index.Entry, b: index.Entry) -> bool {
+    same_file(a.manifest, b.manifest) &&
+        same_file(a.payload, b.payload) &&
+        same_file(a.buildinfo, b.buildinfo) &&
+        same_file(a.site_data, b.site_data)
+}
+
+/// The name a refusal gives an entry: NAME VERSION for a package, or the parts of another key.
+fn title(key: List[str]) -> str {
+    if key[0] == "package" { return "{key[1]} {key[4]}" }
+    var out = ""
+    for part in key { out += if out == "" then part else " {part}" }
+    out
+}
+
+/// The counts a draft or a commit reports, and the refusal that stops it.
+pub struct Checked {
+    added: int,
+    marked: int,
+    versions: int,
+    read: int,
+    lines: List[str],
+    error: str,
+}
+
+fn target(name: str, v: str, suffix: str, f: index.File) -> str { "{f.sha256}.{name}-{v}.{suffix}" }
+
+/// Whether the docroot has the files of an added version, and its manifest says what the index says.
+fn sound(repo: str, new: Listed, e: index.Entry) -> str {
+    let name = e.key[1]
+    let v = e.key[4]
+    if e.removed != "" { return "" }
+    var files = List[meta.Entry]()
+    for kind in ["manifest", "payload", "buildinfo", "site-data"] {
+        var f = copy e.manifest
+        var suffix = copy kind
+        if kind == "payload" { f = copy e.payload; suffix = "payload.tar" }
+        if kind == "buildinfo" { f = copy e.buildinfo }
+        if kind == "site-data" { f = copy e.site_data }
+        if f.length < 0 { continue }
+        let m = cache.measure("{repo}/targets/{target(name, v, suffix, f)}", f.length)
+        if m.error != "" || m.length != f.length || m.digest != f.sha256 {
+            return "commit-dangling {name} {v}"
+        }
+        (mut files).push(meta.Entry {
+            path: "{name}-{v}.{suffix}",
+            digest: copy f.sha256,
+            length: f.length,
+            version: 0,
+            name,
+            package_version: v,
+            arch: copy e.key[2],
+            kind: copy kind,
+        })
+    }
+    let k = known(repo, files)
+    if k.error != "" { return "{k.error} {name} {v}" }
+    for i in tree.items(k.p, k.e) {
+        let got = lookup(repo, new.top, i.key)
+        if got.error != "" { return got.error }
+        if got.entry.len != 1 { return "index-manifest {name} {v}" }
+        if i.key[0] != "package" { continue }
+        let there = copy got.entry[0]
+        if there.schema != k.e.schema || there.features.len != k.e.features.len {
+            return "index-manifest {name} {v}"
+        }
+        for n in 0..there.features.len {
+            if there.features[n] != k.e.features[n] { return "index-manifest {name} {v}" }
+        }
+    }
+    ""
+}
+
+/// Whether `new` may follow `old` (TRUST T24): nothing listed is gone or changed, a list that had an index has one, and
+/// what is new is there. Lists without an index have nothing to check here.
+pub fn follows(repo: str, old: Listed, new: Listed) -> Checked {
+    var out = Checked { added: 0, marked: 0, versions: 0, read: 0, lines: List[str](), error: "" }
+    if old.error != "" { out.error = copy old.error; return out }
+    if new.error != "" { out.error = copy new.error; return out }
+    if new.top.height == 0 {
+        if old.top.height > 0 { out.error = "index-lost" }
+        return out
+    }
+    out.versions = new.top.root.versions
+    // The plain list, which older clients read, keeps what it has.
+    var plain = Map[str, str]()
+    for e in new.entries { plain[e.path] = "{e.length} {e.digest}" }
+    for e in old.entries {
+        let now = plain[e.path] else ""
+        if now != "{e.length} {e.digest}" {
+            out.error = "version-dropped {e.name} {e.package_version}: not in the plain list as it was"
+            return out
+        }
+    }
+    let d = tree.diff("{repo}/index", old.top, new.top)
+    out.read = d.read
+    if d.error != "" { out.error = copy d.error; return out }
+    for c in d.changes {
+        if c.kind == "dropped" { out.error = "version-dropped {title(c.entry.key)}"; return out }
+        if c.kind == "changed" { out.error = "version-changed {title(c.entry.key)}"; return out }
+        if c.kind == "marked" {
+            out.marked += 1
+            var mark = "unmarked"
+            if c.entry.withdrawn != "" { mark = "withdrawn: {c.entry.withdrawn}" }
+            if c.entry.removed != "" { mark = "removed: {c.entry.removed}" }
+            (mut out.lines).push("marked {title(c.entry.key)} {mark}")
+            continue
+        }
+        if c.entry.key[0] != "package" { continue }
+        out.added += 1
+        (mut out.lines).push("added {title(c.entry.key)}")
+        let error = sound(repo, new, c.entry)
+        if error != "" { out.error = error; return out }
+    }
+    // Every version in the plain list is in the index as well, with the same files.
+    for files in by_version(new.entries) {
+        let k = known(repo, files)
+        if k.error != "" {
+            out.error = "{k.error} {files[0].name} {files[0].package_version}"
+            return out
+        }
+        let got = lookup(repo, new.top, k.e.key)
+        if got.error != "" { out.error = copy got.error; return out }
+        if got.entry.len != 1 || !same_files(got.entry[0], k.e) {
+            out.error = "index-plain {files[0].name} {files[0].package_version}"
+            return out
+        }
+    }
+    out
+}

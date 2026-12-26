@@ -215,6 +215,12 @@ pub fn targets_signed(entries: List[meta.Entry], version: int, expires: int) -> 
     signed
 }
 
+/// Targets with an index beside the plain list, both canonical already (TRUST T22).
+pub fn listed_signed(plain: str, index: str, version: int, expires: int) -> str {
+    if version < 1 || date(expires) == "" { return "" }
+    "{{\"_type\":\"targets\",\"expires\":\"{date(expires)}\",\"index\":{index},\"spec_version\":\"1.0.37\",\"targets\":{plain},\"version\":{version}}}"
+}
+
 /// Targets signed with a marked test key.
 pub fn targets(entries: List[meta.Entry], version: int, expires: int, signer: Signing) -> str {
     let signed = targets_signed(entries, version, expires)
