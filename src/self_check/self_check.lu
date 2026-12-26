@@ -1,4 +1,18 @@
-//! What a client says about itself before it takes another one's place. Nothing is checked yet: every row over this is red.
+//! `self-test`: what a client says about itself before it takes another one's place. It checks its hash, its signature
+//! check and its readers against answers built into it, and lists the formats it reads, so that the client that is
+//! being replaced can refuse one that starts but could not work here. It needs no root directory, reads no file, no
+//! clock and no network, and writes nothing.
+
+use client_record
+use database as db
+use intent
+use trust_metadata as meta
+use trust_package as package
+use version
+use std.hex as hex
+use std.str as text
+use std.x.crypto.curve25519 as curve
+use std.x.crypto.sha2 as sha2
 
 /// The built-in inputs, each with its known answer.
 pub struct Known {
@@ -15,31 +29,157 @@ pub struct Known {
     record: str,
 }
 
-/// The inputs the shipped client carries.
+const ZEROS: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+const ABC: str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+/// The inputs the shipped client carries: the one-block message of FIPS 180-4's examples, RFC 8032 section 7.1's
+/// TEST 2, and one whole document of each format, written out here and not by this client's own writers.
 pub fn known() -> Known {
     Known {
-        text: "",
-        digest: "",
-        key: "",
-        message: "",
-        signature: "",
-        manifest: "",
-        metadata: "",
-        database: "",
-        pointer: "",
-        intent: "",
-        record: "",
+        text: "abc",
+        digest: ABC,
+        key: "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        message: "72",
+        signature: "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        manifest: "manifest {{ schema: 1, features: [], name: \"known\", version: \"1-1\", arch: \"x86_64\", slot: \"default\", license: \"none\", sources: [source {{ name: \"source\", sha256: \"{ZEROS}\", length: 0 }}], buildinfo: \"{ZEROS}\", installed_bytes: 3, installed_inodes: 1, requires: [], optional: [], provides: [], conflicts: [], replaces: [], files: [file {{ path: \"known\", type: \"file\", mode: 420, owner: 0, group: 0, length: 3, sha256: \"{ABC}\", target: \"\" }}], configs: [], actions: [] }}",
+        metadata: "{{\"signatures\":[],\"signed\":{{\"_type\":\"timestamp\",\"expires\":\"2030-01-01T00:00:00Z\",\"meta\":{{\"snapshot.json\":{{\"hashes\":{{\"sha256\":\"{ABC}\"}},\"length\":1,\"version\":1}}}},\"spec_version\":\"1.0.37\",\"version\":1}}}}",
+        database: "database {{ schema: 1, features: [], generation: 1, transaction: \"t1\", arch: \"x86_64\", slot: \"default\", repository: \"/known\", ownership: \"privileged\", packages: [installed {{ name: \"known\", version: \"1-1\", arch: \"x86_64\", slot: \"default\", reason: \"explicit\", manifest: \"{ABC}\" }}], baselines: [], residuals: [], proposals: [], accounts: [], directories: [], pending: [] }}\n",
+        pointer: "current {{ schema: 1, features: [], generation: 1, database: \"{ABC}\", transaction: \"t1\" }}\n",
+        intent: "paxage-intent\t1\ntransaction\tt1\nfrom\t0\nto\t1\ndatabase\t{ABC}\nops\t0\nend\t02f77a5b0e0b04bc7993bd7c7c22909c6d88ed52216e2dd3a755912924d24a51\n",
+        record: "paxage-client 1\nactive 0.6.0 {ABC}\ntrial 0.6.1-1 {ZEROS}\nattempt 1\nfailed -\n",
     }
 }
 
+fn raw(s: str) -> List[byte] { hex.decode(s) else |_| { List[byte]() } }
+
+/// The known digest, and another one for one more byte.
+fn hash_ok(k: Known) -> bool {
+    sha2.to_hex(sha2.sum256(k.text.bytes())) == k.digest &&
+        sha2.to_hex(sha2.sum256("{k.text}.".bytes())) != k.digest
+}
+
+/// The known signature holds, and no longer holds with one bit of the message or of the signature changed.
+fn signature_ok(k: Known) -> bool {
+    let key = raw(k.key)
+    let message = raw(k.message)
+    let signature = raw(k.signature)
+    if key.len != 32 || message.len == 0 || signature.len != 64 { return false }
+    if !curve.verify_strict(key, message, signature) { return false }
+    var other = copy message
+    other[0] = (other[0] as int ^ 1) as byte
+    if curve.verify_strict(key, other, signature) { return false }
+    var forged = copy signature
+    forged[0] = (forged[0] as int ^ 1) as byte
+    !curve.verify_strict(key, message, forged)
+}
+
+/// The known manifest is read whole. The same one of a later schema is recognized as that, and one without its name
+/// is refused.
+fn manifest_ok(k: Known) -> bool {
+    let d = package.parse(k.manifest.bytes())
+    if d.error != "" ||
+        package.ignored(package.unread(k.manifest.bytes(), package.known(List[str]()))) {
+        return false
+    }
+    let next = text.replace(k.manifest, "schema: 1", "schema: 2")
+    let later = package.unread(next.bytes(), package.known(List[str]()))
+    later.schema == 2 &&
+        package.parse(text.replace(k.manifest, "name: \"known\", ", "").bytes()).error != ""
+}
+
+/// The known metadata is read, and refused under another role or another version of the rules.
+fn metadata_ok(k: Known) -> bool {
+    let m = meta.parse(k.metadata.bytes(), "timestamp")
+    if m.error != "" || m.entries.len != 1 { return false }
+    meta.parse(k.metadata.bytes(), "snapshot").error == "role-type" &&
+        meta.parse(text.replace(k.metadata, "1.0.37", "1.0.38").bytes(), "timestamp").error ==
+            "spec-version"
+}
+
+/// The known package record is read and written again as the same bytes, and one of a later schema is refused.
+fn database_ok(k: Known) -> bool {
+    let g = db.parse(k.database.bytes())
+    if g.error != "" || g.packages.len != 1 || db.render(g) != k.database { return false }
+    if db.parse(text.replace(k.database, "schema: 1", "schema: 2").bytes()).error == "" {
+        return false
+    }
+    let c = db.parse_current(k.pointer.bytes())
+    c.error == "" && db.render_current(c) == k.pointer
+}
+
+/// The known intent of an empty transaction is read, and refused with one byte changed.
+fn intent_ok(k: Known) -> bool {
+    let i = intent.parse(k.intent.bytes())
+    if i.error != "" || i.transaction != "t1" || i.to != 1 { return false }
+    intent.parse(text.replace(k.intent, "from\t0", "from\t1").bytes()).error != ""
+}
+
+/// The known record is read and written again as the same bytes, and a later one is told apart.
+fn record_ok(k: Known) -> bool {
+    let r = client_record.parse(k.record.bytes())
+    if r.error != "" || client_record.render(r) != k.record { return false }
+    client_record.parse("paxage-client 2\n".bytes()).error == "client-record-version"
+}
+
 /// The names of the checks, in the order they are made.
-pub fn names() -> List[str] { List[str]() }
+pub fn names() -> List[str] {
+    ["sha256", "ed25519", "manifest", "metadata", "database", "intent", "client-record"]
+}
 
 /// The checks that fail over these inputs, by name.
-pub fn failures(_k: Known) -> List[str] { List[str]() }
+pub fn failures(k: Known) -> List[str] {
+    let ok = [
+        hash_ok(k),
+        signature_ok(k),
+        manifest_ok(k),
+        metadata_ok(k),
+        database_ok(k),
+        intent_ok(k),
+        record_ok(k),
+    ]
+    let all = names()
+    var out = List[str]()
+    for i in 0..all.len { if !ok[i] { (mut out).push(all[i]) } }
+    out
+}
 
-/// The formats this client reads, one line each.
-pub fn reads() -> List[str] { List[str]() }
+/// The formats this client reads, one line each: `reads NAME VERSION`. A client compares them with what is on its
+/// disk before it lets this one take its place, so a line may be added and never changes its meaning.
+pub fn reads() -> List[str] {
+    var out = List[str]()
+    (mut out).push("reads manifest 1")
+    for f in package.known(List[str]()) { (mut out).push("reads feature {f}") }
+    (mut out).push("reads metadata 1.0.37")
+    (mut out).push("reads database 1")
+    (mut out).push("reads intent 1")
+    (mut out).push("reads client-record 1")
+    out
+}
 
-/// `self-test [--expect RELEASE]`.
-pub fn run(_a: List[str]) -> int { 0 }
+/// `self-test [--expect RELEASE]`: exit 0 and `self-test ok` last, or 1 with every failure named.
+pub fn run(a: List[str]) -> int {
+    let expects = a.len == 3 && a[1] == "--expect" && a[2] != ""
+    if a.len != 1 && !expects {
+        eprint("paxage: self-test takes nothing, or --expect RELEASE")
+        return 2
+    }
+    print("self-test paxage {version.release()}")
+    if expects && a[2] != version.release() {
+        eprint("paxage: self-test-release: this is {version.release()}, not {a[2]}")
+        return 1
+    }
+    let bad = failures(known())
+    for n in names() {
+        var word = "ok"
+        for b in bad { if b == n { word = "failed" } }
+        print("check {n} {word}")
+    }
+    if bad.len != 0 {
+        eprint("paxage: self-test-failed: {text.join(", ", bad)}")
+        return 1
+    }
+    for line in reads() { print(line) }
+    print("self-test ok")
+    0
+}
