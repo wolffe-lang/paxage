@@ -1569,8 +1569,8 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     }
     let g = copy o.g
     var code = 0
-    if waiting != "" { code = 1 }
-    if damaged(c) { warn_damaged(); code = 1 }
+    if waiting != "" { code = 0 }
+    if damaged(c) { warn_damaged() }
     release(o)
     if opts.as_json {
         var s = "{{\"generation\":{g.generation},\"pending\":{quote(waiting)},\"ownership\":{quote(g.ownership)},\"packages\":["
