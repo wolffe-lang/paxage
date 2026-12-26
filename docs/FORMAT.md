@@ -66,8 +66,12 @@ version. For example, `install foo=1-1` or `install 'foo<2-1'` can downgrade an 
 differently named provided capability cannot authorize that downgrade. Thus an
 incompatible dependency refuses `unsatisfiable` instead of implicitly downgrading. No
 number of packages or versions is refused: the search is bounded by its work alone (SOLVER
-S2). An installed generation record holds at most 256 packages (`database-invalid
-snapshot-limit`).
+S2).
+
+An installed generation record holds at most 256 packages, and what the literal reader
+takes (F2). A plan whose record this client could not read back is refused before
+anything is written: `installed-limit` for more than 256 packages, `installed-record`
+for any other bound. A record that is already past them refuses `database-invalid`.
 
 A signed manifest this client cannot read does not stop install or upgrade for the
 rest of the repository. A manifest whose `schema` is an integer above 1, or whose
