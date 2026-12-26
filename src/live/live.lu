@@ -155,12 +155,16 @@ fn pair(r: walk.Root) -> bool {
     client.sha256 != "" && client.sha256 == helper.sha256
 }
 
-/// Recheck the held device, active journal and current boot phase, also under
-/// the writer lock. An image that only has a new binary gets no permission.
-pub fn recheck(r: walk.Root, verb: str) -> str {
-    if r.path != "/" { return "" }
+/// The running root's identity and boot phase, for this program and this verb.
+fn booted(r: walk.Root, verb: str) -> str {
     let uid = os_euid() else -1
-    if os_name() != "pax" || uid != 0 || !safe_dir(r, "") { return "live-root-unsupported" }
+    if uid != 0 || !safe_dir(r, "") { return "live-root-unsupported" }
+    if r.phase != "" {
+        let exe = if r.phase == "recovering" then "/{RESCUER}" else "/{CLIENT}"
+        if phase("{r.phase}-v1 {r.dev} {r.ino}\n", r.dev, r.ino, exe, verb, true) { return "" }
+        return "live-root-unsupported"
+    }
+    if os_name() != "pax" { return "live-root-unsupported" }
     let root = fs_stat("/") else |_| { return "live-root-unsupported" }
     if root[9] != r.dev || root[10] != r.ino { return "live-root-unsupported" }
     let raw = fs_read_link("/proc/self/exe") else |_| { return "live-root-unsupported" }
@@ -169,23 +173,38 @@ pub fn recheck(r: walk.Root, verb: str) -> str {
     if !phase(read_phase(r), r.dev, r.ino, exe, verb, boot_word(cmdline)) {
         return "live-root-unsupported"
     }
-    let proof = qualify.root("/")
+    ""
+}
+
+/// What must hold before a lock is asked for: another name for the running root is refused, and the running root
+/// must be in a phase that has this verb. An image that only has a new binary gets no permission.
+pub fn arrive(r: walk.Root, requested: str, verb: str) -> str {
+    let root = fs_stat("/") else |_| { return "root-stat" }
+    if !r.running {
+        if root[9] == r.dev && root[10] == r.ino { return "live-root-unsupported" }
+        return ""
+    }
+    if r.phase == "" && requested != "/" { return "live-root-unsupported" }
+    booted(r, verb)
+}
+
+/// Recheck the held device, current boot phase and active journal of the running root, under its locks.
+pub fn recheck(r: walk.Root, verb: str) -> str {
+    if !r.running { return "" }
+    let guard = booted(r, verb)
+    if guard != "" { return guard }
+    let proof = qualify.root(r.path)
     if proof.error != "" { return proof.error }
     if proof.kind != "journalled" { return "live-root-unsupported" }
     ""
 }
 
 /// The recovery program can restore the disk without the ordinary client.
-/// Before any new package changes, the two independent copies must agree.
-pub fn admit(r: walk.Root, requested: str, verb: str) -> str {
-    let root = fs_stat("/") else |_| { return "root-stat" }
-    if r.path != "/" {
-        if root[9] == r.dev && root[10] == r.ino { return "live-root-unsupported" }
-        return ""
-    }
-    if requested != "/" { return "live-root-unsupported" }
+/// Before any new package changes, the two independent copies must agree. Read under the target lock, because
+/// what replaces them holds it.
+pub fn admit(r: walk.Root, verb: str) -> str {
     let guard = recheck(r, verb)
-    if guard != "" { return guard }
+    if guard != "" || !r.running { return guard }
     if verb == "init" || verb == "install" || verb == "upgrade" || verb == "remove" {
         if !pair(r) { return "live-root-pair" }
     }
