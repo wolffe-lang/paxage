@@ -11,6 +11,8 @@ use trust_client as client
 use trust_store as store
 use trust_state as state
 use trust_package as package
+use index_repo
+use index_tree
 use site_data
 use site_pages
 use transport
@@ -584,6 +586,96 @@ fn draft_targets(repo: str, o: options.Options, now: int) -> str {
     ""
 }
 
+/// Draft the next list from the last one, with an index: only the batch is read, and the pages on its way. The plain list
+/// stays as it is. When the last list has no index yet, everything it lists is put into the first one.
+fn draft_index(repo: str, o: options.Options, now: int) -> str {
+    let version = options.integer(options.flag_value(o, "--version"))
+    if version < 1 { return "metadata-version" }
+    let expires = meta.utc(options.flag_value(o, "--expires"))
+    if expires < 0 { return "metadata-time" }
+    if o.manifests.len != o.buildinfos.len || o.manifests.len == 0 { return "target-incomplete" }
+    let out = options.flag_value(o, "--out")
+    let previous = options.flag_value(o, "--previous")
+    if out == "" || previous == "" { return "missing-option-value" }
+    let input = io.read(previous, 1048576 + 65536)
+    if input.error != "" { return input.error }
+    let root = latest_root(repo)
+    if root.error != "" { return root.error }
+    let auth = meta.verify(meta.parse(input.bytes, "targets"), root, "targets")
+    if auth != "" { return auth }
+    let old = index_repo.read(input.bytes)
+    if old.error != "" { return old.error }
+    if version <= old.version { return "publish-version" }
+    let sites = site_entries(o, now)
+    if sites.error != "" { return sites.error }
+    let staged = stage_entries(repo, o)
+    if staged.error != "" { return staged.error }
+    var entries = copy staged.entries
+    for i in 0..sites.entries.len {
+        let copied = add_file(repo, sites.paths[i], sites.entries[i])
+        if copied != "" { return copied }
+        (mut entries).push(copy sites.entries[i])
+    }
+    fs_sync_dir("{repo}/targets") else |_| { return "state-dir-sync" }
+    var items = List[index_tree.Item]()
+    if old.top.height == 0 {
+        let all = index_repo.items(repo, old.entries)
+        if all.error != "" { return all.error }
+        items = copy all.items
+    }
+    let batch = index_repo.items(repo, entries)
+    if batch.error != "" { return batch.error }
+    for i in batch.items { (mut items).push(copy i) }
+    let t = index_tree.apply("{repo}/index", old.top, index_tree.gather(items))
+    if t.error != "" { return t.error }
+    var made = 0
+    for p in t.pages {
+        let path = "{repo}/index/{p.sha256}"
+        let bytes = p.text.bytes()
+        if fs_exists(path) { continue }
+        let error = io.create_public(path, bytes)
+        if error != "" { return error }
+        made += 1
+    }
+    fs_sync_dir("{repo}/index") else |_| { return "state-dir-sync" }
+    let signed = writer.listed_signed(old.plain, index_tree.field(t.top), version, expires)
+    if signed == "" { return "metadata-encoding" }
+    let bytes = signed.bytes()
+    let new = index_repo.read(wrap(bytes))
+    // The comparison a commit makes, here before anybody signs.
+    let c = index_repo.follows(repo, old, new)
+    if c.error != "" { return c.error }
+    let error = io.create(out, bytes)
+    if error != "" { return error }
+    for line in c.lines { print(line) }
+    print("index added {c.added} changed 0 dropped 0 versions {c.versions} new-pages {made}")
+    print("version {version}")
+    print("expires {writer.date(expires)}")
+    print("sha256 {meta.digest(bytes)}")
+    ""
+}
+
+/// The list clients are given now, through the timestamp and the snapshot; no list when nothing is published yet.
+fn live_list(repo: str) -> index_repo.Listed {
+    var out = index_repo.nothing()
+    let stamp = io.read("{repo}/metadata/timestamp.json", 16384)
+    if stamp.error == "not-found" { return out }
+    var bytes = copy stamp.bytes
+    var error = copy stamp.error
+    for role in ["timestamp", "snapshot"] {
+        if error != "" { break }
+        let m = meta.parse(bytes, role)
+        if m.error != "" { error = m.error; break }
+        let next = if role == "timestamp" then "snapshot" else "targets"
+        let input = io.read("{repo}/metadata/{m.entries[0].version}.{next}.json", 1048576 + 65536)
+        bytes = copy input.bytes
+        error = copy input.error
+        if error == "" && meta.digest(bytes) != m.entries[0].digest { error = "metadata-hash" }
+    }
+    if error != "" { out.error = "commit-live {error}"; return out }
+    index_repo.read(bytes)
+}
+
 /// The newest root in a docroot's metadata directory, or an absent root saying why.
 fn latest_root(repo: str) -> meta.Meta {
     var best = meta.absent("root")
@@ -759,6 +851,25 @@ fn commit(repo: str, o: options.Options, now: int, f: failpoint.Fail) -> str {
                 let linked = referenced(repo, items, "targets", m.entries[0])
                 if linked != "" { return linked }
             }
+        }
+    }
+    let lists = ordered(items, "targets")
+    if lists.len > 0 {
+        var before = live_list(repo)
+        for i in lists {
+            let next = index_repo.read(items[i].bytes)
+            // A list without an index beside one without: today's checks above are all there is.
+            if next.error == "" && next.top.height == 0 && before.top.height == 0 { continue }
+            // Placed already, so compared already: a commit repeated after an interruption.
+            if next.error == "" && place(repo, "targets", next.version, items[i].bytes) == "same" {
+                continue
+            }
+            let c = index_repo.follows(repo, before, next)
+            if c.error != "" { return c.error }
+            print(
+                "index added {c.added} changed 0 dropped 0 versions {c.versions} pages-read {c.read}",
+            )
+            before = copy next
         }
     }
     let stamps = ordered(items, "timestamp")
@@ -1177,7 +1288,8 @@ pub fn run_with(verb: str, o: options.Options, now: int, f: failpoint.Fail) -> s
     }
     let raw = options.file_path(options.flag_value(o, "--repo"))
     if raw == "" { return "unsupported-transport" }
-    if (verb == "draft-targets" || verb == "publish") && o.manifests.len == o.buildinfos.len {
+    if (verb == "draft-targets" || verb == "draft-index" || verb == "publish") &&
+        o.manifests.len == o.buildinfos.len {
         let slots = batch_slots(o)
         if slots != "" { return slots }
     }
@@ -1191,7 +1303,10 @@ pub fn run_with(verb: str, o: options.Options, now: int, f: failpoint.Fail) -> s
         result = cache.directory("{repo}/{child}")
         if result != "" { break }
     }
-    if result == "" && verb == "draft-targets" {
+    if result == "" && verb == "draft-index" { result = cache.directory("{repo}/index") }
+    if result == "" && verb == "draft-index" {
+        result = draft_index(repo, o, now)
+    } else if result == "" && verb == "draft-targets" {
         result = draft_targets(repo, o, now)
     } else if result == "" && verb == "commit" {
         result = commit(repo, o, now, f)
