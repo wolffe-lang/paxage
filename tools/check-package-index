@@ -211,61 +211,83 @@ def valued(**fields):
     return edit
 
 
-@row('index-forged')
-def index_forged(name):
-    tree = tree_of(of_site(300, 4000))
+LAST = ['replaces', 'zzz', 'zzz']
+
+
+def forgeries(tree):
+    """(case, refusal, pages, index) for every fault T22 names, in a tree of height 3."""
     assert tree.index['height'] == 3
-    last = ['replaces', 'zzz', 'zzz']
-    double = lambda p: {**p, 'entries': [p['entries'][0], *p['entries']]}
+
+    def double(page):
+        return {**page, 'entries': [page['entries'][0], *page['entries']]}
+
+    def without_first(page):
+        return {**page, 'entries': page['entries'][1:]}
+
+    def without_last(page):
+        return {**page, 'entries': page['entries'][:-1]}
     for case, want, edit, level in (
             ('swapped', 'index-order', swap, 1), ('swapped-above', 'index-order', swap, 2),
-            ('twice', 'index-order', double, 1),
-            ('first-gone', 'index-range', lambda p: {**p, 'entries': p['entries'][1:]}, 1),
-            ('past-the-end', 'index-range', moved('key', last), 1),
-            ('past-the-end-above', 'index-range', moved('first', last), 2),
-            ('last-gone', 'index-count', lambda p: {**p, 'entries': p['entries'][:-1]}, 1),
-            ('last-gone-above', 'index-count', lambda p: {**p, 'entries': p['entries'][:-1]}, 2),
+            ('twice', 'index-order', double, 1), ('first-gone', 'index-range', without_first, 1),
+            ('past-the-end', 'index-range', moved('key', LAST), 1),
+            ('past-the-end-above', 'index-range', moved('first', LAST), 2),
+            ('last-gone', 'index-count', without_last, 1), ('last-gone-above', 'index-count', without_last, 2),
             ('height', 'index-height', changed(height=2), 1), ('empty', 'index-page', changed(entries=[]), 1),
             ('format', 'index-page', changed(format=2), 1),
-            ('spaces', 'index-page', lambda p: json.dumps(p).encode(), 1),
-            ('cut', 'index-page', lambda p: gi.canonical(p)[:-1], 1),
+            ('spaces', 'index-page', lambda page: json.dumps(page).encode(), 1),
+            ('cut', 'index-page', lambda page: gi.canonical(page)[:-1], 1),
             ('no-value', 'index-page', moved('value', None), 1),
             ('bad-key', 'index-page', moved('key', ['package', 'a']), 1),
             ('no-schema', 'index-page', valued(schema=0), 1), ('no-manifest', 'index-page', valued(files={}), 1),
             ('no-features', 'index-page', valued(features='setid'), 1), ('no-reason', 'index-page', valued(withdrawn=''), 1),
             ('no-removal', 'index-page', valued(removed=True), 1)):
-        pages, index = forge(tree, edit, level)
-        got = refusal(lambda: list(gi.walk(pages.get, index)))
-        check(got == want, f'{name}-{case}', f'{got}, not {want}')
-    victim = json.loads(tree.pages[tree.index['root']['sha256']])['entries'][1]['sha256']
-    other = json.loads(tree.pages[tree.index['root']['sha256']])['entries'][0]['sha256']
+        yield case, want, *forge(tree, edit, level)
+    other, victim = [e['sha256'] for e in json.loads(tree.pages[tree.index['root']['sha256']])['entries'][:2]]
     for case, want, data in (('altered', 'index-hash', tree.pages[victim].replace(b'"', b"'", 1)),
                              ('other-page', 'index-hash', tree.pages[other]), ('short', 'index-hash', b''),
                              ('missing', 'index-missing', None)):
-        got = refusal(lambda: list(gi.walk({**tree.pages, victim: data}.get, tree.index)))
+        yield case, want, {**tree.pages, victim: data}, tree.index
+
+
+def past_the_end(tree):
+    """A tree whose second leaf's last entry lies past its page's end, and a key that is looked for in that leaf."""
+    pages, index = forge(tree, moved('key', LAST))
+    page = json.loads(pages[index['root']['sha256']])
+    while page['height'] > 1:
+        first = page['entries'][1]['first']
+        page = json.loads(pages[page['entries'][1]['sha256']])
+    return pages, index, first
+
+
+def fields(good):
+    """(case, refusal, index field) for a signed field that is at fault."""
+    yield from (('later', 'index-later', {**good, 'format': 2}), ('later-shape', 'index-later', {'format': 9}),
+                ('height', 'index-field', {**good, 'height': 0}), ('no-root', 'index-field', {**good, 'root': {}}),
+                ('list', 'index-field', []), ('count', 'index-count', {**good, 'versions': good['versions'] + 1}),
+                ('too-high', 'index-height', {**good, 'height': good['height'] + 1}),
+                ('long', 'index-page', {**good, 'root': {**good['root'], 'length': gi.READ + 1}}))
+
+
+@row('index-forged')
+def index_forged(name):
+    tree = tree_of(of_site(300, 4000))
+    for case, want, pages, index in forgeries(tree):
+        got = refusal(lambda: list(gi.walk(pages.get, index)))
         check(got == want, f'{name}-{case}', f'{got}, not {want}')
     # A lookup meets the same checks on its way.
-    pages, index = forge(tree, moved('key', last))
-    leaf = json.loads(pages[json.loads(pages[index['root']['sha256']])['entries'][1]['sha256']])['entries'][1]
-    got = refusal(lambda: gi.lookup(pages.get, index, leaf['first']))
+    pages, index, key = past_the_end(tree)
+    got = refusal(lambda: gi.lookup(pages.get, index, key))
     check(got == 'index-range', f'{name}-lookup', got)
 
 
 @row('index-field')
 def index_field(name):
     tree = tree_of(of_site(20, 100))
-    good = tree.index
-    for case, want, index in (
-            ('later', 'index-later', {**good, 'format': 2}), ('later-shape', 'index-later', {'format': 9}),
-            ('height', 'index-field', {**good, 'height': 0}), ('no-root', 'index-field', {**good, 'root': {}}),
-            ('list', 'index-field', []), ('count', 'index-count', {**good, 'versions': good['versions'] + 1}),
-            ('too-high', 'index-height', {**good, 'height': good['height'] + 1}),
-            ('long', 'index-page', {**good, 'root': {**good['root'], 'length': gi.READ + 1}})):
+    for case, want, index in fields(tree.index):
         got = refusal(lambda: list(gi.walk(tree.pages.get, index)))
         check(got == want, f'{name}-{case}', f'{got}, not {want}')
-    extra = {**good, 'later-field': 1}
-    check(len(list(gi.walk(tree.pages.get, extra))) == 100 + sum(e['key'][0] != 'package' for e in entries_of(tree)),
-          f'{name}-unknown')
+    extra = {**tree.index, 'later-field': 1}
+    check(list(gi.walk(tree.pages.get, extra)) == entries_of(tree), f'{name}-unknown')
 
 
 @row('index-later-kind')
