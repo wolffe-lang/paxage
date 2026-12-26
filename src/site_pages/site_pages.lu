@@ -58,9 +58,6 @@ pub fn output_limit() -> int { 1073741824 }
 /// The page template revision the receipt records; it changes whenever any page's markup changes.
 pub fn template() -> int { 1 }
 
-/// The most offered name, architecture and slot identities one site shows.
-pub fn package_limit() -> int { 64 }
-
 /// One offered package version: where its pieces sit in the input, and its decoded edges.
 struct Offer {
     name: str,
@@ -463,7 +460,6 @@ pub fn render(input: Input) -> Output {
             list.insert(mut groups, at, i)
         }
     }
-    if groups.len > package_limit() { return refused("site-package-limit") }
     for i in 0..offers.len {
         for j in i + 1..offers.len {
             if offers[i].name == offers[j].name &&
