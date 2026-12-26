@@ -51,6 +51,16 @@ step write-buildinfo python3 -I tools/check-write-buildinfo
 step glibc-floor-tests python3 -I tools/test-glibc-floor
 if [ "$(uname -s)" = Linux ]; then step glibc-floor python3 -I tools/check-glibc-floor target/bin/paxage; fi
 step names python3 -I tools/check-names
+# The program PAX ships. A hosted runner must be able to build it: there, a missing tool is a failure and not a skip.
+if [ "$(uname -s)" = Linux ]; then
+  if [ "${GITHUB_ACTIONS:-}" = true ] || python3 -I tools/check-pax-static --available; then
+    step pax-static python3 -I tools/check-pax-static --build --native target/bin/paxage
+  else
+    echo 'SKIP pax-static reason=this host cannot link a static program; the line above names what it lacks'
+  fi
+else
+  echo 'SKIP pax-static reason=Linux-only static build of the program PAX ships'
+fi
 step status python3 -I tools/check-status
 if [ "$(uname -s)" = Linux ]; then
   step payload prlimit --as=2147483648 python3 -I tools/check-payload --fuzz
