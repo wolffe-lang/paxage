@@ -8,6 +8,8 @@ use payload
 use schema
 use intent
 use version
+use client_record
+use client_swap
 use std.str as text
 
 const CLIENT: str = "bin/pxg"
@@ -148,24 +150,29 @@ pub fn safe_dir(r: walk.Root, path: str) -> bool {
     st[6] == 0 && st[4] & 18 == 0
 }
 
-fn executable(r: walk.Root, file: walk.Ident) -> bool {
-    file.kind == "file" &&
-        file.uid == 0 &&
-        file.gid == 0 &&
-        file.mode == 493 &&
-        file.nlink == 1 &&
-        file.dev == r.dev &&
-        file.length > 0
+/// Why packages may not change with the two copies of this program as they are, or "". They have to be one program of
+/// root's. While a new client is on trial they are two, and the record of its replacement says so: until the next start has
+/// tried it, it changes nothing, so the recovery copy never meets work that a newer client wrote.
+fn copies(r: walk.Root) -> str {
+    for dir in ["bin", "usr", "usr/lib", "usr/lib/pax-recovery"] {
+        if !safe_dir(r, dir) { return "live-root-pair" }
+    }
+    let me = client_swap.Owner { uid: 0, gid: 0 }
+    let now = client_swap.copies(r, me)
+    let open = client_record.decide(client_swap.read(r, me), now.client, now.recovery)
+    copies_refusal(open, now.client != "" && now.client == now.recovery)
 }
 
-fn pair(r: walk.Root) -> bool {
-    for dir in ["bin", "usr", "usr/lib", "usr/lib/pax-recovery"] {
-        if !safe_dir(r, dir) { return false }
+/// The same from what the record says is to be done, and whether the copies are one program.
+pub fn copies_refusal(open: str, one: bool) -> str {
+    if open == "trial" || open == "restore" {
+        return "client-trial: a new client is on trial; exit, then retry, or restart"
     }
-    let client = walk.look_path(r, CLIENT, true)
-    let helper = walk.look_path(r, RESCUER, true)
-    if !executable(r, client) || !executable(r, helper) || client.ino == helper.ino { return false }
-    client.sha256 != "" && client.sha256 == helper.sha256
+    if !one { return "live-root-pair" }
+    if open == "newer" {
+        return "client-record-version: a later client wrote var/lib/paxage/client"
+    }
+    ""
 }
 
 /// The running root's identity and boot phase, for this program and this verb.
@@ -219,7 +226,7 @@ pub fn admit(r: walk.Root, verb: str) -> str {
     let guard = recheck(r, verb)
     if guard != "" || !r.running { return guard }
     if verb == "init" || verb == "install" || verb == "upgrade" || verb == "remove" {
-        if !pair(r) { return "live-root-pair" }
+        return copies(r)
     }
     ""
 }
