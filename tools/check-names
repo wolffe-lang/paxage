@@ -12,6 +12,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -130,6 +131,21 @@ def version_source():
 
 
 # ---------------------------------------------------------------- roots
+
+def starts():
+    """One module starts, waits for or stops programs (TRANSACTIONS X14), and it names one program."""
+    calls = re.compile(r'\b(os_(?:spawn|exec|wait|kill|fork|pipe)\w*)\s*\(|\buse std\.process\b')
+    where = {}
+    for path in sorted((ROOT / 'src').rglob('*.lu')):
+        code = '\n'.join(line.split('//')[0] for line in path.read_text(encoding='utf-8').splitlines())
+        found = [m[0] for m in calls.finditer(code)]
+        if found:
+            where[path.relative_to(ROOT / 'src').as_posix()] = found
+    row('names-one-module-starts', set(where) == {'start/start.lu'}, f'{where}')
+    text = (ROOT / 'src/start/start.lu').read_text(encoding='utf-8')
+    row('names-one-program', len(re.findall(r'os_spawn\w*\(', text)) == 1 and '["self-test", "--expect", release]' in text
+        and 'usr/lib/paxage/pxg' in text, 'start.lu starts something else')
+
 
 def fixture():
     if WORK.exists():
@@ -259,6 +275,7 @@ def main():
     environment()
     version_source()
     executables()
+    starts()
     try:
         repo = fixture()
     except (SystemExit, RuntimeError, OSError) as e:
