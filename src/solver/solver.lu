@@ -250,7 +250,7 @@ fn rest_may_meet(r: Rest, n: model.Need) -> bool {
     if r.arch != n.arch || r.slot != n.slot { return false }
     if holds(r.provides, n.name) { return true }
     if r.name != n.name { return false }
-    if n.op == "=" { return version.compare(n.version, r.below) < 0 && !holds(r.looked, n.version) }
+    if n.op == "=" { return version.compare(n.version, r.below) < 0 && holds(r.looked, n.version) }
     if n.op == ">" || n.op == ">=" { return version.compare(n.version, r.below) < 0 }
     true
 }
