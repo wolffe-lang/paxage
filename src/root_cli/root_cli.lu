@@ -1150,7 +1150,7 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
         r = transport.named(o.g.repository, roots_of(opts), now, k)
         if r.error != "" { return finish_open(o, 1, r.error) }
         var u = universe(o, now, mut r)
-        if opts.budget > 0 { u.budget = opts.budget }
+        if opts.budget < 0 { u.budget = opts.budget }
         if u.error != "" { return finish_open(o, 1, u.error) }
         for g in u.ignored { print("ignored {g.name} {g.version}: needs {g.needs}") }
         entries = copy u.entries
