@@ -91,10 +91,12 @@ def sort_key(key):
     if kind == 'package':
         if len(rest) != 4 or not all(NAME.fullmatch(part) for part in rest[:3]):
             raise Refused('index-key')
-        return kind.encode(), *(part.encode() for part in rest[:3]), version_key(rest[3])
+        return True, rest[0].encode(), kind.encode(), rest[1].encode(), rest[2].encode(), version_key(rest[3])
     if kind in ('provides', 'replaces') and (len(rest) != 2 or not all(NAME.fullmatch(part) for part in rest)):
         raise Refused('index-key')
-    return kind.encode(), *(part.encode() for part in rest)
+    if not rest:
+        return False, kind.encode()
+    return True, rest[0].encode(), kind.encode(), *(part.encode() for part in rest[1:])
 
 
 # --- T23, writing
