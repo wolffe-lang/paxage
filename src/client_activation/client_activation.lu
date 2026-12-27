@@ -1,29 +1,127 @@
-//! Whether a new client takes the client's place now, and the way there. Not written yet: it never does.
+//! A new client that the package `pxg` brought: whether it takes the client's place now, and the way there. The package
+//! never owns the client. It brings one ordinary file, and the client copies that file over itself, on the running
+//! system only and by an explicit rule. The recovery copy stays as it is until the new client has passed a trial.
 
 use walk
 use failpoint
 use client_record
 use client_swap
+use self_check
+use start
+use version
+use std.str as text
 
 /// What came of it. placed: the client is the new one now, on trial. code: the exit that goes with it when the package's
 /// own work is done. line: what to say, on stdout when code is 0 and as an error otherwise.
 pub struct Outcome { placed: bool, code: int, line: str }
 
+/// The exit of a command that installed the package and left the client as it was, although it was to change.
+pub fn unchanged_exit() -> int { 11 }
+
 /// How a request names the package: "" not at all, "name" by its name alone, "exact" with a version of its own.
-pub fn named(_requests: List[str]) -> str { "" }
+pub fn named(requests: List[str]) -> str {
+    var out = ""
+    for q in requests {
+        if q == "pxg" && out == "" { out = "name" }
+        if text.starts_with(q, "pxg=") { out = "exact" }
+    }
+    out
+}
 
-/// What to do about the package's client beside the accepted one.
-pub fn choice(_rec: client_record.Record, _new: client_swap.New, _request: str) -> str { "" }
+/// The release a package version carries: `0.6.0` of `0.6.0-1`.
+pub fn release_of(v: str) -> str {
+    let (up, _rel) = text.rsplit_once(v, "-") else |_| { return v }
+    up
+}
 
-/// Put the package's client in place.
+/// What to do about the package's client beside the accepted one: `place` it, or leave the client alone because it is the
+/// `same` one, an `older` one that was not asked for by its version, or one that `failed` its trial before and was not
+/// asked for by its version either. rec.active may be a bare release, all that an image's client knows of itself.
+pub fn choice(rec: client_record.Record, new: client_swap.New, request: str) -> str {
+    if new.sha256 == rec.active_sha { return "same" }
+    if request == "exact" { return "place" }
+    if new.sha256 == rec.failed_sha { return "failed" }
+    let active = if version.valid(rec.active) { rec.active } else { "{rec.active}-0" }
+    if version.compare(new.version, active) < 0 { return "older" }
+    "place"
+}
+
+fn left(code: int, line: str) -> Outcome { Outcome { placed: false, code, line } }
+
+fn stays(why: str) -> Outcome {
+    left(unchanged_exit(), "{why}; the package is installed and the client is unchanged")
+}
+
+/// Ask the new client about itself: that it starts, is the release its package says, passes its own checks and reads
+/// every format that is in use here. "" or what is wrong.
+pub fn asked(r: walk.Root, new: client_swap.New, features: List[str]) -> str {
+    let release = release_of(new.version)
+    let end = start.self_test(r, release)
+    if end.error != "" { return "client-self-test: it could not be run ({end.error})" }
+    // A client from before the self-test does not know the word. It cannot be tried either.
+    if end.status == 2 {
+        return "client-no-trial {new.version}: it is too old to replace this client"
+    }
+    if end.status < 0 { return "client-self-test: signal {0 - end.status}" }
+    if end.status != 0 { return "client-self-test: exit {end.status}" }
+    let missing = self_check.lacks(end.said, release, self_check.needed(r.marked, features))
+    if missing != "" { return "client-self-test: {missing}" }
+    ""
+}
+
+/// Put the package's client in place. still: what must hold right before the client changes, "" when it does; it is
+/// asked once more after everything else is ready. The caller holds the locks, and after a placed client it ends.
 pub fn run(
-    _r: walk.Root,
-    _fp: failpoint.Fail,
-    _me: client_swap.Owner,
-    _new: client_swap.New,
-    _request: str,
-    _features: List[str],
-    _still: fn(walk.Root) -> str,
+    r: walk.Root,
+    fp: failpoint.Fail,
+    me: client_swap.Owner,
+    new: client_swap.New,
+    request: str,
+    features: List[str],
+    still: fn(walk.Root) -> str,
 ) -> Outcome {
-    Outcome { placed: false, code: 0, line: "" }
+    let before = client_swap.copies(r, me)
+    var rec = client_swap.read(r, me)
+    let what = client_record.decide(rec, before.client, before.recovery)
+    if what == "adopt" { rec = client_record.adopted(version.release(), before.client) }
+    if what == "clear" { rec = client_record.cleared(rec) }
+    if what != "none" && what != "adopt" && what != "clear" {
+        return stays("client-record: {what}")
+    }
+    let pick = choice(rec, new, request)
+    if pick == "same" { return left(0, "") }
+    if pick == "older" {
+        return left(
+            0,
+            "client: {rec.active} stays; pxg {new.version} is older. To go back to it: install pxg={new.version}",
+        )
+    }
+    if pick == "failed" {
+        return left(
+            0,
+            "client: {rec.active} stays; {new.version} failed its trial ({rec.reason}). To try it again: install pxg={new.version}",
+        )
+    }
+    if !client_swap.sound(r, me, new) {
+        return stays("client-file: {start.source()} is not the file its package recorded")
+    }
+    let bad = asked(r, new, features)
+    if bad != "" { return stays(bad) }
+    var e = client_swap.prepare(r, fp, me, rec, new)
+    if e == "" { e = still(r) }
+    if e == "" && !client_swap.ready(r, me, before, rec, new) {
+        e = "client-changed: something here changed while the new client was made ready"
+    }
+    if e != "" {
+        client_swap.give_up(r, rec)
+        return stays("client-not-placed: {e}")
+    }
+    let (changed, why) = client_swap.change(r, fp)
+    if !changed {
+        client_swap.give_up(r, rec)
+        return stays("client-not-placed: {why}")
+    }
+    let next = "client: {new.version} is on trial, and {rec.active} stays as the recovery copy. To finish: exit, then retry, or restart"
+    if why != "" { return Outcome { placed: true, code: unchanged_exit(), line: "{next}. {why}" } }
+    Outcome { placed: true, code: 0, line: next }
 }

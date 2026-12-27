@@ -203,6 +203,38 @@ pub fn reads() -> List[str] {
     out
 }
 
+/// What a new client has to read to work on this root: every format this one reads, the update lock's two only where the
+/// lock is, and of the manifest features those that an installed package has.
+pub fn needed(marked: bool, features: List[str]) -> List[str] {
+    var out = List[str]()
+    for line in reads() {
+        if text.starts_with(line, "reads feature ") { continue }
+        let lock = line == "reads target-lock 1" || line == "reads package-state 1"
+        if lock && !marked { continue }
+        (mut out).push(line)
+    }
+    for f in features { (mut out).push("reads feature {f}") }
+    out
+}
+
+/// What a finished self-test does not say although it has to, or "": that it is this release, that it ended well, and
+/// each line that is needed.
+pub fn lacks(said: str, release: str, need: List[str]) -> str {
+    let lines = text.split(said, "\n")
+    if lines.len < 3 || lines[0] != "self-test paxage {release}" {
+        return "it does not say that it is {release}"
+    }
+    if lines[lines.len - 1] != "" || lines[lines.len - 2] != "self-test ok" {
+        return "it did not come to its end"
+    }
+    for n in need {
+        var have = false
+        for l in lines { if l == n { have = true } }
+        if !have { return "it does not say `{n}`, which this system needs" }
+    }
+    ""
+}
+
 /// `self-test [--expect RELEASE]`: exit 0 and `self-test ok` last, or 1 with every failure named.
 pub fn run(a: List[str]) -> int {
     let expects = a.len == 3 && a[1] == "--expect" && a[2] != ""
