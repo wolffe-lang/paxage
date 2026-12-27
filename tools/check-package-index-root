@@ -17,6 +17,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import threading
 
@@ -503,6 +504,78 @@ def cost(name):
               f'{name}-back-requests', repr(asked))
         p, asked = http_.during(lambda: run(root, 'install', 'a=2-1'))
         check(p.returncode == 0 and not [x for x in asked if not x.startswith('metadata/')], f'{name}-cached', repr(asked))
+
+
+def big_site(name):
+    """20,000 generated versions, which only the index knows, and some real packages among them."""
+    s = Shelf(name)
+    s.put(ct.simple('m-lib'), ct.simple('m-one', requires=[ct.dep('m-lib')]), ct.simple('m-many', '1-1'))
+    files = s.on['m-many', '1-1'][0]['value']['files']
+    for entries, _ in gi.site(2000, 20000, 20261226):
+        s.on[entries[0]['key'][1], entries[0]['key'][4]] = entries
+    for v in range(2, 1000):
+        # Listed, and nowhere to be found: a client that fetched one of these would refuse.
+        value = {'schema': 1, 'features': [], 'files': {k: {**f, 'sha256': gi.digest(f'{k} {v}'.encode())} for k, f in files.items()}}
+        s.on['m-many', f'{v}-1'] = [{'key': ['package', 'm-many', 'x86_64', 'default', f'{v}-1'], 'value': value}]
+    s.put(ct.simple('m-many', '1000-1'))
+    s.publish()
+    return s
+
+
+PEAK = """import os, resource, sys
+pid = os.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+_, status, use = os.wait4(pid, 0)
+print('PEAK', use.ru_maxrss // (1024 if sys.platform == 'darwin' else 1), file=sys.stderr)
+sys.exit(os.waitstatus_to_exitcode(status))
+"""
+
+
+@row('index-big')
+def big(name):
+    s = big_site('big')
+    height = s.tree().index['height']
+    check(height == 3, f'{name}-height', str(height))
+    peaks = {}
+
+    def measured(what, root, *args):
+        # A small parent: a child's peak begins with its parent's size.
+        p = subprocess.run([sys.executable, '-I', '-c', PEAK, str(pub.BIN), args[0], '--root', str(root), *args[1:], '--now', NOW],
+                           capture_output=True, text=True, timeout=300)
+        lines = p.stderr.splitlines()
+        peaks[what] = int(lines[-1].split()[1])
+        p.stderr = ''.join(x + '\n' for x in lines[:-1])
+        return p
+    # What this way of measuring shows for a program that does nothing: a figure near it is only an upper bound.
+    p = subprocess.run([sys.executable, '-I', '-c', PEAK, shutil.which('true')], capture_output=True, text=True)
+    floor = int(p.stderr.split()[1])
+    with Served(s.doc) as http_:
+        root = s.root('new', http_.url)
+        p, asked = http_.during(lambda: measured('install', root, 'install', 'm-lib'))
+        holds(root, p, name, {'m-lib': '1-1'})
+        # 4 for the list, one page a level, 3 files.
+        check(len(asked) == 7 + height, f'{name}-requests', f'{len(asked)} {asked}')
+        p, asked = http_.during(lambda: measured('install with an installed dependency', root, 'install', 'm-one'))
+        holds(root, p, f'{name}-dependency', {'m-lib': '1-1', 'm-one': '1-1'})
+        check(sum(x.startswith('targets/') for x in asked) == 3 and sum(x.startswith('index/') for x in asked) <= 2 * (height - 1),
+              f'{name}-dependency-requests', f'{len(asked)} {asked}')
+        fresh = s.root('old', http_.url)
+        p, asked = http_.during(lambda: measured('install NAME=OLD of 1,000', fresh, 'install', 'm-many=1-1'))
+        holds(fresh, p, f'{name}-old-version', {'m-many': '1-1'})
+        # The way to the version, and the way to who provides the name: both begin at the top page.
+        check(len(asked) <= 7 + 2 * height - 1, f'{name}-old-version-requests', f'{len(asked)} {asked}')
+        old = len(asked)
+        p, asked = http_.during(lambda: measured('upgrade', fresh, 'upgrade'))
+        holds(fresh, p, f'{name}-upgrade', {'m-many': '1000-1'})
+        check(sum(x.startswith('targets/') for x in asked) == 3, f'{name}-upgrade-requests', f'{len(asked)} {asked}')
+        p, asked = http_.during(lambda: measured('versions of 1,000', fresh, 'versions', 'm-many'))
+        said = p.stdout.splitlines()
+        check(p.returncode == 0 and len(said) == 1000 and said[0] == 'm-many 1000-1 installed' and said[-1] == 'm-many 1-1',
+              f'{name}-versions', repr(said[:2]) + p.stderr[-200:])
+        check(not [x for x in asked if x.startswith('targets/')], f'{name}-versions-requests', repr(asked[:5]))
+    print(f'  {name}: requests install={7 + height} old={old} pages for versions={sum(x.startswith("index/") for x in asked)} KiB {peaks} (floor {floor})')
+    check(max(peaks.values()) < 262144, f'{name}-memory', str(peaks))
 
 
 @row('index-signpost')
