@@ -3632,6 +3632,52 @@ def evidence_kernel(r):
         r.repo.publish(universe())
 
 
+@row('evidence-kernel-lost')
+def evidence_kernel_lost(r):
+    if not target_rows('evidence-kernel-lost'):
+        return
+    lasting(r)
+    # A replaced kernel that could not be kept, on a root whose record of package set-up is missing. The loss is said first,
+    # because the transaction is finished and nothing says it again. The record is still written, and a refusal of that
+    # last step keeps its own exit. A record that cannot be written is only a warning.
+    try:
+        base = kernel_root(r, 'evidence-kernel-lost-base', ['1-1'])
+        r.repo.publish(universe() + [kernel_package('2-1')])
+        cut = cut_after_commit(base, 'upgrade')
+        for p in (cut / 'backup').iterdir():
+            data = p.read_bytes()
+            p.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        bootable(base)
+        lost = 'paxage: kernel-not-kept: pax-kernel 1-1, replaced by generation 2, was not kept: no backup has its kernel file'
+        starting = f'{ADMITTED} phase=recovering'
+        for label, place, env, code, after in (
+                ('mounted', RECORDED, {}, 10, 'good'), ('running', LIVE, {}, 10, 'good'), ('starting', starting, {}, 0, 'good'),
+                ('unwritten', RECORDED, {'PAXAGE_FAILPOINT': 'evidence-made:enospc'}, 10, 'absent')):
+            with Each():
+                root = r.copy(base, f'evidence-kernel-lost-{label}')
+                p = running('rescue', root, place=place, env=env)
+                said = p.stderr.splitlines()
+                rest = said[1:] == [] if after == 'good' else len(said) == 2 and 'warning: package-state-missing' in said[1]
+                check(p.returncode == code and p.stdout == 'rescue: finished t2\n' and said[:1] == [lost] and rest,
+                      f'evidence-kernel-lost-{label}', describe(p))
+                check(record_of(root) == after, f'evidence-kernel-lost-{label}-record', record_of(root))
+        with Each():
+            root = r.copy(base, 'evidence-kernel-lost-refused')
+            proc, fifo = stopped(root, 'rescue:cleanup:dir', RECORDED, 'rescue')
+            os.chmod(root / WITNESS, 0o600)
+            p = resume(proc, fifo)
+            said = p.stderr.splitlines()
+            check(p.returncode == 1 and p.stdout == 'rescue: finished t2\n' and len(said) == 2 and said[0] == lost
+                  and 'target-lock-changed' in said[1], 'evidence-kernel-lost-refused', describe(p))
+            check(record_of(root) == 'absent', 'evidence-kernel-lost-refused-record', record_of(root))
+            os.chmod(root / WITNESS, 0o644)
+            p = verb('rescue', root, place=RECORDED)
+            check(p.returncode == 0 and p.stdout == 'rescue: nothing to do\n' and p.stderr == '' and record_of(root) == 'good',
+                  'evidence-kernel-lost-refused-again', describe(p))
+    finally:
+        r.repo.publish(universe())
+
+
 @row('evidence-lost-state')
 def evidence_lost_state(r):
     if not target_rows('evidence-lost-state'):
