@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A replaced PAX kernel is kept for `rescue` even when the transaction's record cannot be read: its backup is found by the hash in the previous generation's manifest ([Transactions](docs/TRANSACTIONS.md) X5, #243). Until now it was lost without a word. When it cannot be kept at all, the transaction is still finished, `kernel-not-kept` names it, and the exit is the new code 10, or 0 while PAX starts ([CLI](docs/CLI.md) C2). A damaged backup used to leave every `rescue` stopped at exit 9.
 - A PAX whose base is made of packages is still not supported ([Transactions](docs/TRANSACTIONS.md) X13). paxage already refused to work on a running one, `rescue` included. It now refuses a mounted one too when that carries the update lock.
 - `status` exits 1 when packages cannot be changed, because work was cut (`recovery-needed`) or because the record of package set-up is damaged ([Commands](docs/CLI.md) C14). It exited 0 beside cut work. What it prints is unchanged. Scripts that read `status` should accept 1 and look at its output.
 - Take PAX's update lock on installed PAX systems ([Transactions](docs/TRANSACTIONS.md) X13). On a root that carries the lock, the running root included, paxage takes the lock PAX's boot and image tools take, proves that the disk is the one the lock names, and only then reads package state. A system that is mounted but not running accepts only `status`, `verify` and `rescue`. Nothing that was refused on a running system before is allowed now.
