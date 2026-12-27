@@ -25,7 +25,8 @@ pub fn boot_word(line: str) -> bool {
 /// Compare with the only two canonical encodings, including the final LF.
 pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bool) -> bool {
     if line == "recovering-v1 {dev} {ino}\n" {
-        return verb == "rescue" && exe == "/{RESCUER}"
+        // The recovery copy recovers, and a client on trial shows that it could. Nothing else runs this early.
+        return verb == "rescue" && exe == "/{RESCUER}" || verb == "trial" && exe == "/{CLIENT}"
     }
     if !maintenance || exe != "/{CLIENT}" || line != "maintenance-v1 {dev} {ino}\n" { return false }
     verb == "init" ||
@@ -127,6 +128,13 @@ fn read_phase(r: walk.Root) -> str {
     line
 }
 
+/// Whether PAX is starting: only then is a client tried, and only by the recovery copy.
+pub fn recovering(r: walk.Root) -> bool {
+    if !r.running { return false }
+    let phase = if r.phase != "" { "{r.phase}-v1 " } else { read_phase(r) }
+    text.starts_with(phase, "recovering-v1 ")
+}
+
 /// The exit of a command that did its work and could not keep the kernel it replaced: 10. While PAX starts it is 0, because
 /// PID 1 takes any other number for a blocked recovery and does not start the system; the line that is printed says it then.
 pub fn not_kept_exit(running: bool, phase: str) -> int {
@@ -180,7 +188,7 @@ fn booted(r: walk.Root, verb: str) -> str {
     let uid = os_euid() else -1
     if uid != 0 || !safe_dir(r, "") { return "live-root-unsupported" }
     if r.phase != "" {
-        let exe = if r.phase == "recovering" then "/{RESCUER}" else "/{CLIENT}"
+        let exe = if r.phase == "recovering" && verb != "trial" then "/{RESCUER}" else "/{CLIENT}"
         if phase("{r.phase}-v1 {r.dev} {r.ino}\n", r.dev, r.ino, exe, verb, true) { return "" }
         return "live-root-unsupported"
     }
