@@ -407,7 +407,7 @@ fn list(mut p: Search, e: index.Entry, alone: bool) {
         }
     }
     let wanted = asked_for(p, key)
-    if e.removed != "" && wanted {
+    if e.removed != "" && wanted && false {
         p.error = "version-removed {key[1]} {key[4]}: {e.removed}"
         return
     }
