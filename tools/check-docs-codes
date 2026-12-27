@@ -36,6 +36,9 @@ LOCK_WORDS = {
     'mount-table-cut': '"mount-table-cut: ', 'offline-target': '"offline-target {', 'needs-root': '"needs-root: ',
     'state-lost': '"state-lost: ', 'package-state-invalid': '"package-state-invalid {', 'reserved-path': '"reserved-path {',
     'package-state-missing': '"warning: package-state-missing {',
+    'client-trial': '"client-trial: ', 'client-record-version': '"client-record-version: ', 'client-file': '"client-file: ',
+    'client-self-test': '"client-self-test: ', 'client-no-trial': '"client-no-trial {', 'client-record': '"client-record: {',
+    'client-not-placed': '"client-not-placed: {',
 }
 page = (root / 'docs/TRANSACTIONS.md').read_text(encoding='utf-8')
 section = page[page.find('## X13'):] if '## X13' in page else ''
