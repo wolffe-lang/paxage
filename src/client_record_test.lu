@@ -203,8 +203,66 @@ fn steps() -> bool {
     ok
 }
 
+/// What status says and which copies are accounted for, for every answer of decide.
+fn words() -> bool {
+    var ok = true
+    let first = client.adopted("0.6.0", A)
+    let open = client.opened(first, "0.6.1-1", B)
+    let begun = client.started(open)
+    for u in [
+        ("none", copy first, "client 0.6.0", "both"),
+        (
+            "none",
+            client.rejected(begun, "exit-3"),
+            "client 0.6.0; 0.6.1-1 failed its trial: exit-3",
+            "both",
+        ),
+        (
+            "trial",
+            copy open,
+            "client 0.6.0; 0.6.1-1 is on trial: exit, then retry, or restart",
+            "both",
+        ),
+        (
+            "restore",
+            copy begun,
+            "client 0.6.0; 0.6.1-1 did not finish its trial, and the next start puts 0.6.0 back",
+            "both",
+        ),
+        ("clear", copy open, "client 0.6.0; 0.6.1-1 was not put in place", "both"),
+        ("record-failed", copy begun, "client 0.6.0; 0.6.1-1 failed its trial", "both"),
+        ("accept", copy begun, "client 0.6.1-1", "both"),
+        (
+            "repair",
+            copy first,
+            "client 0.6.0; bin/pxg is missing or damaged, and the next start puts it back",
+            "recovery",
+        ),
+        (
+            "adopt",
+            copy first,
+            "client: replaced by hand or by an image; the next start records it",
+            "none",
+        ),
+        (
+            "unpaired",
+            copy first,
+            "client: bin/pxg and the recovery copy differ, and no record says why",
+            "none",
+        ),
+        ("newer", copy first, "client: a later client wrote the record of its replacement", "none"),
+    ] {
+        let (what, rec, line, known) = u
+        let kind = if rec.failed == "" { what } else { "failed" }
+        if !row(client.said(rec, what) == line, "CLIENT-said-{kind}") { ok = false }
+        if !row(client.known(what) == known, "CLIENT-known-{kind}") { ok = false }
+    }
+    ok
+}
+
 fn main() -> int {
     var ok = table()
+    if !words() { ok = false }
     if !grammar() { ok = false }
     if !file() { ok = false }
     if !steps() { ok = false }

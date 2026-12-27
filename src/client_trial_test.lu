@@ -20,6 +20,8 @@ const OLD: str = "#!/bin/sh\necho the old client\n"
 
 const GOOD: str = "#!/bin/sh\nexport -p > \"$0.env\"\nprintf '%s\\n' \"$@\" > \"$0.args\"\nread line\nprintf '%s' \"$line\" > \"$0.input\"\nexit 0\n"
 
+const MENDED: str = "client: bin/pxg was missing or damaged; 0.6.0 is back from the recovery copy"
+
 fn sha(s: str) -> str { sha2.to_hex(sha2.sum256(s.bytes())) }
 
 fn put(path: str, body: str, mode: int) {
@@ -193,8 +195,18 @@ fn main() -> int {
         ("accept", GOOD, GOOD, copy begun, "new new none", "client: 0.6.1-1 passed its trial"),
         ("adopt", GOOD, GOOD, accepted(), "new new none", ""),
         ("unpaired", OLD, GOOD, accepted(), "old new unpaired", "warning: client-unpaired"),
-        ("repair", "#!/bin/sh\n", OLD, accepted(), "other old repair", "warning: client-repair"),
-        ("gone", "", OLD, copy begun, "other old repair", "warning: client-repair"),
+        (
+            "both-bad",
+            "#!/bin/sh\n",
+            GOOD,
+            accepted(),
+            "other new unpaired",
+            "warning: client-unpaired",
+        ),
+        ("repair", "#!/bin/sh\n", OLD, accepted(), "old old none", MENDED),
+        ("gone", "", OLD, accepted(), "old old none", MENDED),
+        ("gone-placed", "", OLD, open(GOOD), "old old none", MENDED),
+        ("gone-tried", "", OLD, copy begun, "old old none", MENDED),
     ]
     for s in states {
         let (name, client, recovery, before, want, line) = s
@@ -206,6 +218,90 @@ fn main() -> int {
                 (if line == "" then next.line == "" else text.starts_with(next.line, line)),
             "TRIAL-state-{name}",
             "{picture(r, me, GOOD)} {next.line}",
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+    }
+    // Repaired whatever stands there, but never over a directory, and the trial that was open is closed with the right word.
+    r = root(top, "mode", OLD, OLD, accepted())
+    fs_set_mode("{r.path}/bin/pxg", 420) else |_| {}
+    var said_of = client_trial.before(r, none, me, "0.6.0", true).line
+    if !row(
+        said_of == MENDED && picture(r, me, GOOD) == "old old none",
+        "TRIAL-mend-mode",
+        said_of,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+    r = root(top, "linked", "", OLD, accepted())
+    fs_symlink("../usr/lib/pax-recovery/pxg", "{r.path}/bin/pxg") else |_| {}
+    said_of = client_trial.before(r, none, me, "0.6.0", true).line
+    if !row(
+        said_of == MENDED && picture(r, me, GOOD) == "old old none",
+        "TRIAL-mend-link",
+        said_of,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+    r = root(top, "directory", "", OLD, accepted())
+    fs_create_dir_all("{r.path}/bin/pxg") else |_| {}
+    said_of = client_trial.before(r, none, me, "0.6.0", true).line
+    if !row(
+        text.starts_with(said_of, "warning: client-not-back") &&
+            picture(r, me, GOOD) == "other old repair",
+        "TRIAL-mend-directory",
+        said_of,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+    for u in [("placed", open(GOOD), ""), ("tried", copy begun, "0.6.1-1 no-result")] {
+        let (name, before, want) = u
+        r = root(top, "mend-{name}", "", OLD, before)
+        let _line = client_trial.before(r, none, me, "0.6.0", true)
+        let now = swap.read(r, me)
+        let is = if now.failed == "" then "" else "{now.failed} {now.reason}"
+        if !row(
+            now.trial == "" && now.active == "0.6.0" && is == want,
+            "TRIAL-mend-{name}-record",
+            client_record.render(now),
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+    }
+    r = root(top, "mend-mounted", "", OLD, accepted())
+    said_of = client_trial.before(r, none, me, "0.6.0", false).line
+    if !row(
+        said_of == MENDED && picture(r, me, GOOD) == "old old none",
+        "TRIAL-mend-mounted",
+        said_of,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+    for p in [
+        ["client:mended-copied", "other old repair", MENDED],
+        ["client:mended", "old old none", ""],
+    ] {
+        let point = p[0][7..]
+        r = root(top, "error-{point}", "#!/bin/sh\n", OLD, accepted())
+        said_of = pass(r, me, armed(p[0]), 20000)
+        if !row(
+            picture(r, me, GOOD) == p[1] && text.starts_with(said_of, "warning: client-"),
+            "TRIAL-error-{point}",
+            said_of,
+        ) {
+            ok = false
+        }
+        said_of = pass(r, me, none, 20000)
+        if !row(
+            said_of == p[2] && picture(r, me, GOOD) == "old old none" && !left(r),
+            "TRIAL-error-{point}-next",
+            said_of,
         ) {
             ok = false
         }

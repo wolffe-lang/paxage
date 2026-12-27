@@ -147,6 +147,12 @@ pub fn decide(r: Record, client: str, recovery: str) -> str {
     "repair"
 }
 
+/// Which of the two copies the record accounts for. Not there yet.
+pub fn known(_what: str) -> str { "" }
+
+/// What `status` says about the client. Not there yet.
+pub fn said(_r: Record, _what: str) -> str { "" }
+
 /// Both copies are this client and nothing is open.
 pub fn adopted(release: str, sha: str) -> Record {
     var r = blank("")
