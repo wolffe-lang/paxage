@@ -35,6 +35,12 @@ fn ref(m: meta.Meta) -> meta.Entry {
 
 fn chain(mut s: state.State, k: List[writer.Signing], v: int, now: int) -> bool {
     let t = parsed(writer.targets(List[meta.Entry](), v, 2000000000, k[3]), "targets")
+    follow(mut s, k, t, now)
+}
+
+/// Accepts targets list t with a snapshot and a timestamp of its version.
+fn follow(mut s: state.State, k: List[writer.Signing], t: meta.Meta, now: int) -> bool {
+    let v = t.version
     let snap = parsed(writer.reference("snapshot", v, 2000000000, ref(t), k[4]), "snapshot")
     let stamp = parsed(writer.reference("timestamp", v, 2000000000, ref(snap), k[5]), "timestamp")
     for m in [stamp, snap, t] {
@@ -49,8 +55,71 @@ fn row(ok: bool, name: str) -> bool {
     ok
 }
 
-fn main() -> int {
+/// A targets list with this index field, which begins with a comma, or none. Nothing here looks at its signature.
+fn listed(field: str) -> meta.Meta {
+    var sig = ""
+    for _i in 0..64 { sig += "00" }
+    let keyid = sig[0..64]
+    var fields = "\"_type\":\"targets\",\"expires\":\"2033-05-18T03:33:20Z\""
+    if field != "" { fields += ",\"index\":{field}" }
+    fields += ",\"spec_version\":\"1.0.37\",\"targets\":{{}},\"version\":1"
+    parsed(
+        "{{\"signatures\":[{{\"keyid\":\"{keyid}\",\"sig\":\"{sig}\"}}],\"signed\":{{{fields}}}}}",
+        "targets",
+    )
+}
+
+fn field(format: int, versions: int) -> str {
+    let sha256 = meta.digest(List[byte]())
+    let root = "{{\"length\":40,\"sha256\":\"{sha256}\"}}"
+    "{{\"format\":{format},\"height\":1,\"root\":{root},\"versions\":{versions}}}"
+}
+
+fn look_row(
+    name: str,
+    old: state.Seen,
+    field: str,
+    format: int,
+    versions: int,
+    error: str,
+) -> bool {
+    let m = listed(field)
+    let got = state.look(old, m)
+    let good = m.error == "" &&
+        got.error == error &&
+        got.seen.format == format &&
+        got.seen.versions == versions
+    if !good { print("DETAIL list={m.error} {got.seen.format} {got.seen.versions} {got.error}") }
+    row(good, "T25-{name}")
+}
+
+/// What a client remembers of an index, and says when it is gone or smaller.
+fn index_rows() -> bool {
+    let never = state.Seen { format: 0, versions: 0 }
+    let seven = state.Seen { format: 1, versions: 7 }
     var ok = true
+    if !look_row("never-had-one", never, "", 0, 0, "") { ok = false }
+    if !look_row("first-index", never, field(1, 7), 1, 7, "") { ok = false }
+    if !look_row("lost", seven, "", 1, 7, "index-lost") { ok = false }
+    if !look_row("grows", seven, field(1, 9), 1, 9, "") { ok = false }
+    if !look_row("fewer-keeps-the-most", seven, field(1, 5), 1, 7, "") { ok = false }
+    if !look_row("later-format", seven, field(2, 9), 2, 7, "") { ok = false }
+    if !look_row("later-format-first", never, field(2, 9), 2, 0, "") { ok = false }
+    if !look_row("bad-field", seven, "[]", 1, 7, "index-field") { ok = false }
+    var s = state.initial(meta.absent("root"), 0)
+    s.index = seven
+    s.targets = listed(field(1, 5))
+    let said = "the list has 5 versions, and had 7 before"
+    if !row(state.fewer(s) == said, "T25-fewer-says") { ok = false }
+    s.targets = listed(field(1, 7))
+    if !row(state.fewer(s) == "", "T25-as-many-says-nothing") { ok = false }
+    s.targets = listed(field(2, 5))
+    if !row(state.fewer(s) == "", "T25-later-format-says-nothing") { ok = false }
+    ok
+}
+
+fn main() -> int {
+    var ok = index_rows()
     for role in ["root", "timestamp", "snapshot", "targets"] {
         let old = state.Mark { version: 2, hash: "a" }
         if !row(state.version_error(role, old, state.Mark { version: 1, hash: "b" }) == "rollback-{role}", "T13-rollback-{role}") { ok = false }
@@ -111,7 +180,7 @@ fn main() -> int {
         if !row(io.private_dir(dir) == "", "T14-private-state-dir") { return 1 }
         let saved = store.save(dir, s, 0)
         if !row(saved == "", "T14-save-generation") { print("DETAIL {saved}"); return 1 }
-        let loaded = store.load(dir)
+        var loaded = store.load(dir)
         if !row(
             loaded.error == "" &&
                 loaded.value.root.version == 2 &&
@@ -122,6 +191,42 @@ fn main() -> int {
             ok = false
             print("DETAIL {loaded.error}")
         }
+        // Without an index the header has the fields it always had; with one it has two more, and a client that does not
+        // know them reads the rest.
+        let plain = io.read("{dir}/g{loaded.generation}/state.json", 4096)
+        let text = str_from_utf8(plain.bytes) else ""
+        if !row(
+            text != "" && !text.contains("index") && loaded.value.index.format == 0,
+            "T25-no-index-no-fields",
+        ) {
+            ok = false
+        }
+        let signed = writer.listed_signed("{{}}", field(1, 7), 2, 2000000000)
+        let with = parsed(writer.envelope(signed, [copy next[3]]), "targets")
+        if !follow(mut s, next, with, 101) { return 1 }
+        let more = store.save(dir, s, loaded.generation)
+        let again = store.load(dir)
+        if !row(
+            more == "" &&
+                again.error == "" &&
+                again.value.index.format == 1 &&
+                again.value.index.versions == 7,
+            "T25-remembered",
+        ) {
+            ok = false
+            print("DETAIL {more} {again.error}")
+        }
+        for less in [state.Seen { format: 0, versions: 0 }, state.Seen { format: 1, versions: 6 }] {
+            var forgets = copy s
+            forgets.index = copy less
+            if !row(
+                store.save(dir, forgets, again.generation) == "state-invalid",
+                "T25-never-forgets-{less.versions}",
+            ) {
+                ok = false
+            }
+        }
+        loaded = store.load(dir)
         var regressed = copy s
         regressed.stage = 0
         regressed.timestamp = meta.absent("timestamp")

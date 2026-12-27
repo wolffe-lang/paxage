@@ -5,6 +5,13 @@ use trust_metadata as meta
 /// Highest accepted version and exact whole-envelope hash within this key epoch.
 pub struct Mark { version: int, hash: str }
 
+/// What is remembered of a repository's package index: the format of the last one seen, 0 for none ever, and the most
+/// versions one had.
+pub struct Seen { format: int, versions: int }
+
+/// Seen after a list, or the refusal that keeps the list from being accepted.
+pub struct Look { seen: Seen, error: str }
+
 /// Authoritative state: root, current partial chain, rollback marks and time floor.
 pub struct State {
     root: meta.Meta,
@@ -19,6 +26,7 @@ pub struct State {
     floor: int,
     stage: int,
     repository: str,
+    index: Seen,
 }
 
 /// Named version/hash refusal; no state change on failure.
@@ -53,8 +61,15 @@ pub fn initial(root: meta.Meta, now: int) -> State {
         floor: now,
         stage: 0,
         repository: "",
+        index: Seen { format: 0, versions: 0 },
     }
 }
+
+/// What to remember after targets list m, when `old` was remembered before it.
+pub fn look(old: Seen, _m: meta.Meta) -> Look { Look { seen: copy old, error: "" } }
+
+/// What to tell the user when the list in use has fewer versions than one before it, or "".
+pub fn fewer(_s: State) -> str { "" }
 
 /// Structural/self-signature check, not a substitute for pinned-root provenance.
 pub fn bootstrap_error(root: meta.Meta, now: int) -> str {
