@@ -112,10 +112,19 @@ pub fn sound(key: List[str]) -> bool {
     true
 }
 
-/// The order of two keys, or of a key and the first parts of others: only the parts both have are compared.
+/// The order of two keys, or of a key and the first two or more parts of others: only the parts both have are compared.
+/// The second part comes first, so that all there is about one name lies together, and then the kind.
 fn parts(a: List[str], b: List[str]) -> int {
     let n = if a.len < b.len then a.len else b.len
-    for i in 0..n {
+    if n == 0 { return 0 }
+    if n == 1 && a.len != b.len { return a.len - b.len }
+    if n > 1 {
+        let c = version.lexical(a[1], b[1])
+        if c != 0 { return c }
+    }
+    let kind = version.lexical(a[0], b[0])
+    if kind != 0 { return kind }
+    for i in 2..n {
         let c = if i == 4 && a[0] == "package" {
             version.compare(a[i], b[i])
         } else {
@@ -140,7 +149,8 @@ fn whole(key: List[str]) -> bool {
 }
 
 /// Starts a walk over the entries whose key begins with prefix: a whole key finds one entry, ["package", NAME] every
-/// version of a name, and no parts everything. With newest the last entry comes first.
+/// version of a name, and no parts everything. A kind alone finds all of that kind, and reads every page. With newest the
+/// last entry comes first.
 pub fn start(t: Top, prefix: List[str], newest: bool) -> Walk {
     var w = Walk {
         prefix: copy prefix,
@@ -348,7 +358,13 @@ fn page(mut w: Walk, t: Todo, bytes: List[byte]) -> str {
     // The next page is the last of todo, so what is to come first goes on last.
     for k in 0..count {
         let i = if w.newest == (height > 1) then k else count - 1 - k
-        let from = parts(s.keys[i], w.prefix)
+        // The keys of one kind lie apart, so a kind alone passes no page over.
+        var from = 0
+        if w.prefix.len != 1 {
+            from = parts(s.keys[i], w.prefix)
+        } else if height == 1 && s.keys[i][0] != w.prefix[0] {
+            from = 1
+        }
         if height == 1 {
             if from == 0 && s.keys[i].len >= w.prefix.len {
                 (mut w.entries).push(copy s.entries[i])
@@ -359,7 +375,7 @@ fn page(mut w: Walk, t: Todo, bytes: List[byte]) -> str {
         var high = copy t.high
         if i + 1 < count {
             high = copy s.keys[i + 1]
-            let to = parts(high, w.prefix)
+            let to = if w.prefix.len == 1 then 0 else parts(high, w.prefix)
             if to < 0 || to == 0 && whole(w.prefix) { continue }
         }
         let next = Todo { page: copy s.below[i], height: height - 1, low: copy s.keys[i], high }
