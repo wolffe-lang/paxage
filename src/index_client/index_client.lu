@@ -1,0 +1,182 @@
+//! A client's way through a package index (TRUST T25, T26): fetches the pages and manifests a search asks for, checks
+//! them, and says what was passed over. Which ones are needed is candidates' business; bytes come through the cache.
+
+use candidates
+use model
+use package_index as index
+use schema
+use trust_cache as cache
+use trust_io as io
+use trust_json as json
+use trust_metadata as meta
+use trust_package as package
+use transport
+
+/// The index of an accepted targets list, height 0 without one.
+pub fn top(targets: meta.Meta) -> index.Top {
+    index.top(targets.data, json.field(targets.data, 0, "signed"))
+}
+
+/// A version's file as a target (T10). kind is manifest, payload or buildinfo.
+pub fn target(e: index.Entry, kind: str) -> meta.Entry {
+    let f = if kind == "manifest" {
+        copy e.manifest
+    } else if kind == "payload" {
+        copy e.payload
+    } else {
+        copy e.buildinfo
+    }
+    let suffix = if kind == "payload" then "payload.tar" else kind
+    meta.Entry {
+        path: "{e.key[1]}-{e.key[4]}.{suffix}",
+        digest: f.sha256,
+        length: f.length,
+        version: 0,
+        name: copy e.key[1],
+        package_version: copy e.key[4],
+        arch: copy e.key[2],
+        kind,
+    }
+}
+
+/// A manifest that was fetched and checked against its entry.
+struct Got { p: model.Package, error: str }
+
+/// Fetches an entry's manifest and checks it as a listed one always is, and that it says what the index says of it.
+fn manifest(mut r: transport.Repo, dir: str, e: index.Entry, known: List[str]) -> Got {
+    let t = target(e, "manifest")
+    var out = Got { p: candidates.bare("", "", "", ""), error: "" }
+    out.error = cache.fetch(mut r, dir, t)
+    if out.error != "" { return out }
+    let input = io.read("{dir}/objects/sha256/{t.digest}", 1048576)
+    if input.error != "" || meta.digest(input.bytes) != t.digest {
+        out.error = "manifest-hash {t.path}"
+        return out
+    }
+    if package.ignored(package.unread(input.bytes, known)) {
+        out.error = "index-manifest {t.name} {t.package_version}"
+        return out
+    }
+    let d = package.parse(input.bytes)
+    if d.error != "" { out.error = "{t.path}: {d.error}"; return out }
+    let identity = package.identity(d, t)
+    if identity != "" || schema.string(d, 0, "slot") != e.key[3] {
+        out.error = "target-identity {t.path}"
+        return out
+    }
+    let binding = package.binding(d, target(e, "buildinfo"))
+    if binding != "" { out.error = "{binding} {t.path}"; return out }
+    out.p = schema.package(d, 0)
+    out
+}
+
+/// Fetches what the pool asks for, until it asks for nothing more. dir is the cache; its lock is held meanwhile.
+pub fn feed(mut p: candidates.Search, mut r: transport.Repo, dir: str) {
+    let lock = io.lock(dir)
+    if lock < 0 { p.error = "cache-locked"; return }
+    var j = candidates.job(mut p)
+    while j.kind != "" {
+        if j.kind == "page" {
+            let got = cache.page(mut r, dir, j.sha256, j.length)
+            if got.error == "" || got.error == "not-found" {
+                candidates.page(mut p, got.bytes, got.error == "")
+            } else {
+                p.error = copy got.error
+            }
+        } else {
+            let got = manifest(mut r, dir, p.items[j.item].entry, p.known)
+            candidates.manifest(mut p, j.item, got.p, got.error)
+        }
+        if (p.pages + p.manifests) % 500 == 0 {
+            eprint(
+                "paxage: still searching: {p.pages} index pages and {p.manifests} manifests read",
+            )
+        }
+        j = candidates.job(mut p)
+    }
+    fs_close(lock) else |_| {}
+}
+
+/// Searches to the end, fetching as it goes.
+pub fn search(
+    mut p: candidates.Search,
+    mut r: transport.Repo,
+    dir: str,
+    wants: List[model.Need],
+    held: List[str],
+    budget: int,
+) -> candidates.Result {
+    loop {
+        let got = candidates.solve(mut p, wants, held, budget)
+        if got.status != "read" { return got }
+        feed(mut p, mut r, dir)
+    }
+}
+
+/// Whether nothing that can be read meets a request, and something that cannot be read does.
+pub fn unreadable(p: candidates.Search, n: model.Need) -> bool {
+    for c in p.provides { if c.name == n.name { return false } }
+    for o in p.owns {
+        if o.p.name == n.name && candidates.meets(o.p.version, n) { return false }
+    }
+    for i in p.items { if i.p.name == n.name && candidates.meets(i.p.version, n) { return false } }
+    for q in p.passed {
+        if q.name == n.name &&
+            q.arch == n.arch &&
+            q.slot == n.slot &&
+            q.needs != "" &&
+            q.mark == "" &&
+            candidates.meets(q.version, n) {
+            return true
+        }
+    }
+    false
+}
+
+/// One version of a name as `versions` prints it.
+fn line(e: index.Entry, slot: str, now: str, known: List[str]) -> str {
+    var out = "{e.key[1]} {e.key[4]}"
+    if e.key[3] != slot { out += " slot {e.key[3]}" }
+    if e.key[3] == slot && e.key[4] == now { out += " installed" }
+    let needs = candidates.lacks(e, known)
+    if needs != "" { out += " needs {needs}" }
+    if e.withdrawn != "" { out += " withdrawn: {e.withdrawn}" }
+    if e.removed != "" { out += " removed: {e.removed}" }
+    out
+}
+
+/// How many versions were printed, and why it stopped before the last.
+pub struct Printed { count: int, error: str }
+
+/// Prints every version of a name for this architecture, newest first, a page at a time; now is the installed one or "".
+pub fn versions(
+    t: index.Top,
+    mut r: transport.Repo,
+    dir: str,
+    name: str,
+    arch: str,
+    slot: str,
+    now: str,
+    known: List[str],
+) -> Printed {
+    var out = Printed { count: 0, error: "" }
+    let lock = io.lock(dir)
+    if lock < 0 { out.error = "cache-locked"; return out }
+    var w = index.start(t, ["package", name, arch], true)
+    var next = index.wants(w)
+    while next != "" && out.error == "" {
+        let got = cache.page(mut r, dir, next, index.length(w))
+        if got.error == "" {
+            index.give(mut w, got.bytes)
+        } else if got.error == "not-found" {
+            index.absent(mut w)
+        } else {
+            out.error = copy got.error
+        }
+        for e in w.entries { print(line(e, slot, now, known)); out.count += 1 }
+        next = index.wants(w)
+    }
+    if out.error == "" { out.error = index.error(w) }
+    fs_close(lock) else |_| {}
+    out
+}

@@ -1,0 +1,746 @@
+//! The packages of a package index that a search needs, and no others (TRUST T26, SOLVER S2).
+//!
+//! Nothing here reads a file or the network. A Search says which page or manifest it needs next (job), the caller gets it
+//! and hands it over (page, manifest), and solve() goes on. The search itself is the solver's: it stops where it would
+//! need something that nobody has read, and the Search turns that into pages and manifests.
+
+use model
+use package_index as index
+use solver
+use version
+
+/// An installed package and the SHA-256 of its manifest.
+pub struct Own { p: model.Package, digest: str }
+
+/// A version the index lists and the search may choose. Until its manifest was read, p has only the key.
+pub struct Item { entry: index.Entry, p: model.Package, read: bool }
+
+/// A version the index lists that is passed over: `needs` is what this client lacks to read it, `mark` is
+/// `withdrawn: REASON` or `removed: REASON`.
+pub struct Passed { name: str, arch: str, slot: str, version: str, needs: str, mark: str }
+
+/// The versions of one name, architecture and slot, newest first, as far as they were listed. `below` is the oldest one
+/// listed, "" for none; done says there are no more that matter; looked are those looked up on their own.
+struct Group {
+    name: str,
+    arch: str,
+    slot: str,
+    walk: index.Walk,
+    below: str,
+    done: bool,
+    looked: List[str],
+    reads: int,
+    pages: int,
+}
+
+/// What some version of `by` provides or replaces.
+struct Claim { name: str, by: str }
+
+/// Something to read. By kind: `group` a page more of a group's versions, `exact` one version of a group, `provides` and
+/// `replaces` who does so for `name`, `every` all versions of `name`, `read` the manifest of an item. left counts the
+/// pages a group still wants.
+struct Task { kind: str, at: int, name: str, need: model.Need, walk: index.Walk, left: int }
+
+/// The next thing to fetch: a `page` of the index or the `manifest` of an item, by hash and length. No kind when there is
+/// nothing to fetch.
+pub struct Job { kind: str, sha256: str, length: int, item: int }
+
+/// What was read so far. eager is false only for a witness that measures what looking ahead costs. looks and named_next say how far ahead() is, and fresh are the items read since. runs and steps count the searches and the nodes they took, pages and manifests what was handed
+/// over.
+pub struct Search {
+    top: index.Top,
+    arch: str,
+    slot: str,
+    known: List[str],
+    owns: List[Own],
+    named: List[model.Need],
+    items: List[Item],
+    passed: List[Passed],
+    groups: List[Group],
+    tasks: List[Task],
+    asked: List[str],
+    heirs: List[str],
+    walked: List[str],
+    provides: List[Claim],
+    replaces: List[Claim],
+    said: List[str],
+    eager: bool,
+    looks: int,
+    fresh: List[int],
+    named_next: bool,
+    runs: int,
+    steps: int,
+    pages: int,
+    manifests: int,
+    error: str,
+}
+
+/// One package of a plan: an installed one, by its place among them, or an item; the other is -1.
+pub struct Pick { own: int, item: int }
+
+/// How a search went. status is the solver's, `read` while something has to be fetched first, or `refused`: see the
+/// Search's error.
+pub struct Result { status: str, picks: List[Pick], nodes: int, explanation: str }
+
+/// An answer that may need more reading first.
+pub struct Answer { known: bool, yes: bool, version: str }
+
+fn no_need() -> model.Need {
+    model.Need { name: "", op: "any", version: "", arch: "", slot: "" }
+}
+
+/// Starts with nothing read. named are the requests of the command line: only they may go back to an older version, or
+/// take a version that is marked.
+pub fn start(
+    top: index.Top,
+    arch: str,
+    slot: str,
+    known: List[str],
+    owns: List[Own],
+    named: List[model.Need],
+) -> Search {
+    Search {
+        top: copy top,
+        arch,
+        slot,
+        known: copy known,
+        owns: copy owns,
+        named: copy named,
+        items: List[Item](),
+        passed: List[Passed](),
+        groups: List[Group](),
+        tasks: List[Task](),
+        asked: List[str](),
+        heirs: List[str](),
+        walked: List[str](),
+        provides: List[Claim](),
+        replaces: List[Claim](),
+        said: List[str](),
+        eager: true,
+        looks: 0,
+        fresh: List[int](),
+        named_next: false,
+        runs: 0,
+        steps: 0,
+        pages: 0,
+        manifests: 0,
+        error: copy top.error,
+    }
+}
+
+fn holds(list: List[str], word: str) -> bool {
+    for w in list { if w == word { return true } }
+    false
+}
+
+/// A package of which only these are known.
+pub fn bare(name: str, v: str, arch: str, slot: str) -> model.Package {
+    model.Package {
+        name,
+        version: v,
+        arch,
+        slot,
+        requires: List[model.Need](),
+        optional: List[model.Need](),
+        provides: List[model.Offer](),
+        conflicts: List[model.Need](),
+        replaces: List[model.Need](),
+    }
+}
+
+/// Whether version v is one that need n admits.
+pub fn meets(v: str, n: model.Need) -> bool { constraint(v, n) }
+
+fn constraint(v: str, n: model.Need) -> bool {
+    if n.op == "any" { return true }
+    let c = version.compare(v, n.version)
+    if n.op == "=" { return c == 0 }
+    if n.op == "!=" { return c != 0 }
+    if n.op == "<" { return c < 0 }
+    if n.op == "<=" { return c <= 0 }
+    if n.op == ">" { return c > 0 }
+    n.op == ">=" && c >= 0
+}
+
+// ------------------------------------------------------------------ what to read
+
+fn push(mut p: Search, kind: str, at: int, name: str, need: model.Need, prefix: List[str]) {
+    (mut p.tasks).push(Task {
+        kind,
+        at,
+        name,
+        need: copy need,
+        walk: index.start(p.top, prefix, true),
+        left: 1,
+    })
+}
+
+/// The group of a name, architecture and slot, made on first use with nothing listed.
+fn group(mut p: Search, name: str, arch: str, slot: str) -> int {
+    for i in 0..p.groups.len {
+        if p.groups[i].name == name && p.groups[i].arch == arch && p.groups[i].slot == slot {
+            return i
+        }
+    }
+    (mut p.groups).push(Group {
+        name,
+        arch,
+        slot,
+        walk: index.start(p.top, ["package", name, arch, slot], true),
+        below: "",
+        done: false,
+        looked: List[str](),
+        reads: 0,
+        pages: 0,
+    })
+    p.groups.len - 1
+}
+
+/// Asks for a page more of a group. From the third time on it asks for as many as were read before, so that a long
+/// search is not begun again for each page.
+fn more(mut p: Search, g: int) {
+    if p.groups[g].done { return }
+    for t in p.tasks { if t.kind == "group" && t.at == g { return } }
+    push(mut p, "group", g, "", no_need(), List[str]())
+    let last = p.tasks.len - 1
+    if p.groups[g].pages > 2 { p.tasks[last].left = p.groups[g].pages }
+}
+
+/// Asks for the first page of a group, unless it has one.
+fn open(mut p: Search, name: str, arch: str, slot: str) {
+    let g = group(mut p, name, arch, slot)
+    if p.groups[g].below == "" { more(mut p, g) }
+}
+
+fn exact(mut p: Search, g: int, v: str) {
+    if holds(p.groups[g].looked, v) { return }
+    let key = ["package", copy p.groups[g].name, copy p.groups[g].arch, copy p.groups[g].slot, v]
+    push(mut p, "exact", g, v, no_need(), key)
+}
+
+/// Asks who provides a name, unless that is known or asked for.
+fn providers(mut p: Search, n: model.Need) {
+    push(mut p, "provides", -1, n.name, n, ["provides", n.name])
+}
+
+fn replacers(mut p: Search, name: str) {
+    if holds(p.walked, name) { return }
+    push(mut p, "replaces", -1, name, no_need(), ["replaces", name])
+}
+
+/// What must be fetched next, or no kind. After an error nothing more is asked for.
+pub fn job(mut p: Search) -> Job {
+    let none = Job { kind: "", sha256: "", length: 0, item: -1 }
+    while p.error == "" && p.tasks.len > 0 {
+        let t = copy p.tasks[p.tasks.len - 1]
+        if t.kind == "read" {
+            if !p.items[t.at].read {
+                let f = copy p.items[t.at].entry.manifest
+                return Job { kind: "manifest", sha256: f.sha256, length: f.length, item: t.at }
+            }
+            let _done = (mut p.tasks).pop() else |_| { return none }
+            continue
+        }
+        let w = if t.kind == "group" then copy p.groups[t.at].walk else copy t.walk
+        let sha256 = index.wants(w)
+        if sha256 != "" {
+            return Job { kind: "page", sha256, length: index.length(w), item: -1 }
+        }
+        p.error = index.error(w)
+        let _done = (mut p.tasks).pop() else |_| { return none }
+        if p.error == "" { ended(mut p, t) }
+    }
+    none
+}
+
+/// A walk came to its end.
+fn ended(mut p: Search, t: Task) {
+    if t.kind == "group" { p.groups[t.at].done = true }
+    if t.kind == "exact" { (mut p.groups[t.at].looked).push(t.name) }
+    if t.kind == "provides" {
+        for i in 0..p.provides.len {
+            if p.provides[i].name == t.name {
+                let by = copy p.provides[i].by
+                open(mut p, by, t.need.arch, t.need.slot)
+            }
+        }
+    }
+    if t.kind == "replaces" {
+        (mut p.walked).push(t.name)
+        for i in 0..p.replaces.len {
+            if p.replaces[i].name == t.name {
+                let by = copy p.replaces[i].by
+                push(mut p, "every", -1, by, no_need(), ["package", by])
+            }
+        }
+    }
+    if t.kind == "every" {
+        for g in 0..p.groups.len { if p.groups[g].name == t.name { p.groups[g].done = true } }
+    }
+}
+
+/// Hands over the page job() named. A page that is not there is handed over with there false.
+pub fn page(mut p: Search, bytes: List[byte], there: bool) {
+    if p.tasks.len == 0 { return }
+    let at = p.tasks.len - 1
+    let t = copy p.tasks[at]
+    var entries = List[index.Entry]()
+    p.pages += 1
+    if t.kind == "group" {
+        if there {
+            index.give(mut p.groups[t.at].walk, bytes)
+        } else {
+            index.absent(mut p.groups[t.at].walk)
+        }
+        entries = copy p.groups[t.at].walk.entries
+    } else {
+        if there {
+            index.give(mut p.tasks[at].walk, bytes)
+        } else {
+            index.absent(mut p.tasks[at].walk)
+        }
+        entries = copy p.tasks[at].walk.entries
+    }
+    if t.kind == "group" && entries.len > 0 {
+        p.groups[t.at].pages += 1
+        p.tasks[at].left -= 1
+        if p.tasks[at].left < 1 { let _done = (mut p.tasks).pop() else |_| { return } }
+    }
+    for e in entries {
+        if e.key[0] == "provides" { claim(mut p.provides, e) }
+        if e.key[0] == "replaces" { claim(mut p.replaces, e) }
+        if e.key[0] == "package" { list(mut p, e, t.kind == "exact") }
+    }
+}
+
+fn claim(mut claims: List[Claim], e: index.Entry) {
+    for c in claims { if c.name == e.key[1] && c.by == e.key[2] { return } }
+    (mut claims).push(Claim { name: copy e.key[1], by: copy e.key[2] })
+}
+
+/// What a client that knows these features lacks to read an entry's manifest, or "".
+pub fn lacks(e: index.Entry, known: List[str]) -> str {
+    if e.schema > 1 { return "schema {e.schema}" }
+    var words = ""
+    for f in e.features {
+        if holds(known, f) { continue }
+        if words != "" { words += "," }
+        words += f
+    }
+    if words == "" { return "" }
+    "feature {words}"
+}
+
+/// Whether a request names exactly this version.
+fn asked_for(p: Search, key: List[str]) -> bool {
+    for n in p.named {
+        if n.op == "=" &&
+            n.name == key[1] &&
+            n.arch == key[2] &&
+            n.slot == key[3] &&
+            version.compare(key[4], n.version) == 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// The installed package of a name, architecture and slot, or -1.
+fn own(p: Search, name: str, arch: str, slot: str) -> int {
+    for i in 0..p.owns.len {
+        if p.owns[i].p.name == name && p.owns[i].p.arch == arch && p.owns[i].p.slot == slot {
+            return i
+        }
+    }
+    -1
+}
+
+/// Whether a request lets this name go back to version v although `now` is installed.
+fn may_go_back(p: Search, key: List[str], now: str) -> bool {
+    for n in p.named {
+        if n.name == key[1] &&
+            n.arch == key[2] &&
+            n.slot == key[3] &&
+            n.op != "any" &&
+            constraint(key[4], n) &&
+            !constraint(now, n) {
+            return true
+        }
+    }
+    false
+}
+
+/// Takes one version from the index into the pool.
+fn list(mut p: Search, e: index.Entry, alone: bool) {
+    let key = copy e.key
+    let g = group(mut p, key[1], key[2], key[3])
+    let first = alone || p.groups[g].below == "" || version.compare(key[4], p.groups[g].below) < 0
+    if !alone && first { p.groups[g].below = copy key[4] }
+    let k = own(p, key[1], key[2], key[3])
+    var here = false
+    if k >= 0 {
+        let now = copy p.owns[k].p.version
+        let c = version.compare(key[4], now)
+        here = key[4] == now
+        if c <= 0 && !alone {
+            // Nothing older matters, unless a request asks for it: a version named exactly is looked up on its own.
+            var open_end = false
+            for q in 0..p.named.len {
+                let n = copy p.named[q]
+                if n.name != key[1] || n.arch != key[2] || n.slot != key[3] || n.op == "any" {
+                    continue
+                }
+                if n.op != "=" {
+                    open_end = true
+                } else if version.compare(n.version, now) < 0 {
+                    exact(mut p, g, n.version)
+                }
+            }
+            if !open_end { p.groups[g].done = true }
+        }
+        if here && p.owns[k].digest == e.manifest.sha256 { return }
+        if c < 0 && !may_go_back(p, key, now) { return }
+    }
+    for i in p.items {
+        if i.p.name == key[1] && i.p.arch == key[2] && i.p.slot == key[3] && i.p.version == key[4] {
+            return
+        }
+    }
+    let wanted = asked_for(p, key)
+    if e.removed != "" && wanted {
+        p.error = "version-removed {key[1]} {key[4]}: {e.removed}"
+        return
+    }
+    let needs = lacks(e, p.known)
+    var mark = ""
+    if e.withdrawn != "" { mark = "withdrawn: {e.withdrawn}" }
+    if e.removed != "" { mark = "removed: {e.removed}" }
+    if needs != "" || mark != "" && !wanted {
+        for q in p.passed {
+            if q.name == key[1] && q.arch == key[2] && q.slot == key[3] && q.version == key[4] {
+                return
+            }
+        }
+        (mut p.passed).push(Passed {
+            name: copy key[1],
+            arch: copy key[2],
+            slot: copy key[3],
+            version: copy key[4],
+            needs,
+            mark,
+        })
+        return
+    }
+    if mark != "" { (mut p.said).push("withdrawn {key[1]} {key[4]}: {e.withdrawn}") }
+    (mut p.items).push(Item {
+        entry: copy e,
+        p: bare(key[1], key[4], key[2], key[3]),
+        read: false,
+    })
+    // The installed version with other bytes: the list's are the ones that count, as they are in a plain list.
+    if here { read(mut p, p.items.len - 1) }
+}
+
+fn read(mut p: Search, item: int) {
+    if !p.items[item].read { push(mut p, "read", item, "", no_need(), List[str]()) }
+}
+
+/// Hands over the manifest job() asked for, read and checked by the caller, or why it cannot be used.
+pub fn manifest(mut p: Search, item: int, m: model.Package, error: str) {
+    if error != "" { p.error = error; return }
+    p.manifests += 1
+    p.items[item].p = copy m
+    p.items[item].read = true
+    (mut p.fresh).push(item)
+}
+
+// ------------------------------------------------------------------ looking ahead
+
+/// Whether an installed package that the plan must keep meets need n.
+fn kept(p: Search, held: List[str], n: model.Need) -> bool {
+    for o in p.owns { if solver.satisfies(o.p, n) && holds(held, model.id(o.p)) { return true } }
+    false
+}
+
+/// Asks who meets a need, once.
+fn who(mut p: Search, n: model.Need) {
+    let word = "{n.name}@{n.arch}/{n.slot}"
+    if holds(p.asked, word) { return }
+    (mut p.asked).push(word)
+    if n.op == "=" {
+        let g = group(mut p, n.name, n.arch, n.slot)
+        if !p.groups[g].done { exact(mut p, g, n.version) }
+    } else {
+        open(mut p, n.name, n.arch, n.slot)
+    }
+    providers(mut p, n)
+}
+
+/// Asks for the manifest of the newest listed package of that name that meets a need, if the search has read none yet
+/// that does.
+fn first_of(mut p: Search, n: model.Need) {
+    var best = -1
+    for k in 0..p.items.len {
+        let q = copy p.items[k].p
+        if q.name != n.name || q.arch != n.arch || q.slot != n.slot { continue }
+        if !constraint(q.version, n) { continue }
+        if best < 0 || version.compare(q.version, p.items[best].p.version) > 0 { best = k }
+    }
+    if best >= 0 { read(mut p, best) }
+}
+
+/// What the search will most likely ask next, asked for together: who meets each request, and each requirement of what
+/// was just read, and the newest package for it. Reading more never changes a plan. It saves beginning the search again for
+/// each of hundreds of packages. True while there is something to read.
+fn ahead(mut p: Search, wants: List[model.Need], held: List[str]) -> bool {
+    if !p.eager { return false }
+    if p.looks < 2 {
+        p.looks += 1
+        for n in wants {
+            if kept(p, held, n) { continue }
+            if p.looks == 1 { who(mut p, n) } else { first_of(mut p, n) }
+        }
+        return p.tasks.len > 0 || p.looks < 2
+    }
+    let news = copy p.fresh
+    if news.len == 0 { return false }
+    if !p.named_next {
+        for k in news {
+            let q = copy p.items[k].p
+            for n in q.requires { if !kept(p, held, n) { who(mut p, n) } }
+        }
+        p.named_next = true
+        return true
+    }
+    p.named_next = false
+    p.fresh = List[int]()
+    for k in news {
+        let q = copy p.items[k].p
+        for n in q.requires { if !kept(p, held, n) { first_of(mut p, n) } }
+    }
+    p.tasks.len > 0
+}
+
+// ------------------------------------------------------------------ searching
+
+fn names_of(claims: List[Claim], by: str) -> List[str] {
+    var out = List[str]()
+    for c in claims { if c.by == by { (mut out).push(copy c.name) } }
+    out
+}
+
+/// An item as the solver sees it: before its manifest was read, with every name some version of it provides or replaces.
+fn seen(p: Search, i: Item) -> model.Package {
+    var out = copy i.p
+    if i.read { return out }
+    for c in names_of(p.provides, i.p.name) { (mut out.provides).push(model.Offer { name: c, version: "" }) }
+    for c in names_of(p.replaces, i.p.name) {
+        (mut out.replaces).push(model.Need { name: c, op: "any", version: "", arch: "", slot: "" })
+    }
+    out
+}
+
+/// What one run of the search gave, in numbers and bytes, so that everything else it needed can be given back.
+struct Outcome { code: int, at: int, nodes: int, picks: List[int], words: List[byte] }
+
+const SOLVED: int = 0
+
+const UNSATISFIABLE: int = 1
+
+const EXCEEDED: int = 2
+
+const NEED: int = 3
+
+const INSTALLED: int = 4
+
+const PACKAGE: int = 5
+
+const MORE: int = 6
+
+fn write(mut out: List[byte], word: str) {
+    for b in word.bytes() { (mut out).push(b) }
+}
+
+/// One run over what was read. picks are items by number, and installed packages counted on from their end.
+fn think(p: Search, wants: List[model.Need], held: List[str], budget: int, mut o: Outcome) {
+    var s = model.Snapshot {
+        packages: List[model.Package](),
+        installed: List[str](),
+        holds: copy held,
+        arch: copy p.arch,
+        slot: copy p.slot,
+        budget,
+    }
+    var part = solver.Partial {
+        unread: List[bool](),
+        asked: copy p.asked,
+        heirs: copy p.heirs,
+        rests: List[solver.Rest](),
+    }
+    var from = List[int]()
+    for k in 0..p.items.len {
+        (mut s.packages).push(seen(p, p.items[k]))
+        (mut part.unread).push(!p.items[k].read)
+        (mut from).push(k)
+    }
+    for k in 0..p.owns.len {
+        let q = copy p.owns[k].p
+        (mut s.installed).push(model.id(q))
+        var listed = false
+        for i in 0..p.items.len {
+            if p.items[i].p.name == q.name &&
+                p.items[i].p.version == q.version &&
+                p.items[i].p.arch == q.arch &&
+                p.items[i].p.slot == q.slot {
+                listed = true
+            }
+        }
+        if listed { continue }
+        (mut s.packages).push(q)
+        (mut part.unread).push(false)
+        (mut from).push(p.items.len + k)
+    }
+    var rests = List[int]()
+    for g in 0..p.groups.len {
+        if p.groups[g].done { continue }
+        (mut rests).push(g)
+        (mut part.rests).push(solver.Rest {
+            name: copy p.groups[g].name,
+            arch: copy p.groups[g].arch,
+            slot: copy p.groups[g].slot,
+            below: copy p.groups[g].below,
+            looked: copy p.groups[g].looked,
+            provides: names_of(p.provides, p.groups[g].name),
+            replaces: names_of(p.replaces, p.groups[g].name),
+        })
+    }
+    let plan = solver.resolve_partial(s, part, wants)
+    o.nodes = plan.nodes
+    if plan.status != "asks" {
+        o.code = if plan.status == "solved" {
+            SOLVED
+        } else if plan.status == "unsatisfiable" {
+            UNSATISFIABLE
+        } else {
+            EXCEEDED
+        }
+        for i in plan.selected { (mut o.picks).push(from[i]) }
+        write(mut o.words, plan.explanation)
+        return
+    }
+    let n = copy plan.ask.need
+    write(mut o.words, "{n.name}\n{n.op}\n{n.version}\n{n.arch}\n{n.slot}")
+    if plan.ask.kind == "need" { o.code = NEED }
+    if plan.ask.kind == "installed" { o.code = INSTALLED; o.at = plan.ask.at }
+    if plan.ask.kind == "package" { o.code = PACKAGE; o.at = from[plan.ask.at] }
+    if plan.ask.kind == "more" { o.code = MORE; o.at = rests[plan.ask.at] }
+}
+
+/// Searches with what was read so far. While the status is `read`, the caller fetches what job() names until it names
+/// nothing, and calls again with the same requests.
+pub fn solve(mut p: Search, wants: List[model.Need], held: List[str], budget: int) -> Result {
+    var out = Result { status: "refused", picks: List[Pick](), nodes: 0, explanation: "" }
+    if p.error != "" { return out }
+    if p.tasks.len > 0 || ahead(mut p, wants, held) { out.status = "read"; return out }
+    var o = Outcome { code: 0, at: -1, nodes: 0, picks: List[int](), words: List[byte]() }
+    // A long search is begun again many times; each time gives back what it took.
+    region run { think(p, wants, held, budget, mut o) }
+    p.runs += 1
+    p.steps += o.nodes
+    out.nodes = o.nodes
+    let words = str_from_utf8(o.words) else ""
+    if o.code <= EXCEEDED {
+        out.status = ["solved", "unsatisfiable", "budget-exceeded"][o.code]
+        out.explanation = words
+        for i in o.picks {
+            if i < p.items.len {
+                (mut out.picks).push(Pick { own: -1, item: i })
+            } else {
+                (mut out.picks).push(Pick { own: i - p.items.len, item: -1 })
+            }
+        }
+        return out
+    }
+    out.status = "read"
+    let w = words.split("\n")
+    let n = model.Need { name: w[0], op: w[1], version: w[2], arch: w[3], slot: w[4] }
+    if o.code == NEED {
+        who(mut p, n)
+    } else if o.code == INSTALLED {
+        let q = copy p.owns[o.at].p
+        (mut p.heirs).push(model.id(q))
+        open(mut p, q.name, q.arch, q.slot)
+        replacers(mut p, q.name)
+    } else if o.code == PACKAGE {
+        several(mut p, o.at)
+    } else if n.op == "=" {
+        exact(mut p, o.at, n.version)
+    } else {
+        more(mut p, o.at)
+    }
+    out
+}
+
+/// Asks for an item's manifest. The first eight of a name come one at a time, for mostly the first is the one. After that
+/// as many of the next older ones come with it as were read before, so that a long search is not begun again for each.
+fn several(mut p: Search, item: int) {
+    let i = copy p.items[item].p
+    let g = group(mut p, i.name, i.arch, i.slot)
+    let count = if p.groups[g].reads < 8 then 1 else p.groups[g].reads
+    var left = count
+    for k in item..p.items.len {
+        if left == 0 { break }
+        let q = copy p.items[k].p
+        if p.items[k].read || q.name != i.name || q.arch != i.arch || q.slot != i.slot { continue }
+        if version.compare(q.version, i.version) > 0 { continue }
+        read(mut p, k)
+        left -= 1
+    }
+    p.groups[g].reads += count - left
+}
+
+// ------------------------------------------------------------------ questions beside the search
+
+/// The newest version of installed package k that a plan may take and that is newer than the installed one, or "".
+pub fn newer(mut p: Search, k: int) -> Answer {
+    let q = copy p.owns[k].p
+    let g = group(mut p, q.name, q.arch, q.slot)
+    var best = ""
+    for i in p.items {
+        if i.p.name != q.name || i.p.arch != q.arch || i.p.slot != q.slot { continue }
+        if version.compare(i.p.version, q.version) <= 0 { continue }
+        if best == "" || version.compare(i.p.version, best) > 0 { best = copy i.p.version }
+    }
+    if best == "" && !p.groups[g].done && p.error == "" {
+        more(mut p, g)
+        return Answer { known: false, yes: false, version: "" }
+    }
+    Answer { known: true, yes: best != "", version: best }
+}
+
+/// Whether some package that a plan may take, of another name, replaces installed package k.
+pub fn replaceable(mut p: Search, k: int) -> Answer {
+    let q = copy p.owns[k].p
+    let unknown = Answer { known: false, yes: false, version: "" }
+    if p.error != "" { return Answer { known: true, yes: false, version: "" } }
+    if !holds(p.walked, q.name) { replacers(mut p, q.name); return unknown }
+    var next = -1
+    for i in 0..p.items.len {
+        let name = copy p.items[i].p.name
+        if name == q.name || !holds(names_of(p.replaces, name), q.name) { continue }
+        if !p.items[i].read {
+            if next < 0 { next = i }
+            continue
+        }
+        for r in p.items[i].p.replaces {
+            if r.name == q.name &&
+                r.arch == q.arch &&
+                r.slot == q.slot &&
+                constraint(q.version, r) {
+                return Answer { known: true, yes: true, version: "" }
+            }
+        }
+    }
+    if next >= 0 { several(mut p, next); return unknown }
+    Answer { known: true, yes: false, version: "" }
+}
