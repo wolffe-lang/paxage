@@ -1311,7 +1311,6 @@ fn outgoing_kernel(c: Ctx, t: str, n: int) -> Outgoing {
     }
     if had < 0 { return out }
     let was = copy before.packages[had]
-    if !recorded && has >= 0 && after.packages[has].manifest == was.manifest { return out }
     let old = kernel_in(c, n - 1)
     if old.name == "" {
         out.lost = "pax-kernel {was.version}, replaced by generation {n}, was not kept: its manifest in generation {n - 1} cannot be read"
@@ -1321,7 +1320,7 @@ fn outgoing_kernel(c: Ctx, t: str, n: int) -> Outgoing {
     if recorded && gone != path { return out }
     if !recorded {
         // Still there under its name: replaced in place, or changed by somebody and left alone.
-        if walk.look_path(c.root, path, false).kind != "absent" { return out }
+        if walk.look_path(c.root, path, false).kind == "error" { return out }
     }
     var found = false
     for r in old.recs {
