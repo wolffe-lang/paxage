@@ -118,12 +118,12 @@ fn parts(a: List[str], b: List[str]) -> int {
     let n = if a.len < b.len then a.len else b.len
     if n == 0 { return 0 }
     if n == 1 && a.len != b.len { return a.len - b.len }
+    let kind = version.lexical(a[0], b[0])
+    if kind != 0 { return kind }
     if n > 1 {
         let c = version.lexical(a[1], b[1])
         if c != 0 { return c }
     }
-    let kind = version.lexical(a[0], b[0])
-    if kind != 0 { return kind }
     for i in 2..n {
         let c = if i == 4 && a[0] == "package" {
             version.compare(a[i], b[i])
