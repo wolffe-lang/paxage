@@ -574,7 +574,7 @@ fn walk(
     }
     var tried = false
     for o in 0..list + 1 {
-        if o == end.at {
+        if o == end.at && o < 0 {
             // Who provides a name may do so at any version of its own, so all of its versions count.
             var need = nothing().need
             if asks >= 0 && !holds(ix.p.rests[end.rest].provides, ix.needs[asks].name) {
