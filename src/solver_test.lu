@@ -194,73 +194,340 @@ fn beside(s: model.Snapshot, chosen: List[int], c: int) -> bool {
     true
 }
 
+/// What a search may ask, and last a version by name.
+fn kinds() -> List[str] { ["need", "installed", "package", "more", "exact"] }
+
+/// How the searches in parts went, over all graphs.
+struct Tally {
+    solved: int,
+    short: int,
+    runs: int,
+    steps: int,
+    whole: int,
+    read: int,
+    all: int,
+    asks: List[int],
+}
+
+/// One package's versions in the list behind a partial snapshot: how many of them were listed, and which were looked up.
+struct Group { name: str, arch: str, slot: str, listed: int, looked: List[str] }
+
+/// A list that shows itself a page at a time, as an index does. listed[i] and read[i] are what was shown of package i.
+struct Shown {
+    listed: List[bool],
+    read: List[bool],
+    groups: List[Group],
+    asked: List[str],
+    names: List[str],
+    heirs: List[str],
+    old: List[str],
+}
+
+fn has(list: List[str], x: str) -> bool {
+    for y in list { if x == y { return true } }
+    false
+}
+
+fn of(p: model.Package, g: Group) -> bool {
+    p.name == g.name && p.arch == g.arch && p.slot == g.slot
+}
+
+/// Lists the next `size` versions of a group, newest first.
+fn turn(s: model.Snapshot, mut v: Shown, at: int, size: int) {
+    var seen = 0
+    for i in 0..s.packages.len {
+        if !of(s.packages[i], v.groups[at]) { continue }
+        seen += 1
+        if seen > v.groups[at].listed && seen <= v.groups[at].listed + size { v.listed[i] = true }
+    }
+    v.groups[at].listed += size
+}
+
+fn begin(s: model.Snapshot, mut v: Shown, name: str, arch: str, slot: str, size: int) {
+    for g in v.groups { if g.name == name && g.arch == arch && g.slot == slot { return } }
+    (mut v.groups).push(Group { name, arch, slot, listed: 0, looked: List[str]() })
+    let at = v.groups.len - 1
+    turn(s, mut v, at, size)
+}
+
+/// Whether some version of `name` provides (or replaces) `other`: all that an index says without a manifest.
+fn claims(s: model.Snapshot, name: str, other: str, replacing: bool) -> bool {
+    for p in s.packages {
+        if p.name != name { continue }
+        if replacing { for r in p.replaces { if r.name == other { return true } } }
+        if !replacing { for o in p.provides { if o.name == other { return true } } }
+    }
+    false
+}
+
+fn claimed(s: model.Snapshot, name: str, others: List[str], replacing: bool) -> List[str] {
+    var out = List[str]()
+    for x in others { if claims(s, name, x, replacing) { (mut out).push(x) } }
+    out
+}
+
+/// Searches s a part at a time, pages of `size` versions, until the solver asks for nothing more.
+fn in_parts(s: model.Snapshot, wants: List[model.Need], size: int, mut t: Tally) -> solver.Plan {
+    var v = Shown {
+        listed: List[bool](),
+        read: List[bool](),
+        groups: List[Group](),
+        asked: List[str](),
+        names: List[str](),
+        heirs: List[str](),
+        old: List[str](),
+    }
+    for p in s.packages {
+        // The installed packages are known from the start.
+        let own = has(s.installed, model.id(p))
+        (mut v.listed).push(own)
+        (mut v.read).push(own)
+    }
+    var turns = 0
+    loop {
+        turns += 1
+        var from = List[int]()
+        var part = copy s
+        part.packages = List[model.Package]()
+        var o = solver.Partial {
+            unread: List[bool](),
+            asked: copy v.asked,
+            heirs: copy v.heirs,
+            rests: List[solver.Rest](),
+        }
+        for i in 0..s.packages.len {
+            if !v.listed[i] { continue }
+            (mut from).push(i)
+            (mut o.unread).push(!v.read[i])
+            var p = copy s.packages[i]
+            if !v.read[i] {
+                p.requires = List[model.Need]()
+                p.conflicts = List[model.Need]()
+                p.provides = List[model.Offer]()
+                p.replaces = List[model.Need]()
+                for c in claimed(s, p.name, v.names, false) {
+                    (mut p.provides).push(model.Offer { name: c, version: "" })
+                }
+                for c in claimed(s, p.name, v.old, true) {
+                    (mut p.replaces).push(model.
+                        Need { name: c, op: "any", version: "", arch: "", slot: "" })
+                }
+            }
+            (mut part.packages).push(p)
+        }
+        var rests = List[int]()
+        for k in 0..v.groups.len {
+            var seen = 0
+            var below = ""
+            for p in s.packages {
+                if !of(p, v.groups[k]) { continue }
+                seen += 1
+                if seen == v.groups[k].listed { below = p.version }
+            }
+            if seen <= v.groups[k].listed { continue }
+            (mut rests).push(k)
+            (mut o.rests).push(solver.Rest {
+                name: v.groups[k].name,
+                arch: v.groups[k].arch,
+                slot: v.groups[k].slot,
+                below,
+                looked: copy v.groups[k].looked,
+                provides: claimed(s, v.groups[k].name, v.names, false),
+                replaces: claimed(s, v.groups[k].name, v.old, true),
+            })
+        }
+        var plan = solver.resolve_partial(part, o, wants)
+        t.runs += 1
+        t.steps += plan.nodes
+        // Every answer shows something new, so a search that asks this often never ends: a red row, not a hang.
+        if plan.status != "asks" || turns > 500 {
+            for i in 0..plan.selected.len { plan.selected[i] = from[plan.selected[i]] }
+            for i in 0..s.packages.len {
+                t.all += 1
+                if v.read[i] { t.read += 1 }
+            }
+            return plan
+        }
+        let n = copy plan.ask.need
+        let kind = plan.ask.kind
+        var at = 4
+        for i in 0..4 { if kinds()[i] == kind { at = i } }
+        if kind == "more" && n.op == "=" { at = 4 }
+        t.asks[at] += 1
+        if kind == "need" {
+            (mut v.asked).push("{n.name}@{n.arch}/{n.slot}")
+            if !has(v.names, n.name) { (mut v.names).push(n.name) }
+            begin(s, mut v, n.name, n.arch, n.slot, size)
+            for p in s.packages {
+                if claims(s, p.name, n.name, false) {
+                    begin(s, mut v, p.name, n.arch, n.slot, size)
+                }
+            }
+        } else if kind == "installed" {
+            let id = s.installed[plan.ask.at]
+            (mut v.heirs).push(id)
+            for q in s.packages {
+                if model.id(q) != id { continue }
+                if !has(v.old, q.name) { (mut v.old).push(q.name) }
+                begin(s, mut v, q.name, q.arch, q.slot, size)
+                for p in s.packages {
+                    if claims(s, p.name, q.name, true) {
+                        begin(s, mut v, p.name, p.arch, p.slot, size)
+                    }
+                }
+            }
+        } else if kind == "package" {
+            v.read[from[plan.ask.at]] = true
+        } else {
+            let k = rests[plan.ask.at]
+            if n.op == "=" {
+                (mut v.groups[k].looked).push(n.version)
+                for i in 0..s.packages.len {
+                    if of(s.packages[i], v.groups[k]) && s.packages[i].version == n.version {
+                        v.listed[i] = true
+                    }
+                }
+            } else {
+                turn(s, mut v, k, size)
+            }
+        }
+    }
+}
+
+/// Whether the search in parts ends as the whole one did: status, steps, words and plan.
+fn agrees(whole: solver.Plan, parts: solver.Plan) -> bool {
+    if whole.status != parts.status ||
+        whole.nodes != parts.nodes ||
+        whole.explanation != parts.explanation ||
+        whole.selected.len != parts.selected.len {
+        return false
+    }
+    for i in 0..whole.selected.len { if whole.selected[i] != parts.selected[i] { return false } }
+    true
+}
+
+/// One graph: the solver against plain(), and the solver a part at a time against itself.
+fn same_plan(graph: int, seed: int, mut rng: int, mut t: Tally) -> bool {
+    var ps = List[model.Package]()
+    // Version 3 of every name first, so that the order here is S2's order: version, then name.
+    for v in 0..3 {
+        for f in 0..4 {
+            var p = package(Vertex {
+                family: f,
+                revision: 3 - v,
+                abi: 0,
+                foreign: draw(mut rng, 12) == 0,
+                dependency: draw(mut rng, 6) - 2,
+                minimum: draw(mut rng, 3) + 1,
+                offer: draw(mut rng, 12) - 8,
+                offered: draw(mut rng, 3) + 1,
+                conflict: draw(mut rng, 12) - 8,
+                replacement: draw(mut rng, 16) - 12,
+            })
+            p.optional = List[model.Need]()
+            if draw(mut rng, 3) == 0 { (mut p.requires).push(need(draw(mut rng, 5), 2)) }
+            (mut ps).push(p)
+        }
+    }
+    var old = List[str]()
+    var holds = List[str]()
+    for f in 0..4 {
+        let p = copy ps[(draw(mut rng, 2) + 1) * 4 + f]
+        if p.arch != "x86_64" || draw(mut rng, 2) == 0 { continue }
+        (mut old).push(model.id(p))
+        if draw(mut rng, 4) == 0 { (mut holds).push(model.id(p)) }
+    }
+    var order = List[int]()
+    // Of equal versions and names the architecture decides, and no two here share a name and a version.
+    for i in 0..ps.len { (mut order).push(i) }
+    let s = model.Snapshot {
+        packages: ps,
+        installed: old,
+        holds,
+        arch: "x86_64",
+        slot: "s0",
+        budget: 1000000,
+    }
+    let wants = [any(0), any(1 + draw(mut rng, 3)), need(draw(mut rng, 4), draw(mut rng, 3) + 1)]
+    var want = List[int]()
+    let exists = plain(s, wants, order, List[int](), mut want)
+    let got = solver.resolve(s, wants)
+    var same = (got.status == "solved") == exists &&
+        got.status != "budget-exceeded" &&
+        got.selected.len == want.len
+    if same { for i in 0..want.len { if got.selected[i] != want[i] { same = false } } }
+    if !check_row(same, "S2-same-plan graph={graph} seed={seed} status={got.status}") {
+        return false
+    }
+    if exists { t.solved += 1 }
+    // A part at a time, the same plan and the same refusal; and with a budget too small, the same one again.
+    t.whole += got.nodes
+    let parts = in_parts(s, wants, graph % 2 + 1, mut t)
+    if !check_row(
+        agrees(got, parts),
+        "S2-same-plan-in-parts graph={graph} seed={seed} {got.status}/{parts.status} nodes={got.nodes}/{parts.nodes}",
+    ) {
+        return false
+    }
+    var tight = copy s
+    tight.budget = graph % 7 + 1
+    let short = solver.resolve(tight, wants)
+    if short.status == "budget-exceeded" { t.short += 1 }
+    t.whole += short.nodes
+    let again = in_parts(tight, wants, graph % 2 + 1, mut t)
+    if !check_row(
+        agrees(short, again),
+        "S2-budget-in-parts graph={graph} seed={seed} {short.status}/{again.status} nodes={short.nodes}/{again.nodes}",
+    ) {
+        return false
+    }
+    // One version by name, as somebody asks who goes back to it.
+    var named = copy wants
+    named[2].op = "="
+    let one = solver.resolve(s, named)
+    t.whole += one.nodes
+    let last = in_parts(s, named, graph % 2 + 1, mut t)
+    if !check_row(
+        agrees(one, last),
+        "S2-one-version-in-parts graph={graph} seed={seed} {one.status}/{last.status} nodes={one.nodes}/{last.nodes}",
+    ) {
+        return false
+    }
+    true
+}
+
 /// 10,000 larger graphs, with several wants, dependencies and versions a name, against plain().
 fn same_plans() -> bool {
     let seed = 905340117
     print("solver same-plan seed={seed} graphs=10000")
     var rng = seed
-    var solved = 0
-    for graph in 0..10000 {
-        var ps = List[model.Package]()
-        // Version 3 of every name first, so that the order here is S2's order: version, then name.
-        for v in 0..3 {
-            for f in 0..4 {
-                var p = package(Vertex {
-                    family: f,
-                    revision: 3 - v,
-                    abi: 0,
-                    foreign: draw(mut rng, 12) == 0,
-                    dependency: draw(mut rng, 6) - 2,
-                    minimum: draw(mut rng, 3) + 1,
-                    offer: draw(mut rng, 12) - 8,
-                    offered: draw(mut rng, 3) + 1,
-                    conflict: draw(mut rng, 12) - 8,
-                    replacement: draw(mut rng, 16) - 12,
-                })
-                p.optional = List[model.Need]()
-                if draw(mut rng, 3) == 0 { (mut p.requires).push(need(draw(mut rng, 5), 2)) }
-                (mut ps).push(p)
-            }
-        }
-        var old = List[str]()
-        var holds = List[str]()
-        for f in 0..4 {
-            let p = copy ps[(draw(mut rng, 2) + 1) * 4 + f]
-            if p.arch != "x86_64" || draw(mut rng, 2) == 0 { continue }
-            (mut old).push(model.id(p))
-            if draw(mut rng, 4) == 0 { (mut holds).push(model.id(p)) }
-        }
-        var order = List[int]()
-        // Of equal versions and names the architecture decides, and no two here share a name and a version.
-        for i in 0..ps.len { (mut order).push(i) }
-        let s = model.Snapshot {
-            packages: ps,
-            installed: old,
-            holds,
-            arch: "x86_64",
-            slot: "s0",
-            budget: 1000000,
-        }
-        let wants = [
-            any(0),
-            any(1 + draw(mut rng, 3)),
-            need(draw(mut rng, 4), draw(mut rng, 3) + 1),
-        ]
-        var want = List[int]()
-        let exists = plain(s, wants, order, List[int](), mut want)
-        let got = solver.resolve(s, wants)
-        var same = (got.status == "solved") == exists &&
-            got.status != "budget-exceeded" &&
-            got.selected.len == want.len
-        if same { for i in 0..want.len { if got.selected[i] != want[i] { same = false } } }
-        if !check_row(same, "S2-same-plan graph={graph} seed={seed} status={got.status}") {
-            return false
-        }
-        if exists { solved += 1 }
+    var t = Tally {
+        solved: 0,
+        short: 0,
+        runs: 0,
+        steps: 0,
+        whole: 0,
+        read: 0,
+        all: 0,
+        asks: [0, 0, 0, 0, 0],
     }
+    for graph in 0..10000 {
+        var good = false
+        region one { good = same_plan(graph, seed, mut rng, mut t) }
+        if !good { return false }
+    }
+    for i in 0..5 {
+        if !check_row(t.asks[i] > 1000, "S2-in-parts-mix {kinds()[i]}={t.asks[i]}") { return false }
+    }
+    if !check_row(t.short > 2000 && t.read < t.all, "S2-in-parts-mix short={t.short}") {
+        return false
+    }
+    print(
+        "PASS solver-in-parts-10000 budget-exceeded={t.short} runs={t.runs} steps={t.steps} whole={t.whole} read={t.read} of {t.all}",
+    )
     // Both answers must be common, or the comparison says little.
-    print("PASS solver-same-plan-10000 solved={solved}")
-    check_row(solved > 2000 && solved < 8000, "S2-same-plan-mix solved={solved}")
+    print("PASS solver-same-plan-10000 solved={t.solved}")
+    check_row(t.solved > 2000 && t.solved < 8000, "S2-same-plan-mix solved={t.solved}")
 }
 
 fn main() -> int {

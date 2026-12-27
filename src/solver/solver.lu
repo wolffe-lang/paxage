@@ -7,13 +7,44 @@
 use model
 use version
 
-/// Search result; status is solved, unsatisfiable or budget-exceeded.
+/// Search result; status is solved, unsatisfiable, budget-exceeded, or asks when the snapshot is partial.
 pub struct Plan {
     status: str,
+    ask: Ask,
     selected: List[int],
     nodes: int,
     explanation: str,
 }
+
+/// What a snapshot leaves out. unread[i] says that package i is known by name, version, architecture and slot alone; the
+/// names it provides and replaces are then only what some version of it does. A need is answered when it is in asked, as
+/// `name@arch/slot`, and an installed package's replacements when its identity is in heirs. Until then nobody has looked.
+pub struct Partial {
+    unread: List[bool],
+    asked: List[str],
+    heirs: List[str],
+    rests: List[Rest],
+}
+
+/// Versions of one package older than `below` that the snapshot may lack, except those in looked, which it has if they
+/// exist. provides and replaces are the names some version of it provides or replaces, as far as anybody asked.
+pub struct Rest {
+    name: str,
+    arch: str,
+    slot: str,
+    below: str,
+    looked: List[str],
+    provides: List[str],
+    replaces: List[str],
+}
+
+/// What the search must know before it can go on. By kind:
+/// - `need`: who meets `need`, by name or by capability;
+/// - `installed`: what may stand in for installed package `at`;
+/// - `package`: all of package `at`;
+/// - `more`: older versions from rest `at`; when `need` has the operator `=`, only that version.
+/// The kind is empty when nothing is asked.
+pub struct Ask { kind: str, at: int, need: model.Need }
 
 struct Work {
     nodes: int,
@@ -501,5 +532,18 @@ pub fn resolve(s: model.Snapshot, wants: List[model.Need]) -> Plan {
     } else if w.exceeded {
         explanation = "search incomplete; {w.first}"
     }
-    Plan { status, selected: w.selected, nodes: w.nodes, explanation }
+    Plan { status, ask: nothing(), selected: w.selected, nodes: w.nodes, explanation }
+}
+
+fn nothing() -> Ask {
+    Ask {
+        kind: "",
+        at: -1,
+        need: model.Need { name: "", op: "any", version: "", arch: "", slot: "" },
+    }
+}
+
+/// resolve(), over a snapshot that may lack some of its packages.
+pub fn resolve_partial(s: model.Snapshot, _p: Partial, wants: List[model.Need]) -> Plan {
+    resolve(s, wants)
 }
