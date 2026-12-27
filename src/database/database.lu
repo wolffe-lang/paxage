@@ -103,7 +103,7 @@ fn join_rows(rows: List[str]) -> str {
     (mut out).push(91 as byte)
     for i in 0..rows.len {
         if i > 0 {
-            (mut out).push(44 as byte)
+            (mut out).push(59 as byte)
             (mut out).push(32 as byte)
         }
         for b in rows[i].bytes() { (mut out).push(b) }
