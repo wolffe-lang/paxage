@@ -29,6 +29,8 @@ pub struct Known {
     pointer: str,
     intent: str,
     record: str,
+    marker: str,
+    setup: str,
     top: str,
     page: str,
 }
@@ -52,6 +54,8 @@ pub fn known() -> Known {
         pointer: "current {{ schema: 1, features: [], generation: 1, database: \"{ABC}\", transaction: \"t1\" }}\n",
         intent: "paxage-intent\t1\ntransaction\tt1\nfrom\t0\nto\t1\ndatabase\t{ABC}\nops\t0\nend\t02f77a5b0e0b04bc7993bd7c7c22909c6d88ed52216e2dd3a755912924d24a51\n",
         record: "paxage-client 1\nactive 0.6.0 {ABC}\ntrial 0.6.1-1 {ZEROS}\nattempt 1\nfailed -\n",
+        marker: "pax-target-lock 1\npartuuid 01234567-89ab-cdef-0123-456789abcdef\n",
+        setup: "pax-package-state 1\ninitialized\n",
         top: "{{\"index\":{{\"format\":1,\"height\":1,\"root\":{{\"length\":433,\"sha256\":\"5682ce65d7a3296f1709b78fe0b4d7f1836cd3cde3d048392ea58c8e969932ce\"}},\"versions\":1}}}}",
         page: "{{\"entries\":[{{\"key\":[\"package\",\"known\",\"x86_64\",\"default\",\"1-1\"],\"value\":{{\"features\":[],\"files\":{{\"buildinfo\":{{\"length\":3,\"sha256\":\"{ABC}\"}},\"manifest\":{{\"length\":3,\"sha256\":\"{ABC}\"}},\"payload\":{{\"length\":3,\"sha256\":\"{ABC}\"}}}},\"schema\":1}}}}],\"format\":1,\"height\":1}}",
     }
