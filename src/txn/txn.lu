@@ -1272,62 +1272,137 @@ fn pack_reserve(fd: int, src: int, old: Pkg, path: str) -> str {
     packing.writer_finish(mut sink)
 }
 
-/// When the transaction deletes the outgoing pax-kernel's kernel file, pack that package from the file's backup
-/// into the reserve, synced, before the backup may go. Returns the reserve's name ("" when there is nothing to
-/// keep) and the error. Packing again after a cut writes the same bytes.
-fn keep_reserve(c: Ctx, t: str) -> (str, str) {
-    let it = intent.parse(read_rel(c, "{tx_rel(t)}/intent", intent.limit()))
-    if it.error != "" { return ("", "") }
-    let old = kernel_in(c, it.from)
-    if old.name == "" { return ("", "") }
-    let path = "usr/lib/pax/kernel/{old.version}/pax"
-    var index = -1
-    for o in it.ops {
-        if o.action == "delete" && o.path == path && o.backup { index = o.index }
+/// The outgoing kernel: its package and the path of its kernel file, an empty path when none went away; or why it cannot be
+/// kept.
+struct Outgoing { pkg: Pkg, path: str, lost: str }
+
+/// The version in a kernel file's path, or "".
+fn kernel_version(path: str) -> str {
+    let parts = text.split(path, "/")
+    if parts.len != 6 || !text.starts_with(path, "usr/lib/pax/kernel/") || parts[5] != "pax" {
+        return ""
     }
-    if index < 0 { return ("", "") }
+    parts[4]
+}
+
+/// Which kernel the transaction to generation n took away. Its record says so; when that cannot be read, the two generations
+/// do, and what is on the root.
+fn outgoing_kernel(c: Ctx, t: str, n: int) -> Outgoing {
+    var out = Outgoing { pkg: decode(List[byte](), ""), path: "", lost: "" }
+    out.pkg.name = ""
+    let it = intent.parse(read_rel(c, "{tx_rel(t)}/intent", intent.limit()))
+    let recorded = it.error == ""
+    var gone = ""
+    for o in it.ops {
+        if o.action == "delete" && o.backup && kernel_version(o.path) != "" { gone = o.path }
+    }
+    if recorded && gone == "" { return out }
+    let before = generation_db(c, n - 1)
+    let after = generation_db(c, n)
+    let had = db.find(before, "pax-kernel")
+    let has = db.find(after, "pax-kernel")
+    if before.error != "" {
+        if recorded {
+            out.lost = "pax-kernel {kernel_version(gone)}, replaced by generation {n}, was not kept: generation {n - 1} cannot be read"
+        } else if has >= 0 {
+            out.lost = "if generation {n} replaced a pax-kernel, it was not kept: generation {n - 1} and the record of {t} cannot be read"
+        }
+        return out
+    }
+    if had < 0 { return out }
+    let was = copy before.packages[had]
+    if !recorded && has >= 0 && after.packages[has].manifest == was.manifest { return out }
+    let old = kernel_in(c, n - 1)
+    if old.name == "" {
+        out.lost = "pax-kernel {was.version}, replaced by generation {n}, was not kept: its manifest in generation {n - 1} cannot be read"
+        return out
+    }
+    let path = "usr/lib/pax/kernel/{old.version}/pax"
+    if recorded && gone != path { return out }
+    if !recorded {
+        // Still there under its name: replaced in place, or changed by somebody and left alone.
+        if walk.look_path(c.root, path, false).kind != "absent" { return out }
+    }
     var found = false
     for r in old.recs {
-        if r.kind == "file" && r.path != path { return ("", "") }
+        if r.kind == "file" && r.path != path { return out }
         if r.path == path && r.kind == "file" { found = true }
     }
-    if !found { return ("", "") }
+    if found { out.pkg = old; out.path = path }
+    out
+}
+
+/// The backup that is this file, by length and hash, or "".
+fn backup_of(c: Ctx, t: str, want: Rec) -> (str, str) {
+    let bd = walk.dir(c.root, "{tx_rel(t)}/backup")
+    if bd.error != "" { return ("", if walk.missing(bd) then "" else bd.error) }
+    let names = walk.names(bd)
+    walk.close(bd)
+    if names.error != "" { return ("", names.error) }
+    for n in names.list {
+        let path = "{tx_rel(t)}/backup/{n}"
+        let short = walk.look_path(c.root, path, false)
+        if short.kind != "file" || short.length != want.length { continue }
+        if walk.look_path(c.root, path, true).sha256 == want.sha256 { return (n, "") }
+    }
+    ("", "")
+}
+
+/// When the transaction to generation n took the outgoing pax-kernel's kernel file away, pack that package from the file's
+/// backup into the reserve, synced, before the backup may go. Returns the reserve's name ("" when there is nothing to
+/// keep), what could not be kept and why, and the error. Packing again after a cut writes the same bytes.
+fn keep_reserve(c: Ctx, t: str) -> (str, str, str) {
+    let n = intent.decimal(sub(t, 1, t.len))
+    if n < 1 { return ("", "", "") }
+    let out = outgoing_kernel(c, t, n)
+    if out.lost != "" || out.path == "" { return ("", out.lost, "") }
+    let old = copy out.pkg
     let sd = walk.dir(c.root, state())
-    if sd.error != "" { return ("", sd.error) }
+    if sd.error != "" { return ("", "", sd.error) }
     var e = mkdir_in(sd, "kernel-reserve")
     if text.starts_with(e, "exists ") { e = "" }
     if e == "" { e = walk.sync(sd) }
     walk.close(sd)
-    if e != "" { return ("", e) }
+    if e != "" { return ("", "", e) }
     let rd = walk.dir(c.root, reserve())
-    if rd.error != "" { return ("", rd.error) }
+    if rd.error != "" { return ("", "", rd.error) }
     let name = "{old.digest}.payload"
     // Already written and synced before a cut later in this cleanup: the backup may be gone by now.
     let have = walk.names(rd)
-    for n in have.list {
-        if n == name { walk.close(rd); return (name, "") }
+    for x in have.list {
+        if x == name { walk.close(rd); return (name, "", "") }
     }
     e = remove_name(rd, "{name}.tmp")
-    if e != "" { walk.close(rd); return ("", e) }
+    if e != "" { walk.close(rd); return ("", "", e) }
+    let (backup, unread) = backup_of(c, t, old.recs[rec_index(old, out.path)])
+    if unread != "" { walk.close(rd); return ("", "", unread) }
+    if backup == "" {
+        walk.close(rd)
+        return (
+            "",
+            "pax-kernel {old.version}, replaced by generation {n}, was not kept: no backup has its kernel file",
+            "",
+        )
+    }
     let bd = walk.dir(c.root, "{tx_rel(t)}/backup")
-    if bd.error != "" { walk.close(rd); return ("", if walk.missing(bd) then "" else bd.error) }
-    let src = fs_open_at(bd.fd, "{index}", 21, 0) else |_| { -1 }
+    if bd.error != "" { walk.close(rd); return ("", "", bd.error) }
+    let src = fs_open_at(bd.fd, backup, 21, 0) else |_| { -1 }
     walk.close(bd)
-    if src < 0 { walk.close(rd); return ("", "reserve-backup {index}") }
+    if src < 0 { walk.close(rd); return ("", "", "reserve-backup {backup}") }
     let fd = fs_open_at(rd.fd, "{name}.tmp", 20, 384) else |_| { -1 }
     if fd < 0 {
         fs_close(src) else |_| {}
         walk.close(rd)
-        return ("", "reserve-create {name}")
+        return ("", "", "reserve-create {name}")
     }
-    e = pack_reserve(fd, src, old, path)
+    e = pack_reserve(fd, src, old, out.path)
     if e == "" { fs_sync(fd) else |_| { e = "reserve-sync {name}" } }
     fs_close(fd) else |_| { e = "reserve-close {name}" }
     fs_close(src) else |_| {}
     if e == "" { e = walk.rename(c.root, rd, "{name}.tmp", name) }
     if e == "" { e = walk.sync(rd) }
     walk.close(rd)
-    (name, e)
+    (name, "", e)
 }
 
 /// Remove every reserve but `keep`, then sync the directory.
@@ -1353,7 +1428,7 @@ fn cleanup(c: Ctx, t: str, prefix: str) -> str {
         if !walk.missing(td) { return td.error }
     } else {
         // The backup is the only other copy of a replaced kernel: keep it as the reserve first.
-        let (kept, kept_error) = keep_reserve(c, t)
+        let (kept, _lost, kept_error) = keep_reserve(c, t)
         var e = step(c, "{prefix}cleanup:reserve", "", kept_error)
         if e == "" && kept != "" { e = prune_reserve(c, kept) }
         e = step(c, "{prefix}cleanup:reserve-prune", "", e)
