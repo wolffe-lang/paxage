@@ -126,3 +126,31 @@ pub fn fetch(mut r: transport.Repo, cache: str, expected: meta.Entry) -> str {
     fs_sync_dir("{cache}/.part") else |_| { return "cache-dir-sync" }
     ""
 }
+
+/// A page of the package index, by hash and length (T22): from the cache, or else from the repository, and then kept. The
+/// index's reader checks the bytes; what is kept was hashed here. A kept page that is damaged is fetched again. The
+/// error is "not-found" when the repository has no such page. A local repository's pages are read where they are.
+/// Caller holds the cache's advisory lock.
+pub fn page(mut r: transport.Repo, cache: str, sha256: str, length: int) -> io.Input {
+    let object = "{cache}/objects/sha256/{sha256}"
+    if r.network {
+        let kept = io.read(object, length)
+        if kept.error == "" && kept.bytes.len == length && meta.digest(kept.bytes) == sha256 {
+            return kept
+        }
+    }
+    var got = transport.metadata(mut r, "index/{sha256}", length)
+    if got.error == "metadata-byte-limit" || got.error == "metadata-length" {
+        got.error = "index-hash"
+    }
+    if got.error != "" || !r.network { return got }
+    if got.bytes.len != length || meta.digest(got.bytes) != sha256 { return got }
+    let part = "{cache}/.part/{sha256}.0"
+    let old = fs_lstat(part) else |_| { List[int]() }
+    if old.len != 0 { fs_remove(part) else |_| { got.error = "cache-part-reap"; return got } }
+    let error = io.create(part, got.bytes)
+    if error != "" { got.error = "cache-write"; return got }
+    fs_rename(part, object) else |_| { got.error = "cache-promote"; return got }
+    fs_sync_dir("{cache}/objects/sha256") else |_| { got.error = "cache-dir-sync" }
+    got
+}
