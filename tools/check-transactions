@@ -3719,7 +3719,8 @@ def client_activation(r):
                 for change, args in CHANGES.items():
                     untouched(go(root, change, *args), root, before, f'client-activation-{name}-then-{change}', 1, 'client-trial')
                 ok(go(root, 'verify'), f'client-activation-{name}-verify', last='verify ok')
-                ok(go(root, 'status'), f'client-activation-{name}-status')
+                p = go(root, 'status')
+                check(p.returncode == 1 and '9.9.9-1 is on trial' in p.stdout, f'client-activation-{name}-status', describe(p))
         # Nowhere else: not on a system enrolled with another repository, and not in a directory.
         with Each():
             root = r.copy(base, 'client-elsewhere-repository')
