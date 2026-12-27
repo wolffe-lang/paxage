@@ -4042,6 +4042,34 @@ def client_trial_busy(r):
         r.repo.publish(universe())
 
 
+@row('client-trial-unstoppable')
+def client_trial_unstoppable(r):
+    # A client on trial that does not end even when it is told to: two programs may never write at once, so rescue changes
+    # nothing and exits 9. The next start, when it is gone, puts the old client back.
+    if not target_rows('client-trial-unstoppable'):
+        return
+    lasting(r)
+    enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=1000'
+    ended = WORK / 'trial-ended-by-itself'
+    ended.unlink(missing_ok=True)
+    try:
+        another(r, f'/bin/sleep 9\necho yes > {ended}\nexit 0\n')
+        root = bootable(r.ready('client-trial-unstoppable', 'lone'))
+        old = swapped(root)[0]
+        ok(running('install', root, 'pxg', place=enrolled), 'client-trial-unstoppable-setup')
+        new = swapped(root)[0]
+        # The client has rescue's output too, so this returns when it has ended.
+        p = running('rescue', root, place=starting, env={'LD_PRELOAD': built('watch-kill.c')})
+        c, h, _, record = swapped(root)
+        check(p.returncode == 9 and 'client-trial: 9.9.9-1 could not be stopped' in p.stderr, 'client-trial-unstoppable', describe(p))
+        check(ended.exists() and (c, h) == (new, old) and record[3] == 'attempt 1', 'client-trial-unstoppable-nothing-changed', f'{record}')
+        p = running('rescue', root, place=starting)
+        c, h, _, record = swapped(root)
+        check(p.returncode == 0 and c == h == old and record[4].endswith(' no-result'), 'client-trial-unstoppable-next', describe(p))
+    finally:
+        r.repo.publish(universe())
+
+
 def filled(disk, fill):
     """Fill a file system until the record of a replacement still fits and a copy of a client does not. What is free."""
     def room():
