@@ -68,7 +68,7 @@ pub fn render(i: Intent) -> List[byte] {
         )
     }
     let hash = sha2.to_hex(sha2.sum256(out))
-    append(mut out, "end\t{hash}\n")
+    append(mut out, "end {hash}\n")
     out
 }
 
