@@ -1296,7 +1296,7 @@ fn outgoing_kernel(c: Ctx, t: str, n: int) -> Outgoing {
     for o in it.ops {
         if o.action == "delete" && o.backup && kernel_version(o.path) != "" { gone = o.path }
     }
-    if recorded && gone == "" { return out }
+    if gone == "" { return out }
     let before = generation_db(c, n - 1)
     let after = generation_db(c, n)
     let had = db.find(before, "pax-kernel")
