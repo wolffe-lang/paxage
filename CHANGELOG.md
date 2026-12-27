@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A replaced PAX kernel is kept for `rescue` even when the transaction's record cannot be read: its backup is found by the hash in the previous generation's manifest ([Transactions](docs/TRANSACTIONS.md) X5, #243). Until now it was lost without a word. When it cannot be kept at all, the transaction is still finished, `kernel-not-kept` names it, and the exit is the new code 10, or 0 while PAX starts ([CLI](docs/CLI.md) C2). A damaged backup used to leave every `rescue` stopped at exit 9.
 - An install that would leave more than 256 packages in a root refuses `installed-packages-limit` before it writes anything, and `installed-record` when the record would pass another bound of its reader ([Format](docs/FORMAT.md) F3). Until now nothing checked this; the limit of 64 kept a root away from it.
 - Install and upgrade work however many versions the repository lists. Until now they refused `snapshot-limit` once more than 64 versions could be chosen from, and every newer version of every installed package counted. The solver looks up packages by name instead of comparing every pair ([Solver](docs/SOLVER.md) S2, [Format](docs/FORMAT.md) F3).
 - `install NAME=VERSION` goes back to a listed version on a root with many explicitly installed packages. The search tried the newest version first and then every combination of the other packages, and ended in `budget-exceeded`. It now goes straight back to the choice that caused the failure. Plans are the same as before.
