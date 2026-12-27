@@ -165,7 +165,7 @@ fn copies(r: walk.Root) -> str {
 
 /// The same from what the record says is to be done, and whether the copies are one program.
 pub fn copies_refusal(open: str, one: bool) -> str {
-    if open == "trial" || open == "restore" {
+    if open == "restore" {
         return "client-trial: a new client is on trial; exit, then retry, or restart"
     }
     if !one { return "live-root-pair" }
