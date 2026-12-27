@@ -1,0 +1,33 @@
+//! Puts a new client in the client's place. Not written yet: nothing is read or changed.
+
+use walk
+use failpoint
+use client_record
+
+/// Whose the files have to be: root's on an installed system, and the user's in a test directory.
+pub struct Owner { uid: int, gid: int }
+
+/// The new client as its package's manifest records it.
+pub struct New { version: str, sha256: str, length: int }
+
+/// The digests of the client and of the recovery copy, "" for one that is missing or not a plain program with those ids.
+pub struct Copies { client: str, recovery: str }
+
+/// Both copies as they are now.
+pub fn copies(_r: walk.Root, _me: Owner) -> Copies { Copies { client: "", recovery: "" } }
+
+/// The record of the client's replacement.
+pub fn read(_r: walk.Root, _me: Owner) -> client_record.Record {
+    client_record.parse(List[byte]())
+}
+
+/// Everything before the client changes.
+pub fn prepare(
+    _r: walk.Root,
+    _fp: failpoint.Fail,
+    _me: Owner,
+    _rec: client_record.Record,
+    _new: New,
+) -> str {
+    ""
+}

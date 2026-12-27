@@ -1,0 +1,7 @@
+//! The one place where the client starts another program. Not written yet: nothing is started.
+
+/// Where the package `pxg` keeps its client.
+pub fn source() -> str { "usr/lib/paxage/pxg" }
+
+/// How a started program ended. `error` says why it was not started.
+pub struct Ended { status: int, said: str, error: str }

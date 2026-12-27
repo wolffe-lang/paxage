@@ -1,0 +1,29 @@
+//! Whether a new client takes the client's place now, and the way there. Not written yet: it never does.
+
+use walk
+use failpoint
+use client_record
+use client_swap
+
+/// What came of it. placed: the client is the new one now, on trial. code: the exit that goes with it when the package's
+/// own work is done. line: what to say, on stdout when code is 0 and as an error otherwise.
+pub struct Outcome { placed: bool, code: int, line: str }
+
+/// How a request names the package: "" not at all, "name" by its name alone, "exact" with a version of its own.
+pub fn named(_requests: List[str]) -> str { "" }
+
+/// What to do about the package's client beside the accepted one.
+pub fn choice(_rec: client_record.Record, _new: client_swap.New, _request: str) -> str { "" }
+
+/// Put the package's client in place.
+pub fn run(
+    _r: walk.Root,
+    _fp: failpoint.Fail,
+    _me: client_swap.Owner,
+    _new: client_swap.New,
+    _request: str,
+    _features: List[str],
+    _still: fn(walk.Root) -> str,
+) -> Outcome {
+    Outcome { placed: false, code: 0, line: "" }
+}

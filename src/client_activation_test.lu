@@ -1,0 +1,361 @@
+//! Rows for putting a new client in place, on an ordinary directory this user owns: the rule, every step of the way, an
+//! error and a cut at each step, and new clients that are not fit. The new client here is a shell script that says what a
+//! self-test has to say.
+
+use client_activation as activation
+use client_record
+use client_swap as swap
+use failpoint
+use self_check
+use start
+use version
+use walk
+use std.str as text
+use std.x.crypto.sha2 as sha2
+
+fn row(ok: bool, name: str, why: str) -> bool {
+    if ok { print("PASS {name}") } else { eprint("FAIL {name} {why}") }
+    ok
+}
+
+const OLD: str = "#!/bin/sh\necho the old client\n"
+
+fn sha(s: str) -> str { sha2.to_hex(sha2.sum256(s.bytes())) }
+
+/// What a fit client says, with one line left out.
+fn speech(release: str, without: str) -> str {
+    var out = "#!/bin/sh\nexport -p > \"$0.env\"\nprintf '%s\\n' \"$@\" > \"$0.args\"\nread line\nprintf '%s' \"$line\" > \"$0.input\"\necho 'self-test paxage {release}'\n"
+    for l in self_check.reads() { if l != without { out += "echo '{l}'\n" } }
+    out + "echo 'self-test ok'\n"
+}
+
+fn put(path: str, body: str, mode: int) {
+    fs_remove(path) else |_| {}
+    fs_write_text(path, body) else |_| { eprint("test: cannot write {path}") }
+    fs_set_mode(path, mode) else |_| { eprint("test: cannot set the mode of {path}") }
+}
+
+/// A fresh root: both copies are the old client, the package's file is `body`, and there is no record.
+fn fresh(top: str, name: str, body: str) -> walk.Root {
+    let root = "{top}/{name}"
+    for dir in ["bin", "usr/lib/pax-recovery", "usr/lib/paxage", "var/lib/paxage"] {
+        fs_create_dir_all("{root}/{dir}") else |_| { eprint("test: cannot make {root}/{dir}") }
+    }
+    put("{root}/bin/pxg", OLD, 493)
+    put("{root}/usr/lib/pax-recovery/pxg", OLD, 493)
+    put("{root}/{start.source()}", body, 493)
+    walk.open_root(root)
+}
+
+fn new(v: str, body: str) -> swap.New {
+    swap.New { version: v, sha256: sha(body), length: body.len }
+}
+
+fn agrees(_r: walk.Root) -> str { "" }
+
+fn refuses(_r: walk.Root) -> str { "the lock is not the same" }
+
+fn armed(point: str) -> failpoint.Fail { failpoint.parse("{point}:eio", "") }
+
+fn go(r: walk.Root, me: swap.Owner, n: swap.New, point: str, request: str) -> activation.Outcome {
+    activation.run(r, armed(point), me, n, request, List[str](), agrees)
+}
+
+fn state(r: walk.Root, me: swap.Owner) -> str {
+    let c = swap.copies(r, me)
+    client_record.decide(swap.read(r, me), c.client, c.recovery)
+}
+
+fn there(r: walk.Root, rel: str) -> bool { fs_exists("{r.path}/{rel}") }
+
+fn leftovers(r: walk.Root) -> bool {
+    there(r, "bin/.pxg-next") ||
+        there(r, "var/lib/paxage/client.new") ||
+        there(r, "var/lib/paxage/client.outgoing")
+}
+
+fn main() -> int {
+    var ok = true
+    let base = env_get("PAXAGE_ROOT") else "."
+    let top = "{base}/target/tests/client-activation"
+    fs_remove_dir_all(top) else |_| {}
+    fs_create_dir_all(top) else |_| { eprint("test: cannot make {top}"); return 1 }
+    let me = swap.Owner { uid: os_euid() else -1, gid: os_egid() else -1 }
+
+    // The rule. ACTIVE, FAILED, NEW, REQUEST, the answer; a digest is made from the version.
+    for c in [
+        ["0.6.0", "", "0.6.1-1", "", "place"],
+        ["0.6.0", "", "0.6.0-1", "name", "place"],
+        ["0.6.0-1", "", "0.6.0-1", "exact", "same"],
+        ["0.6.0-2", "", "0.6.0-1", "", "older"],
+        ["0.6.0", "", "0.5.1-1", "name", "older"],
+        ["0.6.0", "", "0.5.1-1", "exact", "place"],
+        ["0.6.0", "0.6.1-1", "0.6.1-1", "", "failed"],
+        ["0.6.0", "0.6.1-1", "0.6.1-1", "name", "failed"],
+        ["0.6.0", "0.6.1-1", "0.6.1-1", "exact", "place"],
+        ["0.6.0", "0.6.1-1", "0.6.2-1", "", "place"],
+    ] {
+        var rec = client_record.adopted(c[0], sha(c[0]))
+        if c[1] != "" {
+            rec = client_record.rejected(client_record.opened(rec, c[1], sha(c[1])), "exit-1")
+        }
+        let got = activation.choice(
+            rec,
+            swap.New { version: c[2], sha256: sha(c[2]), length: 1 },
+            c[3],
+        )
+        if !row(
+            got == c[4],
+            "CLIENT-choice-{c[0]}:{c[1]}:{c[2]}:{c[3]}",
+            "want {c[4]}, got {got}",
+        ) {
+            ok = false
+        }
+    }
+    for c in [
+        ["pxg", "name"],
+        ["alpha", ""],
+        ["alpha pxg=0.6.0-1", "exact"],
+        ["pxg pxg=0.6.0-1", "exact"],
+        ["pxg-tools", ""],
+        ["all", ""],
+    ] {
+        let got = activation.named(text.split(c[0], " "))
+        if !row(got == c[1], "CLIENT-named-{text.replace(c[0], " ", "+")}", "got '{got}'") {
+            ok = false
+        }
+    }
+
+    // The whole way.
+    let fit = speech("9.9.9", "")
+    let n = new("9.9.9-1", fit)
+    let _planted = env_set("PAXAGE_TEST_SECRET", "leaked") else |_| {}
+    var r = fresh(top, "placed", fit)
+    var o = go(r, me, n, "none", "")
+    var c = swap.copies(r, me)
+    if !row(
+        o.placed && o.code == 0 && c.client == n.sha256 && c.recovery == sha(OLD),
+        "CLIENT-placed",
+        "{o.code} {o.line}",
+    ) {
+        ok = false
+    }
+    let rec = swap.read(r, me)
+    if !row(
+        rec.error == "" &&
+            rec.active == version.release() &&
+            rec.active_sha == sha(OLD) &&
+            rec.trial == "9.9.9-1" &&
+            rec.attempt == 0 &&
+            state(r, me) == "trial",
+        "CLIENT-placed-record",
+        "{rec.error} {state(r, me)}",
+    ) {
+        ok = false
+    }
+    let kept = walk.look_path(r, "var/lib/paxage/client.outgoing", true)
+    if !row(
+        kept.sha256 == sha(OLD) && !there(r, "bin/.pxg-next"),
+        "CLIENT-placed-outgoing",
+        kept.kind,
+    ) {
+        ok = false
+    }
+    let seen = fs_read_text("{r.path}/{start.source()}.args") else "none"
+    if !row(seen == "self-test\n--expect\n9.9.9\n", "CLIENT-start-fixed-words", seen) { ok = false }
+    let world = fs_read_text("{r.path}/{start.source()}.env") else "PAXAGE_TEST_SECRET unread"
+    let input = fs_read_text("{r.path}/{start.source()}.input") else "unread"
+    if !row(
+        !text.contains(world, "PAXAGE_TEST_SECRET") && !text.contains(world, "HOME") && input == "",
+        "CLIENT-start-fixed-world",
+        world,
+    ) {
+        ok = false
+    }
+    // A second one while the first is on trial.
+    o = go(r, me, n, "none", "exact")
+    if !row(
+        !o.placed && o.code == 11 && text.starts_with(o.line, "client-record: trial"),
+        "CLIENT-one-trial",
+        o.line,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+
+    // An error at each step: the client is as it was, and nothing is left. After the change it is the new one, on trial.
+    for point in ["client:copied", "client:record-made", "client:record", "client:outgoing"] {
+        r = fresh(top, "error-{point[7..]}", fit)
+        o = go(r, me, n, point, "")
+        c = swap.copies(r, me)
+        let s = state(r, me)
+        if !row(
+            !o.placed &&
+                o.code == 11 &&
+                c.client == sha(OLD) &&
+                c.recovery == sha(OLD) &&
+                !leftovers(r) &&
+                (s == "none" || s == "adopt"),
+            "CLIENT-error-{point[7..]}",
+            "{o.code} {o.line} {s}",
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+    }
+    for point in ["client:renamed", "client:synced"] {
+        r = fresh(top, "error-{point[7..]}", fit)
+        o = go(r, me, n, point, "")
+        if !row(
+            o.placed && o.code == 11 && state(r, me) == "trial",
+            "CLIENT-error-{point[7..]}",
+            "{o.code} {o.line}",
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+    }
+
+    // A cut at each step leaves both copies whole and a state the next pass knows, and the same command then goes through.
+    for point in ["client:copied", "client:record-made", "client:record", "client:outgoing"] {
+        r = fresh(top, "cut-{point[7..]}", fit)
+        let at = client_record.adopted(version.release(), sha(OLD))
+        let e = swap.prepare(r, armed(point), me, at, n)
+        c = swap.copies(r, me)
+        let s = state(r, me)
+        let known = s ==
+            (if point == "client:copied" || point == "client:record-made" then "adopt" else "clear")
+        if !row(
+            e != "" && c.client == sha(OLD) && c.recovery == sha(OLD) && known,
+            "CLIENT-cut-{point[7..]}",
+            "{e} {s}",
+        ) {
+            ok = false
+        }
+        o = go(r, me, n, "none", "")
+        if !row(
+            o.placed && state(r, me) == "trial",
+            "CLIENT-cut-{point[7..]}-again",
+            "{o.code} {o.line}",
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+    }
+
+    // New clients that are not fit. NAME, the script, the start of the line.
+    let tail = "; the package is installed and the client is unchanged"
+    for u in [
+        ["exit-1", "#!/bin/sh\nexit 1\n", "client-self-test: exit 1"],
+        ["too-old", "#!/bin/sh\nexit 2\n", "client-no-trial 9.9.9-1"],
+        ["signal", "#!/bin/sh\nkill -9 $$\n", "client-self-test: signal 9"],
+        [
+            "other-release",
+            speech("9.9.8", ""),
+            "client-self-test: it does not say that it is 9.9.9",
+        ],
+        [
+            "no-database",
+            speech("9.9.9", "reads database 1"),
+            "client-self-test: it does not say `reads database 1`",
+        ],
+        ["silent", "#!/bin/sh\nexit 0\n", "client-self-test: it does not say that it is 9.9.9"],
+        [
+            "cut-short",
+            text.replace(fit, "echo 'self-test ok'\n", ""),
+            "client-self-test: it did not come to its end",
+        ],
+        [
+            "endless",
+            "#!/bin/sh\nwhile :; do echo 0123456789012345678901234567890123456789; done\n",
+            "client-self-test: it could not be run (too-much-output)",
+        ],
+    ] {
+        r = fresh(top, "unfit-{u[0]}", u[1])
+        o = go(r, me, new("9.9.9-1", u[1]), "none", "")
+        c = swap.copies(r, me)
+        if !row(
+            !o.placed &&
+                o.code == 11 &&
+                text.starts_with(o.line, u[2]) &&
+                text.contains(o.line, tail) &&
+                c.client == sha(OLD) &&
+                !leftovers(r) &&
+                !there(r, "var/lib/paxage/client"),
+            "CLIENT-unfit-{u[0]}",
+            "{o.code} {o.line}",
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+    }
+    // Only where the lock is do its two formats have to be read.
+    let unlocked = speech("9.9.9", "reads target-lock 1")
+    r = fresh(top, "unlocked", unlocked)
+    if !row(go(r, me, new("9.9.9-1", unlocked), "none", "").placed, "CLIENT-no-lock-no-need", "") {
+        ok = false
+    }
+    walk.close_root(r)
+    r = fresh(top, "locked", unlocked)
+    r.marked = true
+    o = go(r, me, new("9.9.9-1", unlocked), "none", "")
+    if !row(
+        !o.placed && text.contains(o.line, "`reads target-lock 1`"),
+        "CLIENT-lock-needed",
+        o.line,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+
+    // The package's file is not what its manifest says, or something moved before the change.
+    r = fresh(top, "altered", fit + "# more\n")
+    o = go(r, me, n, "none", "")
+    if !row(
+        !o.placed && o.code == 11 && text.starts_with(o.line, "client-file: "),
+        "CLIENT-altered",
+        o.line,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+    r = fresh(top, "moved", fit)
+    o = activation.run(r, failpoint.none(), me, n, "", List[str](), refuses)
+    if !row(
+        !o.placed &&
+            o.code == 11 &&
+            text.starts_with(o.line, "client-not-placed: the lock is not the same") &&
+            !leftovers(r),
+        "CLIENT-moved",
+        o.line,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+    r = fresh(top, "in-the-way", fit)
+    fs_create_dir_all("{r.path}/bin/.pxg-next") else |_| {}
+    o = go(r, me, n, "none", "")
+    if !row(
+        !o.placed && o.code == 11 && swap.copies(r, me).client == sha(OLD),
+        "CLIENT-in-the-way",
+        o.line,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+    r = fresh(top, "unpaired", fit)
+    put("{r.path}/bin/pxg", "#!/bin/sh\necho somebody's\n", 493)
+    o = go(r, me, n, "none", "exact")
+    if !row(
+        !o.placed && text.starts_with(o.line, "client-record: unpaired"),
+        "CLIENT-unpaired",
+        o.line,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+
+    if !ok { return 1 }
+    print("unit-client_activation ok")
+    0
+}
