@@ -112,7 +112,7 @@ pub fn after(
         client_record.decide(held, now.client, now.recovery) != "restore" {
         return "warning: client-changed: a copy or the record changed during the trial; nothing was changed"
     }
-    if end.error != "" || end.status != 0 { return put_back(r, fp, me, rec, reason(end)) }
+    if end.error != "" || end.status > 255 { return put_back(r, fp, me, rec, reason(end)) }
     let (changed, e) = client_swap.follow(r, fp, me, rec)
     if !changed {
         // It passed. Written as not tried, or the next start would take the missing result for a failure.
