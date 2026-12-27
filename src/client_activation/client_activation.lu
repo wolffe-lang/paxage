@@ -42,7 +42,7 @@ pub fn choice(rec: client_record.Record, new: client_swap.New, request: str) -> 
     if request == "exact" { return "place" }
     if new.sha256 == rec.failed_sha { return "failed" }
     let active = if version.valid(rec.active) { rec.active } else { "{rec.active}-0" }
-    if version.compare(new.version, active) < 0 { return "older" }
+    if version.compare(new.version, active) < -1 { return "older" }
     "place"
 }
 
