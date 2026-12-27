@@ -330,6 +330,12 @@ pub fn back(r: walk.Root, fp: failpoint.Fail, me: Owner, rec: client_record.Reco
     replace(r, fp, me, RECOVERY_DIR, BIN, "", want, "client:back")
 }
 
+/// The recovery copy, which is the accepted client, takes the place of a client that is missing or that no record knows.
+pub fn mend(r: walk.Root, fp: failpoint.Fail, me: Owner, rec: client_record.Record) -> (bool, str) {
+    let want = Copies { client: copies(r, me).client, recovery: rec.active_sha }
+    replace(r, fp, me, RECOVERY_DIR, BIN, "", want, "client:mended")
+}
+
 /// Take back what prepare() did. The record goes back to one without a trial; if even that fails, the next recovery pass
 /// finds a trial that never began and forgets it.
 pub fn give_up(r: walk.Root, rec: client_record.Record) {

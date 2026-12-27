@@ -55,6 +55,7 @@ pub fn before(
         return Next { trial: true, rec: next, line: "" }
     }
     if what == "restore" { return settled(rec, put_back(r, fp, me, rec, "no-result")) }
+    if what == "repair" { return settled(rec, mended(r, fp, me, rec)) }
     if what == "record-failed" {
         let e = client_swap.write(r, fp, client_record.rejected(rec, "no-result"))
         if e != "" { return settled(rec, "warning: client-record: {e}") }
@@ -80,6 +81,28 @@ pub fn before(
         rec,
         "warning: client-{what}: the client, the recovery copy and their record do not fit together; nothing was changed",
     )
+}
+
+/// The client is missing or damaged, and the recovery copy is the accepted one: it puts itself there.
+fn mended(
+    r: walk.Root,
+    fp: failpoint.Fail,
+    me: client_swap.Owner,
+    rec: client_record.Record,
+) -> str {
+    let (changed, e) = client_swap.mend(r, fp, me, rec)
+    if !changed { return "warning: client-not-back: {e}; the next start tries again" }
+    if e != "" { return "warning: client-back: {e}; the next start settles it" }
+    if rec.trial != "" {
+        let next = if rec.attempt == 0 {
+            client_record.cleared(rec)
+        } else {
+            client_record.rejected(rec, "no-result")
+        }
+        let w = client_swap.write(r, fp, next)
+        if w != "" { return "warning: client-record: {w}; the next start settles it" }
+    }
+    "client: bin/pxg was missing or damaged; {rec.active} is back from the recovery copy"
 }
 
 fn put_back(
