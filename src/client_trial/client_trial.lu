@@ -1,4 +1,7 @@
-//! What the recovery copy does at a start about a client that is being replaced. Not there yet.
+//! What the recovery copy does at a start about a client that is being replaced: it settles what a cut left open, lets the
+//! new client show that it can do the recovery copy's work, and then follows it or puts itself back as the client. It is the
+//! old, accepted program that decides, and nothing here can stop the system from starting: whatever goes wrong with the
+//! new client, a whole and accepted one is in both places or comes back.
 
 use walk
 use failpoint
@@ -6,27 +9,122 @@ use client_record
 use client_swap
 use start
 
-/// What the first look came to.
+/// What the first look came to. trial: the new client is to be started now, and `rec` is the record as it is written.
 pub struct Next { trial: bool, rec: client_record.Record, line: str }
 
-/// Settle what is written and what is there, or begin the trial.
-pub fn before(
-    _r: walk.Root,
-    _fp: failpoint.Fail,
-    _me: client_swap.Owner,
-    _release: str,
-    _here: bool,
-) -> Next {
-    Next { trial: false, rec: client_record.parse(List[byte]()), line: "not there yet" }
+fn settled(rec: client_record.Record, line: str) -> Next {
+    Next { trial: false, rec: copy rec, line }
 }
 
-/// The trial has ended.
-pub fn after(
-    _r: walk.Root,
-    _fp: failpoint.Fail,
-    _me: client_swap.Owner,
-    _rec: client_record.Record,
-    _end: start.Ended,
+/// Why a trial failed, as the record keeps it: `exit-3`, `signal-9`, `time`, or why it could not be started.
+pub fn reason(end: start.Ended) -> str {
+    if end.error != "" { return end.error }
+    if end.status < 0 { return "signal-{0 - end.status}" }
+    "exit-{end.status}"
+}
+
+/// Settle what is written and what is there, or begin the trial by writing that it began. here: this is the system's own
+/// start; a disk that is only mounted has its programs judged by their digests, and none of them is ever started.
+/// release: this program's own.
+pub fn before(
+    r: walk.Root,
+    fp: failpoint.Fail,
+    me: client_swap.Owner,
+    release: str,
+    here: bool,
+) -> Next {
+    let now = client_swap.copies(r, me)
+    let rec = client_swap.read(r, me)
+    let what = client_record.decide(rec, now.client, now.recovery)
+    if what == "none" { return settled(rec, "") }
+    if what == "clear" {
+        let e = client_swap.write(r, fp, client_record.cleared(rec))
+        if e != "" { return settled(rec, "warning: client-record: {e}") }
+        return settled(rec, "client: {rec.trial} was not put in place; {rec.active} stays")
+    }
+    if what == "trial" {
+        if !here {
+            return settled(
+                rec,
+                "client: {rec.trial} is on trial; it is tried when that system starts",
+            )
+        }
+        let next = client_record.started(rec)
+        let e = client_swap.write(r, fp, next)
+        if e != "" { return settled(rec, "warning: client-trial: it was not started: {e}") }
+        return Next { trial: true, rec: next, line: "" }
+    }
+    if what == "restore" { return settled(rec, put_back(r, fp, me, rec, "no-result")) }
+    if what == "record-failed" {
+        let e = client_swap.write(r, fp, client_record.rejected(rec, "no-result"))
+        if e != "" { return settled(rec, "warning: client-record: {e}") }
+        return settled(
+            rec,
+            "client: {rec.trial} failed its trial (no-result); {rec.active} is back",
+        )
+    }
+    if what == "accept" {
+        let e = client_swap.write(r, fp, client_record.accepted(rec))
+        if e != "" { return settled(rec, "warning: client-record: {e}") }
+        return settled(rec, "client: {rec.trial} passed its trial and is the recovery copy too")
+    }
+    if what == "adopt" {
+        // Both copies were replaced by hand or by an image. This program is one of them, so it knows their release.
+        if here {
+            let e = client_swap.write(r, fp, client_record.adopted(release, now.client))
+            if e != "" { return settled(rec, "warning: client-record: {e}") }
+        }
+        return settled(rec, "")
+    }
+    settled(
+        rec,
+        "warning: client-{what}: the client, the recovery copy and their record do not fit together; nothing was changed",
+    )
+}
+
+fn put_back(
+    r: walk.Root,
+    fp: failpoint.Fail,
+    me: client_swap.Owner,
+    rec: client_record.Record,
+    why: str,
 ) -> str {
-    "not there yet"
+    let (changed, e) = client_swap.back(r, fp, me, rec)
+    if !changed { return "warning: client-not-back: {e}; the next start tries again" }
+    if e != "" { return "warning: client-back: {e}; the next start settles it" }
+    let w = client_swap.write(r, fp, client_record.rejected(rec, why))
+    if w != "" { return "warning: client-record: {w}; the next start settles it" }
+    "client: {rec.trial} failed its trial ({why}); {rec.active} is back"
+}
+
+/// The trial has ended. rec is the record as it was when it began: if anything is not as it was then, nothing is changed.
+pub fn after(
+    r: walk.Root,
+    fp: failpoint.Fail,
+    me: client_swap.Owner,
+    rec: client_record.Record,
+    end: start.Ended,
+) -> str {
+    let now = client_swap.copies(r, me)
+    let held = client_swap.read(r, me)
+    if held.error != "" ||
+        client_record.render(held) != client_record.render(rec) ||
+        client_record.decide(held, now.client, now.recovery) != "restore" {
+        return "warning: client-changed: a copy or the record changed during the trial; nothing was changed"
+    }
+    if end.error != "" || end.status != 0 { return put_back(r, fp, me, rec, reason(end)) }
+    let (changed, e) = client_swap.follow(r, fp, me, rec)
+    if !changed {
+        // It passed. Written as not tried, or the next start would take the missing result for a failure.
+        let _again = client_swap.write(
+            r,
+            failpoint.none(),
+            client_record.opened(client_record.cleared(rec), rec.trial, rec.trial_sha),
+        )
+        return "warning: client-not-followed: {e}; the next start tries again"
+    }
+    if e != "" { return "warning: client-followed: {e}; the next start settles it" }
+    let w = client_swap.write(r, fp, client_record.accepted(rec))
+    if w != "" { return "warning: client-record: {w}; the next start settles it" }
+    "client: {rec.trial} passed its trial and is the recovery copy too"
 }
