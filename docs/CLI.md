@@ -40,10 +40,14 @@ packages from being changed (C14); 2 usage; 3 proven
 unsatisfiable snapshot; 4 budget exceeded (search incomplete); 5 independent
 checker disagreement; 6 refused verb (`sync`); 7 another program holds one of the root's
 locks (TRANSACTIONS X4, X13), and never anything else; 8 a transaction is pending and only `rescue` may act; 9 a rescue refusal (a
-state rescue does not understand); 10 the work is done, and the kernel it replaced could
+state rescue does not understand, or a new client on trial that could not be stopped); 10 the work is done, and the kernel it replaced could
 not be kept for `rescue` (`kernel-not-kept`, TRANSACTIONS X6); 11 the package `pxg` is installed, and its
 client was not put in place (TRANSACTIONS X14). Errors go to stderr and successful data to
 stdout. No hidden transport, eval or promotion verb.
+
+A client that is older than the present one, or that failed its trial before, is not taken by itself. The package is
+installed, the present client stays, and the exit is 0. A line on stdout says so and how to ask for that version by name:
+`install pxg=VERSION`.
 
 ## C3 — Boundaries and fixtures
 
@@ -533,3 +537,12 @@ A failed check prints `check NAME failed` in its place, then `self-test-failed: 
 any check. Anything else on the command line is a usage error, exit 2.
 
 A client from before this section has no `self-test`: the verb is unknown to it, exit 2.
+
+## C20 — trial
+
+`trial --root /`
+
+What a client on trial does at a system's start ([Transactions](TRANSACTIONS.md) X14). The recovery copy runs it, and nobody has to
+type it. It reads everything `rescue` would need, under the same locks, and writes nothing. Exit 0 and no output say that it can
+do that work. 7 is a lock, 8 is work that waits for `rescue`, and 1 is everything else, with the refusal `rescue` would give. It is
+refused `live-root-unsupported` outside a system's start and `client-trial` for a directory.

@@ -714,9 +714,6 @@ processes, but not PAX's tools.
 
 ## X14 — The client's own replacement
 
-**This is half of a feature.** A new client can be put in place, and nothing here tries or accepts it yet. A release must not
-be made from a source tree that has only this half: a system would stay on trial.
-
 The package `pxg` owns one ordinary file, `usr/lib/paxage/pxg`. No package owns the client itself, `bin/pxg`, or the
 recovery copy, `usr/lib/pax-recovery/pxg`: X1's protected paths are the same for `pxg` as for every package. After an
 `install` or `upgrade` has done its own work, the client may copy that file over `bin/pxg`. It does so only when all of
@@ -764,8 +761,40 @@ is 11 with the reason:
 | `client-record` | the two copies and the record do not fit together |
 | `client-not-placed` | a step failed, or something moved before the last one |
 
+**The trial.** At the next start, or after `exit` and `retry` at the maintenance prompt, PAX runs the recovery copy, which is
+still the old client. After it has recovered whatever else was open, it writes `attempt 1`, lets go of the locks and runs
+`/bin/pxg trial --root /`. The new client then does everything that `rescue` needs, short of writing: PAX's phase, the lock, the
+proof of the disk, the journal, the current generation and each installed manifest. It has 60 seconds. PAX's init stops the whole
+recovery after 300, so a client that hangs has to be stopped well before.
+
+- **It ends with 0:** the recovery copy takes the locks again, looks at both copies and the record again, and replaces itself with
+  the new client, by a whole copy and one rename. It says `client: V passed its trial and is the recovery copy too`.
+- **It ends in any other way,** or not at all: the recovery copy puts itself back as `bin/pxg`, writes down why, and says
+  `client: V failed its trial (REASON); U is back`. The package stays installed. The same client is not tried again unless it is
+  asked for by its version.
+
+**A failed trial never keeps the system from starting.** `rescue` exits as it would have without it. There are two exceptions: a
+client that could not be stopped exits 9, `client-trial`, because two programs may never write at once; and a lock that somebody else
+took meanwhile exits 7. A trial that was begun and left no result, after a power cut, counts as failed at the next start.
+
+What a start finds, and does:
+
+| `bin/pxg` | Recovery copy | Record | Then |
+|---|---|---|---|
+| accepted | accepted | nothing open | nothing |
+| accepted | accepted | on trial, attempt 0 | the replacement was cut before the rename: it is forgotten |
+| new | accepted | on trial, attempt 0 | the trial |
+| new | accepted | on trial, attempt 1 | the trial left no result: the old client is put back |
+| accepted | accepted | on trial, attempt 1 | it was put back, and that is written down |
+| new | new | on trial, attempt 1 | it was followed, and that is written down |
+| one program, not named in the record | the same | any | replaced by hand or by an image: it becomes the accepted one |
+| anything else | | | `client-repair` or `client-unpaired`: a warning, and nothing is changed |
+
+Without a record nothing of this happens. A disk that is mounted and not running is judged by the digests alone; none of its
+programs is ever started, and an open trial waits for that system's own start.
+
 A record that a later client wrote refuses changes with `client-record-version` (exit 1): only that client may judge it.
 
-**What the client runs.** Only the module `start` starts another program, and only
-`/usr/lib/paxage/pxg self-test --expect RELEASE`: a fixed path and fixed arguments, no shell, no search path, an empty
-environment and an empty input. No package, repository, option or setting names a program or an argument.
+**What the client runs.** Only the module `start` starts, waits for or stops another program, and only these two:
+`/usr/lib/paxage/pxg self-test --expect RELEASE` and `/bin/pxg trial --root /`. The paths and the arguments are fixed. There is
+no shell, no search path, an empty environment and an empty input. No package, repository, option or setting names a program or an argument.
