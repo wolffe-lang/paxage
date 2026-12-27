@@ -27,3 +27,5 @@ rm -rf "$PAXAGE_ROOT/src/.lu-cache"
 "$WOLF" build --deny-warnings src/index_probe.lu -o target/bin/index-probe
 rm -rf "$PAXAGE_ROOT/src/.lu-cache"
 "$WOLF" build --deny-warnings src/tree_probe.lu -o target/bin/tree-probe
+rm -rf "$PAXAGE_ROOT/src/.lu-cache"
+"$WOLF" build --deny-warnings src/plans_probe.lu -o target/bin/plans-probe

@@ -29,11 +29,13 @@ step runtime-witness bash tools/check-runtime-witness
 step unit tools/check-test
 step package-index-client python3 -I tools/check-package-index-client
 step package-index-writer python3 -I tools/check-package-index-writer
+step package-index-plans python3 -I tools/check-package-index-plans
 step tls-module tools/check-tls-module
 step cli tools/check-e2e
 step ceremony python3 -I tools/check-ceremony
 step openssl-ceremony python3 -I tools/check-openssl-ceremony
 step package-index-publish python3 -I tools/check-package-index-publish
+step package-index-root python3 -I tools/check-package-index-root
 step publisher python3 -I tools/check-publisher
 step commit-failpoint python3 -I tools/check-commit-failpoint
 step index python3 -I tools/check-index
