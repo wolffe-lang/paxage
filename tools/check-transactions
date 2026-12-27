@@ -3780,6 +3780,14 @@ def tried(body):
     return new_client('9.9.9-1', 'if [ "$1" = trial ]; then\n' + body + 'fi\n' + ''.join(f"echo '{x}'\n" for x in said))
 
 
+def another(r, body):
+    """The client that is tried, with this body: the fixture is built again under the same version."""
+    r.repo.built.pop(('pxg', '9.9.9-1'), None)
+    for kind in ('src', 'pack'):
+        shutil.rmtree(r.repo.work / f'packages/{kind}-pxg-9.9.9-1', ignore_errors=True)
+    r.repo.publish(universe() + [tried(body)])
+
+
 @row('client-trial')
 def client_trial(r):
     # At the next start the recovery copy lets the new client show what it can do, with the locks let go, and then follows it
@@ -3793,10 +3801,7 @@ def client_trial(r):
     quiet = 'rescue: nothing to do\n'
 
     def on_trial(label, body):
-        r.repo.built.pop(('pxg', '9.9.9-1'), None)
-        for kind in ('src', 'pack'):
-            shutil.rmtree(r.repo.work / f'packages/{kind}-pxg-9.9.9-1', ignore_errors=True)
-        r.repo.publish(universe() + [tried(body)])
+        another(r, body)
         root = r.copy(base, f'client-trial-{label}')
         ok(running('install', root, 'pxg', place=enrolled), f'client-trial-{label}-placed')
         return root
@@ -3899,6 +3904,185 @@ def client_trial_verb(r):
     path.write_bytes(path.read_bytes()[:-20])
     p = running('trial', root, place=starting)
     check(p.returncode == 1 and p.stderr.startswith('paxage: '), 'client-trial-verb-damaged', describe(p))
+
+
+def status_client(root, place=LIVE):
+    """What status says of the client: its exit, its line and its JSON value."""
+    p, j = running('status', root, place=place), running('status', root, '--json', place=place)
+    said = [x for x in p.stdout.splitlines() if x.startswith('client')]
+    return p.returncode, said, json.loads(j.stdout)['client'] if j.stdout else j.stderr, j.returncode
+
+
+@row('client-status')
+def client_status(r):
+    # status names the accepted client and what became of a newer one, and exits 1 while that keeps packages from being changed.
+    # verify --unowned knows the two copies only while they are what the record says.
+    if not target_rows('client-status'):
+        return
+    lasting(r)
+    release = pxg('version').stdout.split()[1]
+    enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=2000'
+
+    def unowned(root):
+        p = running('verify', root, '--unowned')
+        return p.returncode, sorted(x.split()[-1] for x in p.stderr.splitlines() 
+                                    if x.startswith(('paxage: unowned bin', 'paxage: unowned usr/lib')))
+    try:
+        r.repo.publish(universe() + [new_client('9.9.6-1')])
+        base = bootable(r.ready('client-status', 'alpha'))
+        with Each():
+            check(status_client(base) == (0, [], None, 0), 'client-status-never', f'{status_client(base)}')
+            # A directory nothing accounts for is one line.
+            check(unowned(base) == (1, ['bin', 'usr/lib']), 'client-unowned-never', f'{unowned(base)}')
+        with Each():
+            root = r.copy(base, 'client-status-differ')
+            put(root / RECOVERY, b'another client\n', 0o755)
+            code, said, _, also = status_client(root)
+            check((code, also) == (1, 1) and said == ['client: bin/pxg and the recovery copy differ, and no record says why'], 'client-status-differ', f'{code} {said}')
+        with Each():
+            root = r.copy(base, 'client-status-trial')
+            ok(running('install', root, 'pxg', place=enrolled), 'client-status-setup')
+            want = {'state': 'trial', 'active': release, 'trial': '9.9.6-1', 'failed': '', 'reason': ''}
+            seen = status_client(root)
+            check(seen == (1, [f'client {release}; 9.9.6-1 is on trial: exit, then retry, or restart'], want, 1), 'client-status-trial', f'{seen}')
+            check(unowned(root)[1] == [], 'client-unowned-trial', f'{unowned(root)}')
+            ok(running('rescue', root, place=starting), 'client-status-start')
+            seen = status_client(root)
+            check(seen[:2] == (0, ['client 9.9.6-1']) and seen[3] == 0, 'client-status-accepted', f'{seen}')
+            check(unowned(root)[1] == [], 'client-unowned-accepted', f'{unowned(root)}')
+            put(root / CLIENT, b'damaged\n', 0o755)
+            seen = status_client(root)
+            check(seen[:2] == (1, ['client 9.9.6-1; bin/pxg is missing or damaged, and the next start puts it back']), 'client-status-damaged', f'{seen}')
+            check(unowned(root) == (1, ['bin']), 'client-unowned-damaged', f'{unowned(root)}')
+            # A damaged client keeps nothing from starting: the recovery copy puts itself there, and says so once.
+            p = running('rescue', root, place=starting)
+            c, h, _, _ = swapped(root)
+            check(p.returncode == 0 and p.stdout.endswith('client: bin/pxg was missing or damaged; 9.9.6-1 is back from the recovery copy\n') and c == h,
+                  'client-repair', describe(p))
+            p = running('rescue', root, place=starting)
+            check(p.returncode == 0 and p.stdout == 'rescue: nothing to do\n', 'client-repair-then-quiet', describe(p))
+            ok(running('install', root, 'lone', place=enrolled), 'client-repair-then-install')
+        with Each():
+            root = r.copy(base, 'client-repair-mounted')
+            ok(running('install', root, 'pxg', place=enrolled), 'client-repair-mounted-setup')
+            (root / CLIENT).unlink()
+            p = verb('rescue', root, place=RECORDED)
+            c, h, _, record = swapped(root)
+            check(p.returncode == 0 and c == h and record[2] == 'trial -', 'client-repair-mounted', describe(p))
+        with Each():
+            root = r.copy(base, 'client-status-failed')
+            another(r, 'exit 3\n')
+            ok(running('install', root, 'pxg', place=enrolled), 'client-status-failed-setup')
+            ok(running('rescue', root, place=starting), 'client-status-failed-start')
+            want = {'state': 'none', 'active': release, 'trial': '', 'failed': '9.9.9-1', 'reason': 'exit-3'}
+            seen = status_client(root)
+            check(seen == (0, [f'client {release}; 9.9.9-1 failed its trial: exit-3'], want, 0), 'client-status-failed', f'{seen}')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('client-back')
+def client_back(r):
+    # Back to an older client by its name, through the same trial, and forward again. Nothing goes back by itself.
+    if not target_rows('client-back'):
+        return
+    lasting(r)
+    enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=2000'
+    try:
+        r.repo.publish(universe() + [new_client('9.9.5-1')])
+        root = bootable(r.ready('client-back', 'alpha'))
+        ok(running('install', root, 'pxg', place=enrolled), 'client-back-first')
+        ok(running('rescue', root, place=starting), 'client-back-first-start')
+        first = swapped(root)[0]
+        r.repo.publish(universe() + [new_client('9.9.5-1'), new_client('9.9.6-1')])
+        ok(running('upgrade', root, 'pxg', place=enrolled), 'client-back-upgrade')
+        ok(running('rescue', root, place=starting), 'client-back-upgrade-start')
+        second, _, _, record = swapped(root)
+        check(second != first and record[1] == f'active 9.9.6-1 {second}', 'client-back-upgraded', f'{record}')
+        ok(running('install', root, 'lone', place=enrolled), 'client-back-other')
+        check(swapped(root)[:2] == (second, second), 'client-back-not-by-itself')
+        p = running('install', root, 'pxg=9.9.5-1', place=enrolled)
+        c, h, _, record = swapped(root)
+        check(p.returncode == 0 and (c, h) == (first, second) and record[2] == f'trial 9.9.5-1 {first}', 'client-back-by-name', describe(p))
+        ok(running('rescue', root, place=starting), 'client-back-start')
+        c, h, _, record = swapped(root)
+        check(c == h == first and record[1] == f'active 9.9.5-1 {first}', 'client-back-accepted', f'{record}')
+        ok(running('verify', root), 'client-back-verify', last='verify ok')
+        ok(running('install', root, 'gamma', place=enrolled), 'client-back-then-install')
+        check(swapped(root)[:2] == (first, first), 'client-back-stays')
+    finally:
+        r.repo.publish(universe())
+
+
+@row('client-trial-busy')
+def client_trial_busy(r):
+    # Another program takes the update lock while the client is on trial: rescue says so, exit 7, and changes neither copy.
+    # The trial has no result then, so the next start puts the old client back.
+    if not target_rows('client-trial-busy'):
+        return
+    lasting(r)
+    enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=20000'
+    try:
+        held = f'exec 9< "$(/bin/cat {WORK}/trial-root)/{UPDATE}/lock"\n/usr/bin/flock -x 9\n/bin/sleep 3 &\nexit 0\n'
+        another(r, held)
+        root = bootable(r.ready('client-trial-busy', 'alpha'))
+        (WORK / 'trial-root').write_text(str(root))
+        old = swapped(root)[0]
+        ok(running('install', root, 'pxg', place=enrolled), 'client-trial-busy-setup')
+        new = swapped(root)[0]
+        # The holder has rescue's output too, so this returns when the lock is free again.
+        p = running('rescue', root, place=starting)
+        c, h, _, record = swapped(root)
+        check(p.returncode == 7 and 'locked: target lock' in p.stderr and (c, h) == (new, old) and record[3] == 'attempt 1', 'client-trial-busy', describe(p))
+        p = running('rescue', root, place=starting)
+        c, h, _, record = swapped(root)
+        check(p.returncode == 0 and c == h == old and record[4].endswith(' no-result'), 'client-trial-busy-next', describe(p))
+    finally:
+        r.repo.publish(universe())
+
+
+@row('client-full')
+def client_full(r):
+    # A disk with no room for another copy: neither copy is touched, the system starts, and the next start with room finishes.
+    if not target_rows('client-full'):
+        return
+    if not can_mount():
+        print('  skipped client-full: needs root on Linux with mount(8); the sudo and guest takes run it', flush=True)
+        return
+    lasting(r)
+    enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=20000'
+    big = '# ' + 'x' * 400000 + '\n'
+    try:
+        for label, body, line in (('follow', big + 'exit 0\n', 'warning: client-not-followed: '), ('back', 'exit 3\n', 'warning: client-not-back: ')):
+            with Each():
+                another(r, body)
+                base = bootable(r.ready(f'client-full-{label}-base', 'alpha'))
+                for path in (CLIENT, RECOVERY):
+                    put(base / path, b'the client\n' + b'y' * 400000, 0o755)
+                ok(running('install', base, 'pxg', place=enrolled), f'client-full-{label}-setup')
+                disk = WORK / f'full-{label}'
+                disk.mkdir()
+                with Mounted(disk):
+                    root = disk / 'root'
+                    clone(base, root)
+                    before = swapped(root)[:2]
+                    fill = disk / 'fill'
+                    with open(fill, 'wb', buffering=0) as f:
+                        try:
+                            while True:
+                                f.write(b'\0' * 65536)
+                        except OSError:
+                            pass
+                    os.truncate(fill, max(0, fill.stat().st_size - 131072))
+                    p = running('rescue', root, place=starting)
+                    check(p.returncode == 0 and line in p.stderr and swapped(root)[:2] == before, f'client-full-{label}', describe(p))
+                    fill.unlink()
+                    p = running('rescue', root, place=starting)
+                    c, h, _, record = swapped(root)
+                    want = before[0] if label == 'follow' else before[1]
+                    check(p.returncode == 0 and c == h == want and record[2] == 'trial -', f'client-full-{label}-next', describe(p))
+    finally:
+        r.repo.publish(universe())
 
 
 @row('evidence-kernel-lost')
