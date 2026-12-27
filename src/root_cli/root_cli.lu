@@ -1786,8 +1786,7 @@ fn settle(o: Open, c: txn.Ctx, generation: int, line: str, note: str) -> int {
     eprint("paxage: {note}")
     // Read before the end lets go of the root.
     let code = gate.exit_not_kept(c.root)
-    let end = rescued(o, c)
-    if end == 0 then code else end
+    finish_open(o, code, "")
 }
 
 /// The end of every rescue that leaves nothing to recover. An installed system without a record of its package set-up
