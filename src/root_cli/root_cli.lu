@@ -733,7 +733,7 @@ struct Universe {
 fn indexed(u: Universe) -> bool { u.top.height > 0 }
 
 /// What a list with an index of a later format still gives: the client itself, from the plain list (TRUST T25).
-fn only_client(u: Universe) -> bool { u.top.error == "index-later" }
+fn only_client(u: Universe) -> bool { u.top.error == "index-never" }
 
 /// The search nodes a plan may take unless --budget says otherwise. It bounds time, not a count of packages: a search
 /// this long takes seconds, and some requests would take for ever without a bound.
