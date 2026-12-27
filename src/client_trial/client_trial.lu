@@ -139,11 +139,7 @@ pub fn after(
     let (changed, e) = client_swap.follow(r, fp, me, rec)
     if !changed {
         // It passed. Written as not tried, or the next start would take the missing result for a failure.
-        let _again = client_swap.write(
-            r,
-            failpoint.none(),
-            client_record.opened(client_record.cleared(rec), rec.trial, rec.trial_sha),
-        )
+        let _again = client_swap.write(r, failpoint.none(), copy rec)
         return "warning: client-not-followed: {e}; the next start tries again"
     }
     if e != "" { return "warning: client-followed: {e}; the next start settles it" }
