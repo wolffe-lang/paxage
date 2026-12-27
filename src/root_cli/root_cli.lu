@@ -880,6 +880,11 @@ fn resolve(
         (mut s.packages).push(copy o.pkgs[i].model)
     }
     for p in o.pkgs { (mut s.installed).push(model.id(p.model)) }
+    if s.packages.len > 64 {
+        out.code = 1
+        out.error = "snapshot-limit"
+        return out
+    }
     let plan = solver.resolve(s, wants)
     if plan.status == "unsatisfiable" {
         out.code = 3
