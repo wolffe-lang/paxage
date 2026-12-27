@@ -3753,7 +3753,7 @@ def client_activation(r):
             check(p.returncode == 0 and 'stays; pxg 0.2.5-1 is older. To go back to it: install pxg=0.2.5-1' in p.stdout and swapped(root)[0] == old, 'client-older-stays', describe(p))
             p = go(root, 'install', 'pxg=0.2.5-1')
             check(p.returncode == 11 and 'client-no-trial 0.2.5-1' in p.stderr and swapped(root)[0] == old, 'client-older-by-version', describe(p))
-        # A cut at every step: both copies are whole, rescue goes through, and the same command finishes, or the trial is open.
+        # A cut at every step: both copies are whole, rescue goes through, and the same command finishes.
         r.repo.publish(universe() + [new_client('9.9.9-1')])
         for point in CLIENT_POINTS:
             with Each():
@@ -3766,8 +3766,9 @@ def client_activation(r):
                 left = [x for x in ('bin/.pxg-next', 'var/lib/paxage/client.new', 'var/lib/paxage/client.outgoing') if (root / x).exists()]
                 check(not left, f'client-cut-{point}-nothing-left', f'{left}')
                 p = go(root, 'install', 'pxg')
-                good = 'client-trial' in p.stderr and p.returncode == 1 if changed else p.stdout.endswith(on_trial + '\n') and p.returncode == 0
-                check(good and swapped(root)[0] == b, f'client-cut-{point}-again', describe(p))
+                # A client that was already in place was tried by that rescue, and the recovery copy followed it.
+                good = swapped(root)[1] == b if changed else p.stdout.endswith(on_trial + '\n')
+                check(p.returncode == 0 and good and swapped(root)[0] == b, f'client-cut-{point}-again', describe(p))
     finally:
         r.repo.publish(universe())
 
