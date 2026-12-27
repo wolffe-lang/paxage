@@ -42,28 +42,18 @@ fn want_fields(w: Want) -> str {
     "{w.kind}\t{w.mode}\t{w.uid}\t{w.gid}\t{w.length}\t{w.sha256}\t{w.target}"
 }
 
-// One list of bytes that grows. Adding each line to a text would copy all lines before it, and none of those copies is given
-// back until the command ends: memory would grow with the square of the operations (#233).
-fn append(mut out: List[byte], s: str) { for b in s.bytes() { (mut out).push(b) } }
-
 /// Canonical bytes of an intent, trailer included.
 pub fn render(i: Intent) -> List[byte] {
-    var out = List[byte]()
-    append(
-        mut out,
-        "paxage-intent\t1\ntransaction\t{i.transaction}\nfrom\t{i.from}\nto\t{i.to}\ndatabase\t{i.database}\nops\t{i.ops.len}\n",
-    )
+    var body = "paxage-intent\t1\ntransaction\t{i.transaction}\nfrom\t{i.from}\nto\t{i.to}\ndatabase\t{i.database}\nops\t{i.ops.len}\n"
     for op in i.ops {
         var backup = 0
         if op.backup { backup = 1 }
-        append(
-            mut out,
-            "op\t{op.index}\t{op.action}\t{op.path}\t{want_fields(op.old)}\t{want_fields(op.new)}\t{backup}\n",
-        )
+        body += "op\t{op.index}\t{op.action}\t{op.path}\t{want_fields(op.old)}\t{want_fields(op.new)}\t{backup}\n"
     }
-    let hash = sha2.to_hex(sha2.sum256(out))
-    append(mut out, "end\t{hash}\n")
-    out
+    let bytes = body.bytes()
+    let hash = sha2.to_hex(sha2.sum256(bytes))
+    let full = body + "end\t{hash}\n"
+    full.bytes()
 }
 
 fn want_at(f: List[str], at: int) -> Want {
