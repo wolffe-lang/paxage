@@ -2265,7 +2265,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     if !next.trial { return done }
     // The new client takes the real locks itself, so they are let go for as long as it runs.
     let end = start.trial(at, place.wait)
-    if end.error == "still-running" {
+    if end.error == "never" {
         eprint(
             "paxage: client-trial: {next.rec.trial} could not be stopped, and two programs may never write at once",
         )
