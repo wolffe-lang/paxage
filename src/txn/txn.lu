@@ -1433,7 +1433,7 @@ fn cleanup(c: Ctx, t: str, prefix: str) -> str {
     } else {
         // The backup is the only other copy of a replaced kernel: keep it as the reserve first.
         let (kept, lost, kept_error) = keep_reserve(c, t)
-        if lost != "" { note = "kernel-not-kept: {lost}" }
+        if lost != "" { note = "" }
         var e = step(c, "{prefix}cleanup:reserve", "", kept_error)
         if e == "" && kept != "" { e = prune_reserve(c, kept) }
         e = step(c, "{prefix}cleanup:reserve-prune", "", e)
