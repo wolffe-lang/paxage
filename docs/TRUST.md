@@ -457,8 +457,8 @@ transaction opens.
 
 ## T22 — Package index
 
-No command of the client reads an index yet. `tools/generate-package-index` is written
-from T22 and T23 alone, to check a client against.
+`install`, `upgrade` and `versions` read the index when the list has one (T26).
+`tools/generate-package-index` is written from T22 and T23 alone, to check a client against.
 
 The targets list (T9) names every file of every version in one object, so it has a
 ceiling (T1) and a client must read all of it. An index has neither. It is a tree of
@@ -619,3 +619,38 @@ signed list; a newer client that comes back finds the index in that list and rem
 again. One case is lost: if the older client itself accepts a list that has lost its index,
 nothing on the root says any more that there was one, and the newer client will read that
 list without a refusal.
+
+## T26 — Choosing packages from an index
+
+When the accepted list has an index, `install` and `upgrade` choose from the index alone and
+the plain list is not looked at. They read what the search needs (SOLVER S2) and nothing else:
+
+- **Pages** on the way to a name asked for or required: its versions, newest first and a page
+  at a time, and who provides the name. For an installed package that a plan may drop, also who
+  replaces it. A page is checked as T22 says before anything in it is used, and refuses by the
+  names given there. Over the network it is kept in the cache under its hash; a page that is
+  kept is not fetched again.
+- **A manifest** when the search comes to its version. That of the newest version for each request,
+  and for each requirement of a manifest that was read, is fetched at once, because the search
+  most often comes to it; after eight versions of one name, several older ones are fetched together. It must have the length and hash, the
+  name, version, architecture, slot and build record that its entry gives (T9, T10), and must
+  not need a feature that the entry does not name (`index-manifest NAME VERSION`).
+- **The payload and the build record** of the versions in the plan.
+
+The plan, and a refusal, are those of the whole list, of which a client leaves out:
+
+- a version it cannot read. The entry says so, and its manifest is not fetched;
+- a version marked `withdrawn` or `removed`, unless the command line names exactly this version
+  (`NAME=VERSION`). Then `withdrawn NAME VERSION: REASON` is printed and the command goes on,
+  while a removed one refuses `version-removed NAME VERSION: REASON` before anything of it is
+  fetched. A dependency that needs exactly a marked version does not name it in this sense. An
+  installed version stays what it is, whatever its mark;
+- a version older than the installed one, unless the command line asks for it (CLI C13).
+
+Two things differ from a list that is read whole. A damaged or missing file refuses only when it
+is looked at. And an installed package is taken from the database: it is compared with the index
+only when its name is looked up.
+
+A list whose index has a later format is still good for one thing. `install pxg`, or `upgrade
+pxg` on a running system, chooses the client from the plain list; every other request refuses
+`index-later`, and says how to get the newer client.

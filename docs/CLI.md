@@ -19,6 +19,7 @@ Diagnostics start `paxage:` regardless of invocation name. Usage names both.
 - `repo`, `bootstrap`, `update`, `fetch`: C8–C11 below; test-only keys made in paxage, external signing through the draft and attach verbs, and `file://` and `https://` transport.
 - `init`, `status`, `verify`, `install`, `remove`, `upgrade`, `autoremove`, `rescue`: C12–C16,
   transactions over a synthetic root (docs/TRANSACTIONS.md).
+- `versions`: C19 below, what the repository lists of one package.
 - `trust reset`: C17 below, explicit replacement of a root's trust history from a caller-supplied pin.
 - `--help` / `help`: usage, exit 0; `--version` aliases version.
 
@@ -392,6 +393,13 @@ version of NAME that meets the request and none is installed, refuses
 `unsupported-feature NAME` (exit 1) and writes nothing in the root. For a newer
 schema, `needs feature F` reads `needs schema N`.
 
+From a list with an index (TRUST T26) the lines are the same, about fewer versions. `ignored`
+names the versions of a package the command looked up that are newer than the newest one it can
+read, and comes after the search. `withdrawn NAME VERSION: REASON` says that a version named on
+the command line is marked; after `unsatisfiable`, that a marked version was passed over
+(`removed NAME VERSION: REASON` likewise). A search that reads much says on stderr how far it is;
+it can be stopped, and nothing has been changed by then.
+
 Each prints its plan (`install`, `upgrade`, `remove`, `mark`, `residual`,
 `proposal`, `purge`, `pending` lines), then `VERB ok generation=N`, or `VERB ok
 nothing to do`. `--dry-run` prints the plan and writes nothing but trust and
@@ -525,3 +533,19 @@ and the error exits 1; the old directory is never restored or rewritten silently
 An interrupted staging operation can leave private `.trust-reset.N` directories
 or an empty reserved backup name. They are not accepted trust and are not selected
 as fallback state. Keep the named backup for inspection; reset does not delete it.
+
+## C19 — versions
+
+`versions --root DIR NAME [--tls-roots FILE] [--now UTC]` updates trust (C9) as an upgrade does,
+and prints every version of NAME that the repository lists for the root's architecture, newest
+first, one a line:
+
+    NAME VERSION [slot SLOT] [installed] [needs feature F] [withdrawn: REASON] [removed: REASON]
+
+`slot` is there when it is not the root's. `needs` says what this client lacks to read that
+version, as `ignored` does (C13). Any version without `needs` and `removed` can be installed by
+name, `install --root DIR NAME=VERSION`, now and later: no version ever leaves a list with an
+index (TRUST T24). It changes no package, but it renews the trust state and so needs what an
+upgrade needs: the same locks, and on a running system the same phase and the same repository.
+Where an upgrade is refused for one of these, `versions` is refused in the same words. A name the repository does not list refuses
+`not-listed NAME` (exit 1).

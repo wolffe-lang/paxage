@@ -28,8 +28,8 @@ Rejections: `bad-utf8`, `byte-limit` (1,048,576), `depth-limit` (32 containers),
 `expression`, `interpolation`, `comment`, `bad-escape`, `control-byte`, `syntax`,
 `trailing-data`. Unknown fields, not merely unknown mandatory ones, reject;
 there is no optional extension namespace in v1. `features` must be empty,
-otherwise `unsupported-feature`; the one exception is a manifest's `["setid"]`
-(F5.1). Hash the original input bytes, never a reprint.
+otherwise `unsupported-feature`; the one exception is a manifest, which may have `index`
+(F3) and `setid` (F5.1), in this order. Hash the original input bytes, never a reprint.
 The file reader stops at byte-limit+1 before parsing or allocation of more input.
 
 ## F3 — Manifest
@@ -37,7 +37,8 @@ The file reader stops at byte-limit+1 before parsing or allocation of more input
 A `manifest` has every field below, no others:
 
 - `schema: 1`, `features: []`, or `features: ["setid"]` for a package that ships a
-  set-ID program (F5.1);
+  set-ID program (F5.1). The feature `index` says that a client which cannot read a package
+  index (TRUST T22) is not to read this package either; it changes nothing else;
 - `name`, `version`, `arch`, `slot`, `license`: nonempty strings;
 - `sources`: nonempty list of `source { name, sha256, length }` (strings, lowercase
   64-hex SHA-256, nonnegative integer length); source names are logical references,
@@ -84,7 +85,8 @@ else in it is read. For the root's architecture, install and upgrade print
 `ignored NAME VERSION: needs feature F` (several features joined by commas) or
 `ignored NAME VERSION: needs schema N` on stdout, with NAME and VERSION from the signed
 target. Any other manifest that fails these rules still refuses the whole update,
-named by its target path. The features this client reads are `setid` (F5.1).
+named by its target path. The features this client reads are
+`index` (F3) and `setid` (F5.1).
 
 ## F4 — Dependency edges
 
