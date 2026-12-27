@@ -153,6 +153,12 @@ fn main() -> int {
     ) {
         ok = false
     }
+    var several = db.empty("x86_64", "default", "file:///x", "logical")
+    for name in ["a", "b\"", "c"] {
+        (mut several.baselines).push(db.Baseline { path: "etc/{name}", package: "p", sha256: "" })
+    }
+    let listed = "baselines: [baseline {{ path: \"etc/a\", package: \"p\", sha256: \"\" }}, baseline {{ path: \"etc/b\\\"\", package: \"p\", sha256: \"\" }}, baseline {{ path: \"etc/c\", package: \"p\", sha256: \"\" }}], residuals: [], proposals: []"
+    if !row(db.render(several).contains(listed), "X4-database-rows") { ok = false }
     var bad = copy g
     bad.ownership = "root"
     if !row(db.parse(db.render(bad).bytes()).error != "", "X4-database-ownership-refused") {
