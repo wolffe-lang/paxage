@@ -266,7 +266,7 @@ outside caller-named state/cache directories.
 Each generation directory `g<N>` contains unprefixed role files and a small
 `state.json` header carrying hashes, rollback marks, the canonical repository
 path, the time floor and completed stage. The atomic `current` pointer binds
-that header by SHA-256. Sync every role file, the header, the generation
+that header by SHA-256. Once a package index was seen, the header also says so (T25). Sync every role file, the header, the generation
 and its parent before replacing `current`; then sync the parent again.
 Orphan generations and temporary pointers are never selected as authoritative.
 Readers recheck the header hash, role hashes, signatures and reference bindings.
@@ -595,3 +595,27 @@ Then every entry must be one this program writes the same way, or the draft refu
 The previous list is the one clients are given now, through the timestamp and the snapshot;
 when that chain cannot be read, a commit of a list refuses `commit-live`. A draft refuses a
 signed field it does not know, `list-field NAME`, because the next list would lose it.
+
+## T25 — What a client remembers of an index
+
+A client remembers that a repository had an index, and the most versions any list of it
+had. The header of the trust generation (T14) then has two more fields, `index_format`, the
+format of the last index seen, and `index_versions`. Without an index the header is as it
+always was. The two are judged when a targets list is accepted, after its signature:
+
+| The new list | What happens |
+|---|---|
+| has no index, and the repository had one | refused, `index-lost`. The list is not stored, so the next command refuses it again, until a list with an index comes |
+| has an index field that is not one (T22) | refused, `index-field` |
+| has an index of a later format | accepted; the count remembered does not change |
+| has fewer versions than were remembered | accepted. Each install and upgrade warns, `the list has N versions, and had M before`, until there are M again |
+
+Nothing makes a client forget these two but `trust reset` (CLI C17), which starts a new
+history. A change of keys does not.
+
+**Going back to a client before this one.** paxage 0.5.1 and earlier read a root that has the
+two fields, and work on it. They drop the fields when they next write, and keep the whole
+signed list; a newer client that comes back finds the index in that list and remembers it
+again. One case is lost: if the older client itself accepts a list that has lost its index,
+nothing on the root says any more that there was one, and the newer client will read that
+list without a refusal.
