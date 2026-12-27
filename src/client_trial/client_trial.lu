@@ -93,7 +93,7 @@ fn mended(
     let (changed, e) = client_swap.mend(r, fp, me, rec)
     if !changed { return "warning: client-not-back: {e}; the next start tries again" }
     if e != "" { return "warning: client-back: {e}; the next start settles it" }
-    if rec.trial != "" {
+    if rec.trial != "" && rec.attempt > 1 {
         let next = if rec.attempt == 0 {
             client_record.cleared(rec)
         } else {
