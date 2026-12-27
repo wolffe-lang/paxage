@@ -8,6 +8,7 @@ use live as gate
 use admission
 use client_activation as activation
 use client_path
+use client_record
 use client_swap
 use client_trial
 use reserved
@@ -1616,6 +1617,8 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     var code = 0
     if waiting != "" { code = 1 }
     if damaged(c) { warn_damaged(); code = 1 }
+    let (what, refusal, client) = gate.client(c.root)
+    if refusal != "" { code = 1 }
     release(o)
     if opts.as_json {
         var s = "{{\"generation\":{g.generation},\"pending\":{quote(waiting)},\"ownership\":{quote(g.ownership)},\"packages\":["
@@ -1646,11 +1649,18 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
             if i > 0 { s += "," }
             s += "{{\"kind\":{quote(a.kind)},\"name\":{quote(a.name)},\"package\":{quote(a.package)}}}"
         }
-        print(s + "]}}")
+        s += "],\"client\":"
+        if what == "" {
+            s += "null"
+        } else {
+            s += "{{\"state\":{quote(what)},\"active\":{quote(client.active)},\"trial\":{quote(client.trial)},\"failed\":{quote(client.failed)},\"reason\":{quote(client.reason)}}}"
+        }
+        print(s + "}}")
         return code
     }
     print("generation {g.generation} ({g.ownership})")
     if waiting != "" { print("recovery-needed {waiting}") }
+    if what != "" { print(client_record.said(client, what)) }
     for p in g.packages { print("installed {p.name} {p.version} {p.reason}") }
     for r in g.residuals { print("residual {r.path} {r.package}") }
     for p in g.proposals { print("proposal {p.path} {p.package}") }
@@ -1785,6 +1795,11 @@ fn unowned_rules(o: Open, patterns: List[unowned.Pattern]) -> unowned.Rules {
             unowned.record(mut r, admission.path(), false)
         }
     }
+    // The client and its recovery copy belong to no package. They count as known while they are what the record says.
+    let (what, _refusal, _rec) = gate.client(o.c.root)
+    let known = if what == "" { "none" } else { client_record.known(what) }
+    if known == "both" { unowned.record(mut r, "bin/pxg", false) }
+    if known != "none" { unowned.record(mut r, "usr/lib/pax-recovery/pxg", false) }
     r
 }
 
