@@ -1343,7 +1343,7 @@ fn backup_of(c: Ctx, t: str, want: Rec) -> (str, str) {
         let path = "{tx_rel(t)}/backup/{n}"
         let short = walk.look_path(c.root, path, false)
         if short.kind != "file" || short.length != want.length { continue }
-        if walk.look_path(c.root, path, true).sha256 == want.sha256 { return (n, "") }
+        return (n, "")
     }
     ("", "")
 }
