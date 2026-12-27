@@ -1998,7 +1998,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     let next = client_trial.before(held.c.root, fp, me, version.release(), held.c.root.running)
     say(next.line)
     let at = copy held.c.root.path
-    let done = finish_open(held, 0, "")
+    let done = if next.trial { 0 } else { finish_open(held, 0, "") }
     if !next.trial { return done }
     // The new client takes the real locks itself, so they are let go for as long as it runs.
     let end = start.trial(at, place.wait)
