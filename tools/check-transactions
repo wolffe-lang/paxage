@@ -474,6 +474,12 @@ def status(root):
     return said if p.returncode == int(said.get('pending') != '') else None
 
 
+def pending(root):
+    """The work that status names, or its whole answer when the exit code does not fit, so that the row asking fails by name."""
+    said = status(root)
+    return said['pending'] if said is not None else describe(pxg('status', '--root', root, '--json'))
+
+
 def installed(root):
     s = status(root) or {}
     return {pkg['name']: (pkg['version'], pkg['reason']) for pkg in s.get('packages', [])}
@@ -1962,7 +1968,8 @@ def kernel_unsettled_committed(r):
         p = pxg('rescue', '--root', root, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'commit-renamed:eio'})
         exactly(p, 'kernel-unsettled-committed', 9,
                 stderr=UNSETTLED.format('recovery-needed: t3 pending', f'commit-renamed: io; {FINISH}'))
-        check(status(root)['pending'] == 't3', 'kernel-unsettled-committed-evidence', json.dumps(status(root)))
+        said = pending(root)
+        check(said == 't3', 'kernel-unsettled-committed-evidence', said)
         settles(root, 'kernel-unsettled-committed', 'rescue: finished t3', want)
     finally:
         r.repo.publish(universe())
@@ -2048,7 +2055,8 @@ def kernel_unsettled_parent_sync(r):
         check(receipt.exists(), 'kernel-unsettled-parent-sync-injected', describe(p))
         exactly(p, 'kernel-unsettled-parent-sync', 9,
                 stderr=UNSETTLED.format('recovery-needed: t3 pending', f'dir-sync {path}: io'))
-        check(status(root)['pending'] == 't3', 'kernel-unsettled-parent-sync-evidence', json.dumps(status(root)))
+        said = pending(root)
+        check(said == 't3', 'kernel-unsettled-parent-sync-evidence', said)
         settles(root, 'kernel-unsettled-parent-sync', 'rescue: discarded t3', want)
     finally:
         r.repo.publish(universe())
@@ -2081,7 +2089,8 @@ def kernel_rolled_back_declines(r):
         before = tree_digest(root)
         p = pxg('rescue', '--root', root, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'generation:eio'})
         exactly(p, 'kernel-rolled-back-declines', 0, stdout=ROLLBACK_LINE.format('generation: io; rolled back'))
-        check(tree_digest(root) == before and status(root)['pending'] == '', 'kernel-rolled-back-declines-unchanged')
+        said = pending(root)
+        check(tree_digest(root) == before and said == '', 'kernel-rolled-back-declines-unchanged', said)
         settles(root, 'kernel-rolled-back-declines', RECONCILED, want)
     finally:
         r.repo.publish(universe())
@@ -2404,8 +2413,10 @@ def crash_matrix(r, verb):
         row_name = f'crash-{verb}-{name}'
         try:
             check(p.returncode == CRASH_EXIT, f'{row_name}-cut', describe(p))
-            pending = (status(root) or {}).get('pending', '')
-            if pending:
+            left = ','.join(sorted(os.listdir(root / 'var/lib/paxage/transactions')))
+            said = pending(root)
+            check(said == left, f'{row_name}-status', f'left {left!r}, status: {said}')
+            if left:
                 refused(run_verb(r.copy(root, 'probe'), 'install'), f'{row_name}-mutation-refused', 8,
                         'recovery-needed')
             recovered_twice(r, root, row_name, new if committed else old)
@@ -2500,8 +2511,8 @@ def rescue_entry(r):
     cut = [n for n in names if n.startswith('apply:') and n.count(':') == 1][-1]
     stuck = r.copy(root, 'rescue-stuck')
     run_verb(stuck, 'remove', binary=FPBIN, env={'PAXAGE_FAILPOINT': f'{cut}:crash'})
-    s = status(stuck) or {}
-    check(s.get('pending', '').startswith('t'), 'status-recovery-needed', json.dumps(s))
+    said = pending(stuck)
+    check(said == 't2', 'status-recovery-needed', said)
     refused(pxg('install', '--root', stuck, 'lone', '--now', NOW), 'mutation-refused-recovery-needed', 8,
             'recovery-needed')
     tampered = r.copy(stuck, 'rescue-tampered')
