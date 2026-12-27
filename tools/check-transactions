@@ -3805,7 +3805,7 @@ def client_trial(r):
         return running('rescue', root, place=starting, env=env)
     try:
         r.repo.publish(universe())
-        base = bootable(r.ready('client-trial', 'alpha'))
+        base = bootable(r.ready('client-trial', 'lone'))
         with Each():
             free = WORK / 'trial-lock'
             free.unlink(missing_ok=True)
@@ -3821,7 +3821,7 @@ def client_trial(r):
             p = start(root)
             check(p.returncode == 0 and p.stdout == quiet and p.stderr == '', 'client-trial-then-quiet', describe(p))
             check(not list((root / 'var/lib/paxage').glob('*.outgoing')), 'client-trial-then-tidy')
-            ok(running('install', root, 'lone', place=enrolled), 'client-trial-then-install', last='install ok generation=3')
+            ok(running('install', root, 'gamma', place=enrolled), 'client-trial-then-install', last='install ok generation=3')
         for label, body, why in (('exits', 'exit 3\n', 'exit-3'), ('hangs', 'exec /bin/sleep 30\n', 'time'), ('dies', 'kill -9 $$\n', 'signal-9')):
             with Each():
                 root = on_trial(label, body)
@@ -3832,7 +3832,7 @@ def client_trial(r):
                 check(c == h == old and record[2:] == ['trial -', 'attempt 0', f'failed 9.9.9-1 {b} {why}'], f'client-trial-{label}-both', f'{record}')
                 p = start(root)
                 check(p.returncode == 0 and p.stdout == quiet, f'client-trial-{label}-then-quiet', describe(p))
-                ok(running('install', root, 'lone', place=enrolled), f'client-trial-{label}-then-install', last='install ok generation=3')
+                ok(running('install', root, 'gamma', place=enrolled), f'client-trial-{label}-then-install', last='install ok generation=3')
                 p = running('install', root, 'pxg', place=enrolled)
                 check(p.returncode == 0 and f'9.9.9-1 failed its trial ({why}). To try it again: install pxg=9.9.9-1' in p.stdout
                       and swapped(root)[0] == old, f'client-trial-{label}-not-again', describe(p))
@@ -3876,7 +3876,7 @@ def client_trial_verb(r):
         return
     lasting(r)
     starting = f'{ADMITTED} phase=recovering'
-    base = bootable(r.ready('client-trial-verb', 'alpha'))
+    base = bootable(r.ready('client-trial-verb', 'lone'))
 
     def state(root):
         return root / 'var/lib/paxage'
@@ -3888,7 +3888,7 @@ def client_trial_verb(r):
         refused(running('trial', base, place=starting), 'client-trial-verb-busy', 7, 'locked: target lock')
     refused(running('trial', base), 'client-trial-verb-prompt', 1, 'live-root-unsupported')
     refused(verb('trial', base, place=RECORDED), 'client-trial-verb-mounted', 1, 'offline-target trial')
-    refused(pxg('trial', '--root', r.ready('client-trial-directory', 'alpha')), 'client-trial-verb-directory', 1, 'client-trial: only the running system')
+    refused(pxg('trial', '--root', r.ready('client-trial-directory', 'lone')), 'client-trial-verb-directory', 1, 'client-trial: only the running system')
     refused(pxg('trial', '--root', '/'), 'client-trial-verb-here', 1, 'live-root-unsupported')
     root = r.copy(base, 'client-trial-verb-pending')
     p = running('install', root, 'gamma', env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
