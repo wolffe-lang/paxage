@@ -38,7 +38,8 @@ Exit 0 success; 1 malformed data, I/O or safety refusal; 2 usage; 3 proven
 unsatisfiable snapshot; 4 budget exceeded (search incomplete); 5 independent
 checker disagreement; 6 refused verb (`sync`); 7 another writer holds the root's
 lock; 8 a transaction is pending and only `rescue` may act; 9 a rescue refusal (a
-state rescue does not understand). Errors go to stderr and successful data to
+state rescue does not understand); 10 the work is done, and the kernel it replaced could
+not be kept for `rescue` (`kernel-not-kept`, TRANSACTIONS X6). Errors go to stderr and successful data to
 stdout. No hidden transport, eval or promotion verb.
 
 ## C3 — Boundaries and fixtures
@@ -417,7 +418,9 @@ undone t<N>`. It refuses, exit 9, with `rescue-unknown-state PATH`,
 `rescue-ambiguous-generation` or, when the `transactions/` directory cannot be read,
 `pending-unreadable PATH`. It refuses the same way, with `recovery-needed: t<N>
 pending`, when its own kernel reconciliation leaves a transaction behind (X6). A
-refused rescue may be repeated.
+refused rescue may be repeated. Exit 10 is not a refusal: the transaction is finished, and
+`kernel-not-kept` names the replaced kernel that could not be kept. While PAX starts, that
+exits 0 (X6).
 
 ## C16 — The test-only failpoint executable
 
