@@ -147,11 +147,37 @@ pub fn decide(r: Record, client: str, recovery: str) -> str {
     "repair"
 }
 
-/// Which of the two copies the record accounts for. Not there yet.
-pub fn known(_what: str) -> str { "" }
+/// Which of the two copies the record accounts for, by what `decide` said: `both`, `recovery` for a sound recovery copy beside
+/// a damaged client, or `none`.
+pub fn known(what: str) -> str {
+    if what == "repair" { return "recovery" }
+    if what == "adopt" || what == "unpaired" || what == "newer" { return "none" }
+    "both"
+}
 
-/// What `status` says about the client. Not there yet.
-pub fn said(_r: Record, _what: str) -> str { "" }
+/// What `status` says about the client, by what `decide` said.
+pub fn said(r: Record, what: str) -> str {
+    if what == "newer" { return "client: a later client wrote the record of its replacement" }
+    if what == "unpaired" {
+        return "client: bin/pxg and the recovery copy differ, and no record says why"
+    }
+    if what == "adopt" {
+        return "client: replaced by hand or by an image; the next start records it"
+    }
+    if what == "accept" { return "client {r.trial}" }
+    let active = "client {r.active}"
+    if what == "repair" {
+        return "{active}; bin/pxg is missing or damaged, and the next start puts it back"
+    }
+    if what == "trial" { return "{active}; {r.trial} is on trial: exit, then retry, or restart" }
+    if what == "restore" {
+        return "{active}; {r.trial} did not finish its trial, and the next start puts {r.active} back"
+    }
+    if what == "clear" { return "{active}; {r.trial} was not put in place" }
+    if what == "record-failed" { return "{active}; {r.trial} failed its trial" }
+    if r.failed != "" { return "{active}; {r.failed} failed its trial: {r.reason}" }
+    active
+}
 
 /// Both copies are this client and nothing is open.
 pub fn adopted(release: str, sha: str) -> Record {
