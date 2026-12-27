@@ -1,0 +1,315 @@
+//! Rows for what the recovery copy does about a client that is being replaced: every state it can find at a start, a trial that
+//! ends in every way, and an error and a cut at each step of following the new client and of putting the old one back. On an
+//! ordinary directory this user owns; the clients are shell scripts.
+
+use client_record
+use client_swap as swap
+use client_trial
+use failpoint
+use start
+use walk
+use std.str as text
+use std.x.crypto.sha2 as sha2
+
+fn row(ok: bool, name: str, why: str) -> bool {
+    if ok { print("PASS {name}") } else { eprint("FAIL {name} {why}") }
+    ok
+}
+
+const OLD: str = "#!/bin/sh\necho the old client\n"
+
+const GOOD: str = "#!/bin/sh\nexport -p > \"$0.env\"\nprintf '%s\\n' \"$@\" > \"$0.args\"\nread line\nprintf '%s' \"$line\" > \"$0.input\"\nexit 0\n"
+
+fn sha(s: str) -> str { sha2.to_hex(sha2.sum256(s.bytes())) }
+
+fn put(path: str, body: str, mode: int) {
+    fs_remove(path) else |_| {}
+    fs_write_text(path, body) else |_| { eprint("test: cannot write {path}") }
+    fs_set_mode(path, mode) else |_| { eprint("test: cannot set the mode of {path}") }
+}
+
+/// A root with these two copies and this record; an empty client means none.
+fn root(top: str, name: str, client: str, recovery: str, rec: client_record.Record) -> walk.Root {
+    let at = "{top}/{name}"
+    for dir in ["bin", "usr/lib/pax-recovery", "usr/lib/paxage", "var/lib/paxage"] {
+        fs_create_dir_all("{at}/{dir}") else |_| { eprint("test: cannot make {at}/{dir}") }
+    }
+    if client != "" { put("{at}/bin/pxg", client, 493) }
+    put("{at}/usr/lib/pax-recovery/pxg", recovery, 493)
+    let r = walk.open_root(at)
+    if rec.error == "" {
+        let e = swap.write(r, failpoint.none(), rec)
+        if e != "" { eprint("test: {e}") }
+    }
+    r
+}
+
+fn accepted() -> client_record.Record { client_record.adopted("0.6.0", sha(OLD)) }
+
+fn open(body: str) -> client_record.Record {
+    client_record.opened(accepted(), "0.6.1-1", sha(body))
+}
+
+fn armed(point: str) -> failpoint.Fail { failpoint.parse("{point}:eio", "") }
+
+fn state(r: walk.Root, me: swap.Owner) -> str {
+    let c = swap.copies(r, me)
+    client_record.decide(swap.read(r, me), c.client, c.recovery)
+}
+
+/// The two copies by name, and the record's word on them.
+fn picture(r: walk.Root, me: swap.Owner, body: str) -> str {
+    let c = swap.copies(r, me)
+    let old = sha(OLD)
+    let new = sha(body)
+    let a = if c.client == old { "old" } else if c.client == new { "new" } else { "other" }
+    let b = if c.recovery == old { "old" } else if c.recovery == new { "new" } else { "other" }
+    "{a} {b} {state(r, me)}"
+}
+
+fn left(r: walk.Root) -> bool {
+    for p in ["bin/.pxg-next", "usr/lib/pax-recovery/.pxg-next", "var/lib/paxage/client.new"] {
+        if fs_exists("{r.path}/{p}") { return true }
+    }
+    false
+}
+
+/// One start: what the recovery copy says, over both halves.
+fn pass(r: walk.Root, me: swap.Owner, fp: failpoint.Fail, limit: int) -> str {
+    let next = client_trial.before(r, fp, me, "0.6.0", true)
+    if !next.trial { return next.line }
+    client_trial.after(r, fp, me, next.rec, start.trial(r.path, limit))
+}
+
+fn main() -> int {
+    var ok = true
+    let base = env_get("PAXAGE_ROOT") else "."
+    let top = "{base}/target/tests/client-trial"
+    fs_remove_dir_all(top) else |_| {}
+    fs_create_dir_all(top) else |_| { eprint("test: cannot make {top}"); return 1 }
+    let me = swap.Owner { uid: os_euid() else -1, gid: os_egid() else -1 }
+    let none = failpoint.none()
+    let absent = client_record.parse(List[byte]())
+    let begun = client_record.started(open(GOOD))
+    let _planted = env_set("PAXAGE_TEST_SECRET", "leaked") else |_| {}
+
+    // A new client passes: it is the recovery copy too, and the next start has nothing to do.
+    var r = root(top, "passes", GOOD, OLD, open(GOOD))
+    var said = pass(r, me, none, 20000)
+    if !row(
+        picture(r, me, GOOD) == "new new none" &&
+            said == "client: 0.6.1-1 passed its trial and is the recovery copy too",
+        "TRIAL-passes",
+        said,
+    ) {
+        ok = false
+    }
+    let rec = swap.read(r, me)
+    if !row(
+        rec.active == "0.6.1-1" && rec.trial == "" && rec.failed == "",
+        "TRIAL-passes-record",
+        client_record.render(rec),
+    ) {
+        ok = false
+    }
+    let second = walk.look_path(r, "var/lib/paxage/recovery.outgoing", true)
+    if !row(second.sha256 == sha(OLD) && !left(r), "TRIAL-passes-second-name", second.kind) {
+        ok = false
+    }
+    said = pass(r, me, none, 20000)
+    if !row(said == "" && picture(r, me, GOOD) == "new new none", "TRIAL-passes-then-quiet", said) {
+        ok = false
+    }
+    let words = fs_read_text("{r.path}/bin/pxg.args") else "none"
+    if !row(words == "trial\n--root\n/\n", "TRIAL-fixed-words", words) { ok = false }
+    let world = fs_read_text("{r.path}/bin/pxg.env") else "PAXAGE_TEST_SECRET unread"
+    let input = fs_read_text("{r.path}/bin/pxg.input") else "unread"
+    if !row(
+        !text.contains(world, "PAXAGE_TEST_SECRET") && !text.contains(world, "HOME") && input == "",
+        "TRIAL-fixed-world",
+        world,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+
+    // It fails, in each way: the old one is back in its place, the reason is written, and the next start is quiet.
+    for u in [
+        ["exit-3", "#!/bin/sh\nexit 3\n"],
+        ["exit-134", "#!/bin/sh\nexit 134\n"],
+        ["signal-9", "#!/bin/sh\nkill -9 $$\n"],
+        ["time", "#!/bin/sh\nexec sleep 30\n"],
+        ["not-found", "#!/no/such/shell\n"],
+    ] {
+        r = root(top, "fails-{u[0]}", u[1], OLD, open(u[1]))
+        let from = os_clock_ns() / 1000000
+        said = pass(r, me, none, 1500)
+        let took = os_clock_ns() / 1000000 - from
+        let written = swap.read(r, me)
+        if !row(
+            picture(r, me, u[1]) == "old old none" &&
+                written.failed == "0.6.1-1" &&
+                written.reason == u[0] &&
+                !left(r) &&
+                took < 8000,
+            "TRIAL-fails-{u[0]}",
+            "{said} {written.reason} {took}",
+        ) {
+            ok = false
+        }
+        if !row(
+            said == "client: 0.6.1-1 failed its trial ({u[0]}); 0.6.0 is back",
+            "TRIAL-fails-{u[0]}-said",
+            said,
+        ) {
+            ok = false
+        }
+        if !row(pass(r, me, none, 1500) == "", "TRIAL-fails-{u[0]}-then-quiet", "") { ok = false }
+        walk.close_root(r)
+    }
+
+    // What a start can find. NAME, client, recovery copy, record, then the picture and the start of the line.
+    let failed = client_record.rejected(begun, "exit-3")
+    let states = [
+        ("none", OLD, OLD, accepted(), "old old none", ""),
+        ("failed-before", OLD, OLD, failed, "old old none", ""),
+        ("clear", OLD, OLD, open(GOOD), "old old none", "client: 0.6.1-1 was not put in place"),
+        (
+            "restore",
+            GOOD,
+            OLD,
+            copy begun,
+            "old old none",
+            "client: 0.6.1-1 failed its trial (no-result); 0.6.0 is back",
+        ),
+        (
+            "record-failed",
+            OLD,
+            OLD,
+            copy begun,
+            "old old none",
+            "client: 0.6.1-1 failed its trial (no-result)",
+        ),
+        ("accept", GOOD, GOOD, copy begun, "new new none", "client: 0.6.1-1 passed its trial"),
+        ("adopt", GOOD, GOOD, accepted(), "new new none", ""),
+        ("unpaired", OLD, GOOD, accepted(), "old new unpaired", "warning: client-unpaired"),
+        ("repair", "#!/bin/sh\n", OLD, accepted(), "other old repair", "warning: client-repair"),
+        ("gone", "", OLD, copy begun, "other old repair", "warning: client-repair"),
+    ]
+    for s in states {
+        let (name, client, recovery, before, want, line) = s
+        r = root(top, "state-{name}", client, recovery, before)
+        let next = client_trial.before(r, none, me, "0.6.0", true)
+        if !row(
+            !next.trial &&
+                picture(r, me, GOOD) == want &&
+                (if line == "" then next.line == "" else text.starts_with(next.line, line)),
+            "TRIAL-state-{name}",
+            "{picture(r, me, GOOD)} {next.line}",
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+    }
+    // A system that never replaced its client has no record, and gets none.
+    r = root(top, "never", OLD, OLD, absent)
+    if !row(
+        !swap.recorded(r.path) &&
+            client_trial.before(r, none, me, "0.6.0", false).line == "" &&
+            !swap.recorded(r.path),
+        "TRIAL-never",
+        "",
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+    // A mounted disk: nothing of it is started, and what a cut left is settled by the digests.
+    r = root(top, "mounted", GOOD, OLD, open(GOOD))
+    var next = client_trial.before(r, none, me, "0.6.0", false)
+    if !row(
+        !next.trial &&
+            picture(r, me, GOOD) == "new old trial" &&
+            text.contains(next.line, "when that system starts"),
+        "TRIAL-mounted",
+        next.line,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+
+    // An error at each step of the way, and a cut there (the same state without this program's own clean-up). POINT, the
+    // client that is tried, what an error leaves, what a cut leaves; the next start always ends whole and quiet after it.
+    let bad = "#!/bin/sh\nexit 3\n"
+    for p in [
+        ["client:followed-copied", GOOD, "new old trial", "new old restore", "new new none"],
+        ["client:followed-outgoing", GOOD, "new old trial", "new old restore", "new new none"],
+        ["client:followed", GOOD, "new new accept", "new new accept", "new new none"],
+        ["client:back-copied", bad, "new old restore", "new old restore", "old old none"],
+        ["client:back", bad, "old old record-failed", "old old record-failed", "old old none"],
+    ] {
+        let point = p[0][7..]
+        r = root(top, "error-{point}", p[1], OLD, open(p[1]))
+        said = pass(r, me, armed(p[0]), 20000)
+        if !row(
+            picture(r, me, p[1]) == p[2] && text.starts_with(said, "warning: client-"),
+            "TRIAL-error-{point}",
+            "{picture(r, me, p[1])} {said}",
+        ) {
+            ok = false
+        }
+        said = pass(r, me, none, 20000)
+        if !row(
+            picture(r, me, p[1]) == p[4] && !left(r),
+            "TRIAL-error-{point}-next",
+            "{picture(r, me, p[1])} {said}",
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+
+        r = root(top, "cut-{point}", p[1], OLD, client_record.started(open(p[1])))
+        let at = swap.read(r, me)
+        let (_c, e) = if p[1] == GOOD {
+            swap.follow(r, armed(p[0]), me, at)
+        } else {
+            swap.back(r, armed(p[0]), me, at)
+        }
+        if !row(
+            e != "" && picture(r, me, p[1]) == p[3],
+            "TRIAL-cut-{point}",
+            "{picture(r, me, p[1])} {e}",
+        ) {
+            ok = false
+        }
+        said = pass(r, me, none, 20000)
+        // A cut before the new client was followed looks like a trial without a result, so the old one comes back.
+        let end = if p[3] == "new old restore" then "old old none" else p[4]
+        if !row(
+            picture(r, me, p[1]) == end && pass(r, me, none, 20000) == "" && !left(r),
+            "TRIAL-cut-{point}-next",
+            "{picture(r, me, p[1])} {said}",
+        ) {
+            ok = false
+        }
+        walk.close_root(r)
+    }
+
+    // Something changed while the client was on trial: nothing is followed and nothing is put back.
+    r = root(top, "meddled", GOOD, OLD, copy begun)
+    put("{r.path}/bin/pxg", "#!/bin/sh\necho somebody's\n", 493)
+    said = client_trial.after(r, none, me, copy begun, start.
+        Ended { status: 0, said: "", error: "" })
+    if !row(
+        picture(r, me, GOOD) == "other old repair" &&
+            text.starts_with(said, "warning: client-changed"),
+        "TRIAL-meddled",
+        said,
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
+
+    if !ok { return 1 }
+    print("unit-client_trial ok")
+    0
+}
