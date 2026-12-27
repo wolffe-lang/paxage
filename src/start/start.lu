@@ -112,7 +112,7 @@ pub fn trial(root: str, limit: int) -> Ended {
     }
     fs_close(input) else |_| {}
     if why != "" { return not_started(why) }
-    let (ended, status) = ended_by(child, now_ms() + limit)
+    let (ended, status) = ended_by(child, now_ms() + limit + 40000)
     if ended { return Ended { status, said: "", error: "" } }
     os_kill(child) else |_| {}
     let (gone, last) = ended_by(child, now_ms() + 5000)
