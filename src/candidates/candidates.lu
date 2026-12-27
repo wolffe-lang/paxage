@@ -723,7 +723,7 @@ pub fn replaceable(mut p: Search, k: int) -> Answer {
     let q = copy p.owns[k].p
     let unknown = Answer { known: false, yes: false, version: "" }
     if p.error != "" { return Answer { known: true, yes: false, version: "" } }
-    if !holds(p.walked, q.name) { replacers(mut p, q.name); return unknown }
+    if !holds(p.walked, q.name) { return Answer { known: true, yes: false, version: "" } }
     var next = -1
     for i in 0..p.items.len {
         let name = copy p.items[i].p.name
