@@ -40,7 +40,7 @@ compile() { # SOURCE OUT [TIER-FLAG]
 }
 # The static paxage is the program PAX ships: wolf's release tier, as the release archives' build line makes it.
 # The test executables below, and the native build, keep the faster-building default tier.
-compile src/paxage.lu "$out/paxage" --release
+compile src/paxage.lu "$out/paxage"
 ln -sf paxage "$out/pxg"
 compile src/paxage_failpoint.lu "$out/paxage-failpoint"
 if [ "$mode" = static ]; then
