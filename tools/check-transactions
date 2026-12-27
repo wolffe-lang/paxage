@@ -3750,7 +3750,7 @@ def client_activation(r):
         with Each():
             root = r.copy(base, 'client-older')
             p = go(root, 'install', 'pxg')
-            check(p.returncode == 0 and 'stays; pxg 0.2.5-1 is older' in p.stdout and swapped(root)[0] == old, 'client-older-stays', describe(p))
+            check(p.returncode == 0 and 'stays; pxg 0.2.5-1 is older. To go back to it: install pxg=0.2.5-1' in p.stdout and swapped(root)[0] == old, 'client-older-stays', describe(p))
             p = go(root, 'install', 'pxg=0.2.5-1')
             check(p.returncode == 11 and 'client-no-trial 0.2.5-1' in p.stderr and swapped(root)[0] == old, 'client-older-by-version', describe(p))
         # A cut at every step: both copies are whole, rescue goes through, and the same command finishes, or the trial is open.
@@ -3770,6 +3770,134 @@ def client_activation(r):
                 check(good and swapped(root)[0] == b, f'client-cut-{point}-again', describe(p))
     finally:
         r.repo.publish(universe())
+
+
+def tried(body):
+    """A new client that is fit by its self-test and whose trial runs body."""
+    release = '9.9.9'
+    said = [f'self-test paxage {release}', *(f'reads {f}' for f in READS), 'self-test ok']
+    return new_client('9.9.9-1', 'if [ "$1" = trial ]; then\n' + body + 'fi\n' + ''.join(f"echo '{x}'\n" for x in said))
+
+
+@row('client-trial')
+def client_trial(r):
+    # At the next start the recovery copy lets the new client show what it can do, with the locks let go, and then follows it
+    # or puts itself back. A client that fails, hangs or crashes never keeps the system from starting.
+    if not target_rows('client-trial'):
+        return
+    lasting(r)
+    old, release = hashlib.sha256(b'the client\n').hexdigest(), pxg('version').stdout.split()[1]
+    enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=2000'
+    passed = 'rescue: nothing to do\nclient: 9.9.9-1 passed its trial and is the recovery copy too\n'
+    quiet = 'rescue: nothing to do\n'
+
+    def on_trial(label, body):
+        r.repo.built.pop(('pxg', '9.9.9-1'), None)
+        for kind in ('src', 'pack'):
+            shutil.rmtree(r.repo.work / f'packages/{kind}-pxg-9.9.9-1', ignore_errors=True)
+        r.repo.publish(universe() + [tried(body)])
+        root = r.copy(base, f'client-trial-{label}')
+        ok(running('install', root, 'pxg', place=enrolled), f'client-trial-{label}-placed')
+        return root
+
+    def start(root, env=None):
+        return running('rescue', root, place=starting, env=env)
+    try:
+        r.repo.publish(universe())
+        base = bootable(r.ready('client-trial', 'alpha'))
+        with Each():
+            free = WORK / 'trial-lock'
+            free.unlink(missing_ok=True)
+            probe = f'/usr/bin/flock -n "$(/bin/cat {WORK}/trial-root)/{UPDATE}/lock" /bin/true\necho $? > {free}\nexit 0\n'
+            root = on_trial('passes', probe)
+            (WORK / 'trial-root').write_text(str(root))
+            p = start(root)
+            c, h, b, record = swapped(root)
+            check(p.returncode == 0 and p.stdout == passed, 'client-trial-passes', describe(p))
+            check(c == h == b != old and record[1:] == [f'active 9.9.9-1 {b}', 'trial -', 'attempt 0', 'failed -'],
+                  'client-trial-passes-both', f'{c} {h} {record}')
+            check(free.exists() and free.read_text() == '0\n', 'client-trial-locks-let-go', free.read_text() if free.exists() else 'nothing')
+            p = start(root)
+            check(p.returncode == 0 and p.stdout == quiet and p.stderr == '', 'client-trial-then-quiet', describe(p))
+            check(not list((root / 'var/lib/paxage').glob('*.outgoing')), 'client-trial-then-tidy')
+            ok(running('install', root, 'lone', place=enrolled), 'client-trial-then-install', last='install ok generation=3')
+        for label, body, why in (('exits', 'exit 3\n', 'exit-3'), ('hangs', 'exec /bin/sleep 30\n', 'time'), ('dies', 'kill -9 $$\n', 'signal-9')):
+            with Each():
+                root = on_trial(label, body)
+                p = start(root)
+                c, h, b, record = swapped(root)
+                check(p.returncode == 0 and p.stdout == quiet + f'client: 9.9.9-1 failed its trial ({why}); {release} is back\n',
+                      f'client-trial-{label}', describe(p))
+                check(c == h == old and record[2:] == ['trial -', 'attempt 0', f'failed 9.9.9-1 {b} {why}'], f'client-trial-{label}-both', f'{record}')
+                p = start(root)
+                check(p.returncode == 0 and p.stdout == quiet, f'client-trial-{label}-then-quiet', describe(p))
+                ok(running('install', root, 'lone', place=enrolled), f'client-trial-{label}-then-install', last='install ok generation=3')
+                p = running('install', root, 'pxg', place=enrolled)
+                check(p.returncode == 0 and f'9.9.9-1 failed its trial ({why}). To try it again: install pxg=9.9.9-1' in p.stdout
+                      and swapped(root)[0] == old, f'client-trial-{label}-not-again', describe(p))
+                p = running('install', root, 'pxg=9.9.9-1', place=enrolled)
+                check(p.returncode == 0 and 'is on trial' in p.stdout and swapped(root)[0] == b, f'client-trial-{label}-by-version', describe(p))
+        # A cut at every step of both ways: each copy is whole, and one or two more starts end in a settled state.
+        good = on_trial('cuts', 'exit 0\n')
+        bad = on_trial('cuts-back', 'exit 3\n')
+        for source, points in ((good, ('record-made', 'record', 'followed-copied', 'followed-outgoing', 'followed')),
+                               (bad, ('back-copied', 'back'))):
+            for point in points:
+                with Each():
+                    root = r.copy(source, f'client-trial-cut-{point}')
+                    whole = {old, swapped(root)[2]}
+                    p = start(root, env={'PAXAGE_FAILPOINT': f'client:{point}:crash'})
+                    c, h, _, _ = swapped(root)
+                    check(p.returncode == CRASH_EXIT and {c, h} <= whole, f'client-trial-cut-{point}', describe(p))
+                    for _ in range(2):
+                        ok(start(root), f'client-trial-cut-{point}-next')
+                    c, h, _, record = swapped(root)
+                    check(c == h and record[2] == 'trial -' and start(root).stdout == quiet, f'client-trial-cut-{point}-settled', f'{c} {h} {record}')
+        # A disk that is only mounted: its programs are judged and never started.
+        with Each():
+            root = r.copy(good, 'client-trial-mounted')
+            p = verb('rescue', root, place=RECORDED)
+            check(p.returncode == 0 and '9.9.9-1 is on trial; it is tried when that system starts' in p.stdout and swapped(root)[1] == old,
+                  'client-trial-mounted', describe(p))
+        # The maintenance prompt runs the client itself, and it does not judge itself.
+        with Each():
+            root = r.copy(good, 'client-trial-prompt')
+            p = running('rescue', root)
+            check(p.returncode == 0 and p.stdout == quiet and swapped(root)[1] == old, 'client-trial-prompt', describe(p))
+    finally:
+        r.repo.publish(universe())
+
+
+@row('client-trial-verb')
+def client_trial_verb(r):
+    # What the new client does on trial: everything rescue needs to read, under rescue's locks, and no write.
+    if not target_rows('client-trial-verb'):
+        return
+    lasting(r)
+    starting = f'{ADMITTED} phase=recovering'
+    base = bootable(r.ready('client-trial-verb', 'alpha'))
+
+    def state(root):
+        return root / 'var/lib/paxage'
+    before = reset_tree(base)
+    p = running('trial', base, place=starting)
+    exactly(p, 'client-trial-verb-sound', 0)
+    check(reset_tree(base) == before, 'client-trial-verb-writes-nothing')
+    with Holding('exclusive', base, 'lock'):
+        refused(running('trial', base, place=starting), 'client-trial-verb-busy', 7, 'locked: target lock')
+    refused(running('trial', base), 'client-trial-verb-prompt', 1, 'live-root-unsupported')
+    refused(verb('trial', base, place=RECORDED), 'client-trial-verb-mounted', 1, 'offline-target trial')
+    refused(pxg('trial', '--root', r.ready('client-trial-directory', 'alpha')), 'client-trial-verb-directory', 1, 'client-trial: only the running system')
+    refused(pxg('trial', '--root', '/'), 'client-trial-verb-here', 1, 'live-root-unsupported')
+    root = r.copy(base, 'client-trial-verb-pending')
+    p = running('install', root, 'gamma', env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
+    check(p.returncode == CRASH_EXIT, 'client-trial-verb-pending-setup', describe(p))
+    refused(running('trial', root, place=starting), 'client-trial-verb-pending', 8, 'recovery-needed')
+    root = r.copy(base, 'client-trial-verb-damaged')
+    path = state(root) / 'generations/1/db.pxg'
+    path.write_bytes(path.read_bytes()[:-20])
+    p = running('trial', root, place=starting)
+    check(p.returncode == 1 and p.stderr.startswith('paxage: '), 'client-trial-verb-damaged', describe(p))
 
 
 @row('evidence-kernel-lost')
