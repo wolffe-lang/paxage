@@ -9,6 +9,7 @@ use admission
 use client_activation as activation
 use client_path
 use client_swap
+use client_trial
 use reserved
 use start
 use txn
@@ -2229,7 +2230,93 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     rescued(o, c)
 }
 
+/// Finish or undo what was begun, and then see to a client that is being replaced. That second part only runs when the first
+/// ended well, only when there is a record of a replacement, and never turns a sound start into a refused one: the one
+/// exit it can add is for a client that could not be stopped, or for a lock that somebody else took meanwhile.
 fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
+    let code = recover(opts, fp, place)
+    if code != 0 || !client_swap.recorded(opts.root) { return code }
+    var held = hold(opts, fp, place)
+    if held.code != 0 { return held.code }
+    if !walk.installed(held.c.root) || held.c.root.running && !gate.recovering(held.c.root) {
+        // A directory, or the maintenance prompt: there the client itself runs this, and it does not judge itself.
+        return finish_open(held, 0, "")
+    }
+    let me = client_swap.Owner { uid: 0, gid: 0 }
+    let next = client_trial.before(held.c.root, fp, me, version.release(), held.c.root.running)
+    say(next.line)
+    let at = copy held.c.root.path
+    let done = finish_open(held, 0, "")
+    if !next.trial { return done }
+    // The new client takes the real locks itself, so they are let go for as long as it runs.
+    let end = start.trial(at, place.wait)
+    if end.error == "still-running" {
+        eprint(
+            "paxage: client-trial: {next.rec.trial} could not be stopped, and two programs may never write at once",
+        )
+        return 9
+    }
+    held = hold(opts, fp, place)
+    if held.code != 0 { return held.code }
+    say(client_trial.after(held.c.root, fp, me, next.rec, end))
+    // This program may have been replaced just now. The locks stay until it has ended: its second name may go only then.
+    0
+}
+
+/// A line about the client: a warning on stderr, the rest on stdout.
+fn say(line: str) {
+    if text.starts_with(line, "warning: ") { eprint(line) } else if line != "" { print(line) }
+}
+
+/// The root with every lock `rescue` takes, or the exit after saying why not.
+fn hold(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> Open {
+    let c = open_root(opts, fp, "rescue", place)
+    if c.root.error != "" {
+        var out = Open {
+            c: copy c,
+            cur: db.Current { generation: -1, database: "", transaction: "", error: "" },
+            g: db.empty("", "", "", ""),
+            pkgs: List[txn.Pkg](),
+            lock: -1,
+            code: 0,
+            error: "",
+        }
+        out.code = denied(c)
+        return out
+    }
+    var o = take_lock(c, "rescue")
+    if o.code != 0 {
+        walk.close_root(c.root)
+        eprint("paxage: {o.error}")
+    }
+    o
+}
+
+/// `trial --root /`: a client on trial shows that it can do what the recovery copy has to do at a start. It is run by the
+/// recovery copy, in the same phase and under the same locks, reads everything that `rescue` needs and writes nothing.
+fn trial(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
+    let c = open_root(opts, fp, "trial", place)
+    if c.root.error != "" { return denied(c) }
+    if !c.root.running {
+        walk.close_root(c.root)
+        eprint("paxage: client-trial: only the running system tries a client")
+        return 1
+    }
+    var o = take_lock(c, "trial")
+    if o.code != 0 { return finish_open(o, o.code, o.error) }
+    let guard = check_state(c)
+    if guard != "" { return finish_open(o, 1, guard) }
+    let approved = gate.recheck(c.root, "trial")
+    if approved != "" { return finish_open(o, 1, approved) }
+    let pend = txn.pending(c)
+    if pend.error != "" { return finish_open(o, 1, pend.error) }
+    if pend.name != "" { return finish_open(o, 8, "recovery-needed: {pend.name} pending") }
+    load(mut o)
+    if o.error != "" { return finish_open(o, 1, o.error) }
+    finish_open(o, 0, "")
+}
+
+fn recover(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     let c = open_root(opts, fp, "rescue", place)
     if c.root.error != "" { return denied(c) }
     var o = take_lock(c, "rescue")
@@ -2364,6 +2451,7 @@ pub fn run_with(
     if verb == "status" { return status(opts, fp, place) }
     if verb == "verify" { return verify(opts, fp, place) }
     if verb == "rescue" { return rescue(opts, fp, place) }
+    if verb == "trial" { return trial(opts, fp, place) }
     if verb == "versions" {
         if opts.names.len != 1 || !schema.identity(opts.names[0]) {
             return usage("versions takes one package name")
@@ -2382,6 +2470,7 @@ pub fn owns(verb: str) -> bool {
         verb == "status" ||
         verb == "verify" ||
         verb == "rescue" ||
+        verb == "trial" ||
         verb == "versions" ||
         verb == "install" ||
         verb == "remove" ||
