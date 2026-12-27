@@ -217,7 +217,7 @@ pub fn prepare(
             fs_link_at(bin.fd, NAME, state.fd, OUTGOING, false) else |_| {
                 e = walk.because("link {STATE}/{OUTGOING}")
             }
-            if e == "" { e = walk.sync(state) }
+            if e == "" { e = gone(state, OUTGOING) }
         }
         walk.close(state)
     }
