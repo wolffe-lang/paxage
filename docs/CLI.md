@@ -42,7 +42,8 @@ unsatisfiable snapshot; 4 budget exceeded (search incomplete); 5 independent
 checker disagreement; 6 refused verb (`sync`); 7 another program holds one of the root's
 locks (TRANSACTIONS X4, X13), and never anything else; 8 a transaction is pending and only `rescue` may act; 9 a rescue refusal (a
 state rescue does not understand); 10 the work is done, and the kernel it replaced could
-not be kept for `rescue` (`kernel-not-kept`, TRANSACTIONS X6). Errors go to stderr and successful data to
+not be kept for `rescue` (`kernel-not-kept`, TRANSACTIONS X6); 11 the package `pxg` is installed, and its
+client was not put in place (TRANSACTIONS X14). Errors go to stderr and successful data to
 stdout. No hidden transport, eval or promotion verb.
 
 ## C3 — Boundaries and fixtures
