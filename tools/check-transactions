@@ -3929,7 +3929,7 @@ def client_status(r):
                                     if x.startswith(('paxage: unowned bin', 'paxage: unowned usr/lib')))
     try:
         r.repo.publish(universe() + [new_client('9.9.6-1')])
-        base = bootable(r.ready('client-status', 'alpha'))
+        base = bootable(r.ready('client-status', 'lone'))
         with Each():
             check(status_client(base) == (0, [], None, 0), 'client-status-never', f'{status_client(base)}')
             # A directory nothing accounts for is one line.
@@ -3961,7 +3961,7 @@ def client_status(r):
                   'client-repair', describe(p))
             p = running('rescue', root, place=starting)
             check(p.returncode == 0 and p.stdout == 'rescue: nothing to do\n', 'client-repair-then-quiet', describe(p))
-            ok(running('install', root, 'lone', place=enrolled), 'client-repair-then-install')
+            ok(running('install', root, 'gamma', place=enrolled), 'client-repair-then-install')
         with Each():
             root = r.copy(base, 'client-repair-mounted')
             ok(running('install', root, 'pxg', place=enrolled), 'client-repair-mounted-setup')
@@ -3990,7 +3990,7 @@ def client_back(r):
     enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=2000'
     try:
         r.repo.publish(universe() + [new_client('9.9.5-1')])
-        root = bootable(r.ready('client-back', 'alpha'))
+        root = bootable(r.ready('client-back', 'lone'))
         ok(running('install', root, 'pxg', place=enrolled), 'client-back-first')
         ok(running('rescue', root, place=starting), 'client-back-first-start')
         first = swapped(root)[0]
@@ -3999,7 +3999,7 @@ def client_back(r):
         ok(running('rescue', root, place=starting), 'client-back-upgrade-start')
         second, _, _, record = swapped(root)
         check(second != first and record[1] == f'active 9.9.6-1 {second}', 'client-back-upgraded', f'{record}')
-        ok(running('install', root, 'lone', place=enrolled), 'client-back-other')
+        ok(running('install', root, 'gamma', place=enrolled), 'client-back-other')
         check(swapped(root)[:2] == (second, second), 'client-back-not-by-itself')
         p = running('install', root, 'pxg=9.9.5-1', place=enrolled)
         c, h, _, record = swapped(root)
@@ -4008,7 +4008,7 @@ def client_back(r):
         c, h, _, record = swapped(root)
         check(c == h == first and record[1] == f'active 9.9.5-1 {first}', 'client-back-accepted', f'{record}')
         ok(running('verify', root), 'client-back-verify', last='verify ok')
-        ok(running('install', root, 'gamma', place=enrolled), 'client-back-then-install')
+        ok(running('install', root, 'app', place=enrolled), 'client-back-then-install')
         check(swapped(root)[:2] == (first, first), 'client-back-stays')
     finally:
         r.repo.publish(universe())
@@ -4025,7 +4025,7 @@ def client_trial_busy(r):
     try:
         held = f'exec 9< "$(/bin/cat {WORK}/trial-root)/{UPDATE}/lock"\n/usr/bin/flock -x 9\n/bin/sleep 3 &\nexit 0\n'
         another(r, held)
-        root = bootable(r.ready('client-trial-busy', 'alpha'))
+        root = bootable(r.ready('client-trial-busy', 'lone'))
         (WORK / 'trial-root').write_text(str(root))
         old = swapped(root)[0]
         ok(running('install', root, 'pxg', place=enrolled), 'client-trial-busy-setup')
@@ -4056,7 +4056,7 @@ def client_full(r):
         for label, body, line in (('follow', big + 'exit 0\n', 'warning: client-not-followed: '), ('back', 'exit 3\n', 'warning: client-not-back: ')):
             with Each():
                 another(r, body)
-                base = bootable(r.ready(f'client-full-{label}-base', 'alpha'))
+                base = bootable(r.ready(f'client-full-{label}-base', 'lone'))
                 for path in (CLIENT, RECOVERY):
                     put(base / path, b'the client\n' + b'y' * 400000, 0o755)
                 ok(running('install', base, 'pxg', place=enrolled), f'client-full-{label}-setup')
