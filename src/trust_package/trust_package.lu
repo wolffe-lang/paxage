@@ -20,7 +20,7 @@ pub struct Unread { schema: int, features: List[str] }
 /// forget can only take a feature away.
 pub fn known(forget: List[str]) -> List[str] {
     var out = List[str]()
-    for f in ["setid"] {
+    for f in ["index", "setid"] {
         var gone = false
         for x in forget { if x == f { gone = true } }
         if !gone { (mut out).push(f) }

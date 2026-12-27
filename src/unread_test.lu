@@ -66,9 +66,11 @@ fn main() -> int {
         return 1
     }
     // The known features are the client's, less what the caller forgets; nothing can be added.
-    if !expect(text.join(",", package.known(none)), "setid", "F3-known-shipped") { return 1 }
-    if !expect(text.join(",", package.known(["setid"])), "", "F3-known-forget-setid") { return 1 }
-    if !expect(text.join(",", package.known(["future"])), "setid", "F3-known-cannot-add") {
+    if !expect(text.join(",", package.known(none)), "index,setid", "F3-known-shipped") { return 1 }
+    if !expect(text.join(",", package.known(["setid"])), "index", "F3-known-forget-setid") {
+        return 1
+    }
+    if !expect(text.join(",", package.known(["future"])), "index,setid", "F3-known-cannot-add") {
         return 1
     }
     print("unit-unread ok")

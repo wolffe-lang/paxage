@@ -45,17 +45,26 @@ fn header(d: literal.Data, n: int) -> str {
     ""
 }
 
-/// Whether a manifest declares exactly the `setid` feature (FORMAT F5.1).
+/// Whether a manifest declares the `setid` feature (FORMAT F5.1).
 pub fn declares_setid(d: literal.Data, n: int) -> bool {
-    let fs = literal.children(d, literal.field(d, n, "features"))
-    fs.len == 1 && d.nodes[fs[0]].kind == "string" && d.nodes[fs[0]].text == "setid"
+    for f in literal.children(d, literal.field(d, n, "features")) {
+        if d.nodes[f].kind == "string" && d.nodes[f].text == "setid" { return true }
+    }
+    false
 }
 
-// A manifest's features are empty or exactly `setid`; every other document's are empty.
+// A manifest's features are `index` and `setid`, in this order and each at most once; every other document has none.
 fn manifest_header(d: literal.Data, n: int) -> str {
     if integer(d, n, "schema") != 1 { return "bad-schema" }
     let fs = literal.children(d, literal.field(d, n, "features"))
-    if fs.len != 0 && !declares_setid(d, n) { return "unsupported-feature" }
+    var before = ""
+    for f in fs {
+        let word = if d.nodes[f].kind == "string" then copy d.nodes[f].text else ""
+        if word != "index" && word != "setid" || word == before || before == "setid" {
+            return "unsupported-feature"
+        }
+        before = word
+    }
     ""
 }
 
