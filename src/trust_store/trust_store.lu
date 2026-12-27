@@ -71,6 +71,16 @@ pub fn load_candidate(dir: str, pointer_bytes: List[byte]) -> Loaded {
         version: meta.number(d, 0, "targets_version"),
         hash: meta.text(d, 0, "targets_hash"),
     }
+    if json.field(d, 0, "index_format") >= 0 || json.field(d, 0, "index_versions") >= 0 {
+        out.value.index = state.Seen {
+            format: meta.number(d, 0, "index_format"),
+            versions: meta.number(d, 0, "index_versions"),
+        }
+        if out.value.index.format < 1 || out.value.index.versions < 0 {
+            out.error = "state-invalid"
+            return out
+        }
+    }
     if out.value.floor < 0 ||
         out.value.stage < 0 ||
         out.value.stage > 3 ||
@@ -135,6 +145,11 @@ pub fn load_candidate(dir: str, pointer_bytes: List[byte]) -> Loaded {
                 out.error = "state-invalid"
                 return out
             }
+            // A client that does not know the two index fields drops them and keeps the list, which says them again.
+            // It also keeps a list with an index field nobody can read; that is refused where the index is used.
+            let found = state.look(out.value.index, m)
+            if found.error == "index-lost" { out.error = "state-invalid"; return out }
+            out.value.index = found.seen
             out.value.targets = m
         }
     }
@@ -199,7 +214,11 @@ fn save_inner(dir: str, s: state.State, previous: int, cut: int) -> str {
     let root_hash = meta.digest(s.root.wire)
     let repository = writer.quote(s.repository)
     if repository == "" { return "state-invalid" }
-    let header = "{{\"floor\":{s.floor},\"repository\":{repository},\"root_hash\":\"{root_hash}\",\"snapshot_floor\":{s.snapshot_floor},\"snapshot_hash\":\"{s.snapshot_mark.hash}\",\"snapshot_version\":{s.snapshot_mark.version},\"stage\":{s.stage},\"targets_floor\":{s.targets_floor},\"targets_hash\":\"{s.targets_mark.hash}\",\"targets_version\":{s.targets_mark.version},\"timestamp_hash\":\"{s.timestamp_mark.hash}\",\"timestamp_version\":{s.timestamp_mark.version}}}"
+    var index = ""
+    if s.index.format > 0 {
+        index = "\"index_format\":{s.index.format},\"index_versions\":{s.index.versions},"
+    }
+    let header = "{{\"floor\":{s.floor},{index}\"repository\":{repository},\"root_hash\":\"{root_hash}\",\"snapshot_floor\":{s.snapshot_floor},\"snapshot_hash\":\"{s.snapshot_mark.hash}\",\"snapshot_version\":{s.snapshot_mark.version},\"stage\":{s.stage},\"targets_floor\":{s.targets_floor},\"targets_hash\":\"{s.targets_mark.hash}\",\"targets_version\":{s.targets_mark.version},\"timestamp_hash\":\"{s.timestamp_mark.hash}\",\"timestamp_version\":{s.timestamp_mark.version}}}"
     let bytes = header.bytes()
     let error = io.create("{base}/state.json", bytes)
     if error != "" { return error }

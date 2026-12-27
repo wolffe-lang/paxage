@@ -1,5 +1,7 @@
 //! Pure T7-T13 transition rules. Persistence is a separate caller obligation.
 
+use package_index
+use trust_json as json
 use trust_metadata as meta
 
 /// Highest accepted version and exact whole-envelope hash within this key epoch.
@@ -66,10 +68,30 @@ pub fn initial(root: meta.Meta, now: int) -> State {
 }
 
 /// What to remember after targets list m, when `old` was remembered before it.
-pub fn look(old: Seen, _m: meta.Meta) -> Look { Look { seen: copy old, error: "" } }
+pub fn look(old: Seen, m: meta.Meta) -> Look {
+    var out = Look { seen: copy old, error: "" }
+    let signed = json.field(m.data, 0, "signed")
+    let top = package_index.top(m.data, signed)
+    if top.error == "index-field" {
+        out.error = copy top.error
+    } else if top.error != "" {
+        // A later format: that there is an index is all this client can say of it.
+        out.seen.format = meta.number(m.data, json.field(m.data, signed, "index"), "format")
+    } else if top.height > 0 {
+        out.seen.format = 1
+        if top.root.versions > old.versions { out.seen.versions = top.root.versions }
+    } else if old.format > 0 {
+        out.error = "index-lost"
+    }
+    out
+}
 
 /// What to tell the user when the list in use has fewer versions than one before it, or "".
-pub fn fewer(_s: State) -> str { "" }
+pub fn fewer(s: State) -> str {
+    let top = package_index.top(s.targets.data, json.field(s.targets.data, 0, "signed"))
+    if top.error != "" || top.height == 0 || top.root.versions >= s.index.versions { return "" }
+    "the list has {top.root.versions} versions, and had {s.index.versions} before"
+}
 
 /// Structural/self-signature check, not a substitute for pinned-root provenance.
 pub fn bootstrap_error(root: meta.Meta, now: int) -> str {
@@ -170,6 +192,9 @@ pub fn advance(mut s: State, candidate: meta.Meta, now: int) -> str {
         if bound != "" { return bound }
         let verified = meta.verify(candidate, s.root, "targets")
         if verified != "" { return verified }
+        let found = look(s.index, candidate)
+        if found.error != "" { return found.error }
+        s.index = found.seen
         s.targets = copy candidate
         s.targets_mark = mark
         s.stage = 3
@@ -211,6 +236,10 @@ pub fn continuity(old: State, next: State) -> str {
         Mark { version: next.root.version, hash: meta.digest(next.root.wire) },
     )
     if root != "" { return root }
+    // No rotation makes a repository's index a thing it never had.
+    if old.index.format > 0 && next.index.format == 0 || next.index.versions < old.index.versions {
+        return "state-invalid"
+    }
     var reset = false
     if next.root.version != old.root.version {
         if old.root.version == 9223372036854775807 || next.root.version != old.root.version + 1 {
