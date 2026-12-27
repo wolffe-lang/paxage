@@ -26,7 +26,7 @@ pub struct Partial {
     rests: List[Rest],
 }
 
-/// Versions of one package older than `below` that the snapshot may lack, except those in looked, which it has if they
+/// Versions of one package older than `below`, or any version when that is empty, that the snapshot may lack, except those in looked, which it has if they
 /// exist. provides and replaces are the names some version of it provides or replaces, as far as anybody asked.
 pub struct Rest {
     name: str,
@@ -245,13 +245,16 @@ fn may_replace(p: model.Package, name: str) -> bool {
     false
 }
 
+/// Whether a rest may have version v.
+fn within(r: Rest, v: str) -> bool { r.below == "" || version.compare(v, r.below) < 0 }
+
 /// Whether a rest may have a package that meets need n.
 fn rest_may_meet(r: Rest, n: model.Need) -> bool {
     if r.arch != n.arch || r.slot != n.slot { return false }
     if holds(r.provides, n.name) { return true }
     if r.name != n.name { return false }
-    if n.op == "=" { return version.compare(n.version, r.below) < 0 && !holds(r.looked, n.version) }
-    if n.op == ">" || n.op == ">=" { return version.compare(n.version, r.below) < 0 }
+    if n.op == "=" { return within(r, n.version) && !holds(r.looked, n.version) }
+    if n.op == ">" || n.op == ">=" { return within(r, n.version) }
     true
 }
 
@@ -259,7 +262,7 @@ fn rest_may_meet(r: Rest, n: model.Need) -> bool {
 fn cut(s: model.Snapshot, list: List[int], found: End, r: Rest, at: int) -> End {
     for o in 0..list.len {
         if found.at >= 0 && o >= found.at { return copy found }
-        if version.compare(s.packages[list[o]].version, r.below) < 0 {
+        if within(r, s.packages[list[o]].version) {
             return End { at: o, rest: at }
         }
     }
