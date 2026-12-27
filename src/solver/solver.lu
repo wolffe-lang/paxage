@@ -49,6 +49,7 @@ pub struct Ask { kind: str, at: int, need: model.Need }
 struct Work {
     nodes: int,
     exceeded: bool,
+    ask: Ask,
     found: bool,
     selected: List[int],
     first: str,
@@ -137,7 +138,17 @@ struct Index {
     requires: List[List[int]],
     conflicts: List[List[int]],
     replaces: List[List[int]],
+    partial: bool,
+    p: Partial,
+    asked: List[bool],
+    ends: List[End],
+    heirs: List[bool],
+    keep_ends: List[End],
 }
+
+/// Where a list of candidates stops being known: at place `at` in it, rest `rest` may have a package that comes before
+/// the next one. at is -1 when the list is all there is.
+struct End { at: int, rest: int }
 
 fn before(p: model.Package, q: model.Package) -> bool {
     let v = version.compare(p.version, q.version)
@@ -210,23 +221,77 @@ fn need(mut x: Index, n: model.Need, own: bool) -> int {
     (mut x.own).push(own)
     (mut x.known).push(false)
     (mut x.meets).push(List[int]())
+    (mut x.asked).push(true)
+    (mut x.ends).push(End { at: -1, rest: -1 })
     id
+}
+
+fn holds(list: List[str], word: str) -> bool {
+    for w in list { if w == word { return true } }
+    false
+}
+
+/// Whether package p, of which only the key and what some version of it provides are known, may meet need n.
+fn may_meet(p: model.Package, n: model.Need) -> bool {
+    if p.arch != n.arch || p.slot != n.slot { return false }
+    if direct(p, n) { return true }
+    for o in p.provides { if o.name == n.name { return true } }
+    false
+}
+
+/// Whether package p, unread, may replace a package of this name.
+fn may_replace(p: model.Package, name: str) -> bool {
+    for r in p.replaces { if r.name == name { return true } }
+    false
+}
+
+/// Whether a rest may have a package that meets need n.
+fn rest_may_meet(r: Rest, n: model.Need) -> bool {
+    if r.arch != n.arch || r.slot != n.slot { return false }
+    if holds(r.provides, n.name) { return true }
+    if r.name != n.name { return false }
+    if n.op == "=" { return version.compare(n.version, r.below) < 0 && !holds(r.looked, n.version) }
+    if n.op == ">" || n.op == ">=" { return version.compare(n.version, r.below) < 0 }
+    true
+}
+
+/// The first place in a list of candidates that rest r may change, or the end already found when that comes first.
+fn cut(s: model.Snapshot, list: List[int], found: End, r: Rest, at: int) -> End {
+    for o in 0..list.len {
+        if found.at >= 0 && o >= found.at { return copy found }
+        if version.compare(s.packages[list[o]].version, r.below) < 0 {
+            return End { at: o, rest: at }
+        }
+    }
+    if found.at >= 0 { return copy found }
+    End { at: list.len, rest: at }
 }
 
 /// Finds the packages that meet need n, unless they are known.
 fn find(s: model.Snapshot, mut x: Index, n: int) {
     if x.known[n] { return }
     x.known[n] = true
+    if x.partial {
+        let need = copy x.needs[n]
+        x.asked[n] = holds(x.p.asked, "{need.name}@{need.arch}/{need.slot}")
+    }
     let name = x.names[x.needs[n].name] else -1
-    if name < 0 { return }
-    for o in 0..x.offers[name].len {
+    let offers = if name < 0 then 0 else x.offers[name].len
+    for o in 0..offers {
         let i = x.offers[name][o]
         let good = if x.own[n] {
             direct(s.packages[i], x.needs[n])
+        } else if x.partial && x.p.unread[i] {
+            may_meet(s.packages[i], x.needs[n])
         } else {
             satisfies(s.packages[i], x.needs[n])
         }
         if good { (mut x.meets[n]).push(i) }
+    }
+    for r in 0..x.p.rests.len {
+        if rest_may_meet(x.p.rests[r], x.needs[n]) {
+            x.ends[n] = cut(s, x.meets[n], x.ends[n], x.p.rests[r], r)
+        }
     }
 }
 
@@ -260,7 +325,7 @@ fn instead(s: model.Snapshot, mut x: Index, a: int, b: int) -> bool {
     false
 }
 
-fn index(s: model.Snapshot) -> Index {
+fn index(s: model.Snapshot, partial: bool, p: Partial) -> Index {
     var x = Index {
         names: Map[str, int](),
         offers: List[List[int]](),
@@ -279,6 +344,12 @@ fn index(s: model.Snapshot) -> Index {
         requires: List[List[int]](),
         conflicts: List[List[int]](),
         replaces: List[List[int]](),
+        partial,
+        p: copy p,
+        asked: List[bool](),
+        ends: List[End](),
+        heirs: List[bool](),
+        keep_ends: List[End](),
     }
     var ids = Map[str, int]()
     var slots = Map[str, int]()
@@ -326,17 +397,32 @@ fn index(s: model.Snapshot) -> Index {
         let i = ids[old] else -1
         (mut x.installed).push(i)
         var keeps = List[int]()
+        var end = End { at: -1, rest: -1 }
         if i >= 0 {
             x.was[i] = true
             let name = number(mut x, s.packages[i].name)
             for k in 0..x.stands[name].len {
                 // Another version in its slot, or a package that replaces it.
                 let a = x.stands[name][k]
-                if x.slots[a] == x.slots[i] || replaced(s.packages[a], s.packages[i]) {
+                // Of an unread package only the names it may replace are known.
+                if x.slots[a] == x.slots[i] ||
+                    x.partial && x.p.unread[a] && may_replace(s.packages[a], s.packages[i].name) ||
+                    replaced(s.packages[a], s.packages[i]) {
                     (mut keeps).push(a)
                 }
             }
+            for r in 0..x.p.rests.len {
+                let rest = copy x.p.rests[r]
+                let same = rest.name == s.packages[i].name &&
+                    rest.arch == s.packages[i].arch &&
+                    rest.slot == s.packages[i].slot
+                if same || holds(rest.replaces, s.packages[i].name) {
+                    end = cut(s, keeps, end, rest, r)
+                }
+            }
         }
+        (mut x.heirs).push(!x.partial || holds(x.p.heirs, old))
+        (mut x.keep_ends).push(end)
         (mut x.keeps).push(keeps)
     }
     for h in s.holds { (mut x.holds).push(ids[h] else -1) }
@@ -455,6 +541,7 @@ fn walk(
         return
     }
     var list = 1
+    var end = End { at: -1, rest: -1 }
     var which = at.holds
     var owner = -1
     var asks = -1
@@ -469,14 +556,34 @@ fn walk(
     }
     if kind == 4 {
         which = at.installed
+        if !ix.heirs[which] {
+            w.ask = Ask { kind: "installed", at: which, need: nothing().need }
+            return
+        }
         list = ix.keeps[which].len
+        end = copy ix.keep_ends[which]
     }
     if asks >= 0 {
         find(s, mut ix, asks)
+        if !ix.asked[asks] {
+            w.ask = Ask { kind: "need", at: -1, need: copy ix.needs[asks] }
+            return
+        }
         list = ix.meets[asks].len
+        end = copy ix.ends[asks]
     }
     var tried = false
-    for o in 0..list {
+    for o in 0..list + 1 {
+        if o == end.at {
+            // Who provides a name may do so at any version of its own, so all of its versions count.
+            var need = nothing().need
+            if asks >= 0 && !holds(ix.p.rests[end.rest].provides, ix.needs[asks].name) {
+                need = copy ix.needs[asks]
+            }
+            w.ask = Ask { kind: "more", at: end.rest, need }
+            return
+        }
+        if o == list { break }
         var candidate = -1
         if kind == 1 {
             candidate = ix.holds[which]
@@ -486,6 +593,10 @@ fn walk(
             candidate = ix.meets[asks][o]
         }
         if candidate < 0 { continue }
+        if ix.partial && ix.p.unread[candidate] {
+            w.ask = Ask { kind: "package", at: candidate, need: nothing().need }
+            return
+        }
         tried = true
         let other = clash(s, mut ix, x, depth, candidate)
         if other != -1 {
@@ -496,7 +607,7 @@ fn walk(
         if x.chosen.len <= depth { (mut x.chosen).push(-1) }
         x.chosen[depth] = candidate
         walk(s, wants, asked, mut ix, mut x, depth + 1, at, mut w)
-        if w.found || w.exceeded { return }
+        if w.found || w.exceeded || w.ask.kind != "" { return }
         if !x.blame[depth + 1][depth] {
             // This choice has no part in it, so no other candidate here can help either.
             for d in 0..depth { x.blame[depth][d] = x.blame[depth + 1][d] }
@@ -509,8 +620,32 @@ fn walk(
 
 /// Resolve the exact immutable snapshot; never returns a partial plan on refusal.
 pub fn resolve(s: model.Snapshot, wants: List[model.Need]) -> Plan {
-    var w = Work { nodes: 0, exceeded: false, found: false, selected: List[int](), first: "" }
-    var ix = index(s)
+    let all = Partial {
+        unread: List[bool](),
+        asked: List[str](),
+        heirs: List[str](),
+        rests: List[Rest](),
+    }
+    search(s, false, all, wants)
+}
+
+/// Resolve a snapshot that lacks what p says it lacks. The search is resolve()'s, step for step. Where it would need what
+/// is missing it stops, with status asks, and says what; the caller adds that and calls again. So the last call takes the
+/// steps, and gives the plan or the refusal, that resolve() has over all the packages.
+pub fn resolve_partial(s: model.Snapshot, p: Partial, wants: List[model.Need]) -> Plan {
+    search(s, true, p, wants)
+}
+
+fn search(s: model.Snapshot, partial: bool, p: Partial, wants: List[model.Need]) -> Plan {
+    var w = Work {
+        nodes: 0,
+        exceeded: false,
+        ask: nothing(),
+        found: false,
+        selected: List[int](),
+        first: "",
+    }
+    var ix = index(s, partial, p)
     var asked = List[int]()
     for n in wants { (mut asked).push(need(mut ix, n, false)) }
     var x = Search { chosen: List[int](), blame: List[List[bool]]() }
@@ -526,13 +661,14 @@ pub fn resolve(s: model.Snapshot, wants: List[model.Need]) -> Plan {
     )
     var status = "unsatisfiable"
     if w.found { status = "solved" } else if w.exceeded { status = "budget-exceeded" }
+    if w.ask.kind != "" { status = "asks" }
     var explanation = "exhaustive proof; {w.first}"
     if w.found {
         explanation = "complete plan"
     } else if w.exceeded {
         explanation = "search incomplete; {w.first}"
     }
-    Plan { status, ask: nothing(), selected: w.selected, nodes: w.nodes, explanation }
+    Plan { status, ask: w.ask, selected: w.selected, nodes: w.nodes, explanation }
 }
 
 fn nothing() -> Ask {
@@ -541,9 +677,4 @@ fn nothing() -> Ask {
         at: -1,
         need: model.Need { name: "", op: "any", version: "", arch: "", slot: "" },
     }
-}
-
-/// resolve(), over a snapshot that may lack some of its packages.
-pub fn resolve_partial(s: model.Snapshot, _p: Partial, wants: List[model.Need]) -> Plan {
-    resolve(s, wants)
 }
