@@ -128,6 +128,20 @@ fn read_phase(r: walk.Root) -> str {
     line
 }
 
+/// What the two copies and the record of their replacement come to, and why packages may not be changed because of it. The
+/// first word is "" where nothing can be said: in a directory, and where there is no record and the copies are the same.
+pub fn client(r: walk.Root) -> (str, str, client_record.Record) {
+    let me = client_swap.Owner { uid: 0, gid: 0 }
+    let rec = client_swap.read(r, me)
+    let written = client_swap.recorded(r.path)
+    if !walk.installed(r) || !written && !r.running { return ("", "", rec) }
+    let now = client_swap.copies(r, me)
+    let one = now.client != "" && now.client == now.recovery
+    if !written && one { return ("", "", rec) }
+    let what = client_record.decide(rec, now.client, now.recovery)
+    (what, copies_refusal(what, one), rec)
+}
+
 /// Whether PAX is starting: only then is a client tried, and only by the recovery copy.
 pub fn recovering(r: walk.Root) -> bool {
     if !r.running { return false }
