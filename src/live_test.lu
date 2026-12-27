@@ -30,6 +30,16 @@ fn main() -> int {
             ok = false
         }
     }
+    // A lost kernel copy must not keep PAX from starting, and must not look like nothing anywhere else.
+    if !row(live.not_kept_exit(true, recovery) == 0, "LIVE-not-kept-startup") { ok = false }
+    if !row(
+        live.not_kept_exit(true, session) == 10 &&
+            live.not_kept_exit(true, "") == 10 &&
+            live.not_kept_exit(false, recovery) == 10,
+        "LIVE-not-kept-elsewhere",
+    ) {
+        ok = false
+    }
     if !row(!live.phase(session, 254, 2, client, "init", false), "LIVE-no-boot-word") { ok = false }
     if !row(!live.phase(session, 254, 2, helper, "install", true), "LIVE-not-client") { ok = false }
     if !row(!live.phase(recovery, 254, 2, client, "rescue", true), "LIVE-not-rescuer") {
