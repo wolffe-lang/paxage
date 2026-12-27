@@ -1821,7 +1821,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
         if e != "" { return finish_open(o, 9, e) }
         return settle(o, c, o.cur.generation, "rescue: discarded {t}")
     }
-    let it = intent.parse(txn.read_rel(c, "{txn.state()}/transactions/{t}/intent", 268435456))
+    let it = intent.parse(txn.read_rel(c, "{txn.state()}/transactions/{t}/intent", intent.limit()))
     if it.error != "" { return finish_open(o, 9, it.error) }
     if it.transaction != t || it.from != o.cur.generation {
         return finish_open(o, 9, "rescue-ambiguous-generation (intent {it.transaction})")
