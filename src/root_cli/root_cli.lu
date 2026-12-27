@@ -6,8 +6,11 @@
 use walk
 use live as gate
 use admission
+use client_activation as activation
 use client_path
+use client_swap
 use reserved
+use start
 use txn
 use literal
 use staging
@@ -1382,7 +1385,7 @@ fn mutate(
                 }
             }
         }
-        if opts.purge { purge = opts.names }
+        if opts.purge { purge = copy opts.names }
     } else if verb == "autoremove" {
         var reach = List[str]()
         for p in o.pkgs {
@@ -1458,7 +1461,8 @@ fn mutate(
     for line in plan.summary { print(line) }
     if !changed {
         print("{verb} ok nothing to do")
-        return finish_open(o, 0, "")
+        if opts.dry_run { return finish_open(o, 0, "") }
+        return client_follows(o, c, verb, opts, news, place, 0)
     }
     if opts.dry_run {
         print(
@@ -1482,8 +1486,66 @@ fn mutate(
     let done = txn.execute(c, plan, o.g.generation)
     if done.error != "" && !txn.not_kept(done.error) { return finish_open(o, 1, done.error) }
     print("{verb} ok generation={done.generation}")
-    if done.error != "" { return finish_open(o, gate.exit_not_kept(c.root), done.error) }
-    finish_open(o, 0, "")
+    var code = 0
+    if done.error != "" {
+        eprint("paxage: {done.error}")
+        code = gate.exit_not_kept(c.root)
+    }
+    client_follows(o, c, verb, opts, news, place, code)
+}
+
+/// What must hold right before the client changes: the root, its lock, its disk and its phase are the same.
+fn unmoved(r: walk.Root) -> str {
+    let moved = admission.still(r)
+    if moved != "" { return moved }
+    gate.recheck(r, "install")
+}
+
+/// The end of a command that changed packages, or found nothing to change. On the running system enrolled with PAX's own
+/// repository, a new `pxg` package, or one that was asked for by name, now brings its client into place. Nothing the
+/// package's own work did depends on that. code is the exit that work has earned.
+///
+/// Slot R-O5: a system enrolled with another repository keeps its client. Slot R-O6: only where packages may change on
+/// the running system at all, which is the maintenance prompt.
+fn client_follows(
+    o: Open,
+    c: txn.Ctx,
+    verb: str,
+    opts: Opts,
+    news: List[txn.Pkg],
+    place: admission.Place,
+    code: int,
+) -> int {
+    let enrolled = gate.official_origin(o.g.repository) || place.enrolled
+    if !c.root.running || !enrolled || verb != "install" && verb != "upgrade" {
+        return finish_open(o, code, "")
+    }
+    let request = activation.named(opts.names)
+    var new = client_swap.New { version: "", sha256: "", length: 0 }
+    var features = List[str]()
+    for p in news {
+        // Every feature it declares: none is known to an empty list.
+        for f in package.unread(p.bytes, List[str]()).features { (mut features).push(f) }
+        if p.name != client_path.package() { continue }
+        var fresh = true
+        for q in o.pkgs { if q.name == p.name && q.digest == p.digest { fresh = false } }
+        if !fresh && request == "" { continue }
+        for rec in p.recs {
+            if rec.path == start.source() && rec.kind == "file" {
+                new = client_swap.New { version: p.version, sha256: rec.sha256, length: rec.length }
+            }
+        }
+    }
+    if new.version == "" { return finish_open(o, code, "") }
+    let me = client_swap.Owner { uid: 0, gid: 0 }
+    let done = activation.run(c.root, c.fail, me, new, request, features, unmoved)
+    if done.line != "" {
+        if done.code == 0 { print(done.line) } else { eprint("paxage: {done.line}") }
+    }
+    let end = if done.code != 0 { done.code } else { code }
+    // The locks stay until this program has ended: the outgoing client, which it runs from, may be removed only then.
+    if done.placed { return end }
+    finish_open(o, end, "")
 }
 
 /// The bytes the plan's payloads will add to the cache (those not already in
@@ -1933,6 +1995,11 @@ fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     if guard != "" { return finish_open(o, 9, "rescue-unknown-state {guard}") }
     let approved = gate.recheck(c.root, "rescue")
     if approved != "" { return finish_open(o, 9, approved) }
+    if c.root.running {
+        // Under the locks the program that ran from the outgoing client has ended: its second name can go.
+        let left = client_swap.tidy(c.root)
+        if left != "" { eprint("warning: client-leftover {left}") }
+    }
     if c.root.marked && !c.root.running {
         // As for the running system: a live journal, or nothing may be written to this disk.
         let journal = qualify.root(c.root.path)

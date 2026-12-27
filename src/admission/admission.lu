@@ -10,10 +10,12 @@ use std.x.crypto.sha2 as sha2
 
 /// Stand-ins for what a test cannot have: a session, a volume of its own, a proved disk, and the boot phase of a
 /// running root. All empty when shipped.
-pub struct Place { id: str, volume: bool, installer: bool, phase: str }
+pub struct Place { id: str, volume: bool, installer: bool, phase: str, enrolled: bool }
 
 /// The shipped program's place: every answer comes from the system.
-pub fn real() -> Place { Place { id: "", volume: false, installer: false, phase: "" } }
+pub fn real() -> Place {
+    Place { id: "", volume: false, installer: false, phase: "", enrolled: false }
+}
 
 /// One name's bytes and whether everything about it is as its writer made it. state: absent, sound, bad or unknown.
 struct File { state: str, line: str, bytes: List[byte], fd: int }
