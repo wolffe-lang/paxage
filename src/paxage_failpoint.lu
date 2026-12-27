@@ -44,6 +44,7 @@ fn main() -> int {
         installer: failpoint.word(given, "session") == "installer",
         phase: failpoint.word(given, "phase"),
         enrolled: failpoint.word(given, "enrolled") == "yes",
+        wait: failpoint.word(given, "wait").to_int() else 60000,
     }
     root_cli.run_with(a, f, transport.knobs(knobs), place)
 }
