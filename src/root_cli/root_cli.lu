@@ -747,6 +747,8 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
     if loaded.error != "" { u.error = loaded.error; return u }
     let ready = state.ready(loaded.value, now)
     if ready != "" { u.error = ready; return u }
+    let fewer = state.fewer(loaded.value)
+    if fewer != "" { eprint("paxage: warning: {fewer}") }
     let after = check_state(c)
     if after != "" { u.error = after; return u }
     u.entries = copy loaded.value.targets.entries
