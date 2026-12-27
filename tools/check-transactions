@@ -4042,13 +4042,32 @@ def client_trial_busy(r):
         r.repo.publish(universe())
 
 
+def filled(disk, fill):
+    """Fill a file system until the record of a replacement still fits and a copy of a client does not. What is free."""
+    def room():
+        os.sync()
+        v = os.statvfs(disk)
+        return v.f_bfree * v.f_frsize
+    with open(fill, 'wb', buffering=0) as f:
+        while room() > 262144:
+            before = f.tell()
+            try:
+                f.write(b'\0' * min(1 << 20, room() - 196608))
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+            if f.tell() == before:
+                break
+    return room()
+
+
 @row('client-full')
 def client_full(r):
     # A disk with no room for another copy: neither copy is touched, the system starts, and the next start with room finishes.
     if not target_rows('client-full'):
         return
-    if not can_mount():
-        print('  skipped client-full: needs root on Linux with mount(8); the sudo and guest takes run it', flush=True)
+    if not can_mount() or not shutil.which('mkfs.ext4'):
+        print('  skipped client-full: needs root on Linux with mount(8) and mkfs.ext4; the sudo and guest takes run it', flush=True)
         return
     lasting(r)
     enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=20000'
@@ -4061,20 +4080,18 @@ def client_full(r):
                 for path in (CLIENT, RECOVERY):
                     put(base / path, b'the client\n' + b'y' * 400000, 0o755)
                 ok(running('install', base, 'pxg', place=enrolled), f'client-full-{label}-setup')
-                disk = WORK / f'full-{label}'
-                disk.mkdir()
-                with Mounted(disk):
+                # A running system's disk has to be a journalled one, so memory will not do here.
+                disk, image = WORK / f'full-{label}', WORK / f'full-{label}.ext4'
+                subprocess.run(['truncate', '-s', '24M', str(image)], check=True)
+                subprocess.run(['mkfs.ext4', '-q', '-F', '-O', 'has_journal', str(image)], check=True, capture_output=True)
+                with Mounted(disk, 'ext4', image):
                     root = disk / 'root'
                     clone(base, root)
                     before = swapped(root)[:2]
+                    # rescue removes the outgoing client first, and that alone makes room for one copy. Without it there is none.
+                    (root / 'var/lib/paxage/client.outgoing').unlink()
                     fill = disk / 'fill'
-                    with open(fill, 'wb', buffering=0) as f:
-                        try:
-                            while True:
-                                f.write(b'\0' * 65536)
-                        except OSError:
-                            pass
-                    os.truncate(fill, max(0, fill.stat().st_size - 131072))
+                    check(0 < filled(disk, fill) < 300000, f'client-full-{label}-room')
                     p = running('rescue', root, place=starting)
                     check(p.returncode == 0 and line in p.stderr and swapped(root)[:2] == before, f'client-full-{label}', describe(p))
                     fill.unlink()
