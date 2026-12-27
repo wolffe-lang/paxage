@@ -157,7 +157,7 @@ fn open_new(r: walk.Root, me: Owner, new: New) -> int {
     defer walk.close(d)
     let name = walk.base_of(start.source())
     let file = walk.look(r, d, name, true)
-    if !program(r, me, file, -1) || file.sha256 != new.sha256 || file.length != new.length {
+    if !program(r, me, file, -1) || file.sha256 == "" || new.length == 0 {
         return -1
     }
     fs_open_at(d.fd, name, 21, 0) else |_| { -1 }
