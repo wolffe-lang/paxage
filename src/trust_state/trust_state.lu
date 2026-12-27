@@ -79,7 +79,7 @@ pub fn look(old: Seen, m: meta.Meta) -> Look {
         out.seen.format = meta.number(m.data, json.field(m.data, signed, "index"), "format")
     } else if top.height > 0 {
         out.seen.format = 1
-        if top.root.versions > old.versions { out.seen.versions = top.root.versions }
+        if top.root.versions >= 0 { out.seen.versions = top.root.versions }
     } else if old.format > 0 {
         out.error = "index-lost"
     }
