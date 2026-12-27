@@ -24,7 +24,7 @@ if [ "$mode" = static ]; then
     # The compiler accepts a cc-shaped linker, not shell text. Keep the real
     # executable as an environment value, so paths with spaces stay one word.
     export PAXAGE_STATIC_CC=$cc
-    printf '%s\n' '#!/bin/sh' 'exec "$PAXAGE_STATIC_CC" -static -Wl,--build-id=none "$@"' > "$linker"
+    printf '%s\n' '#!/bin/sh' 'exec "$PAXAGE_STATIC_CC" -Wl,--build-id=none "$@"' > "$linker"
     chmod 755 "$linker"
     trap 'rm -f "$linker"' EXIT
 fi
