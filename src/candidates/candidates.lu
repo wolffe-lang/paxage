@@ -473,7 +473,7 @@ fn who(mut p: Search, n: model.Need) {
     } else {
         open(mut p, n.name, n.arch, n.slot)
     }
-    providers(mut p, n)
+    if n.op == "none" { providers(mut p, n) }
 }
 
 /// Asks for the manifest of the newest listed package of that name that meets a need, if the search has read none yet
