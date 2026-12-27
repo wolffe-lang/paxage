@@ -109,7 +109,7 @@ pub fn after(
     let held = client_swap.read(r, me)
     if held.error != "" ||
         client_record.render(held) != client_record.render(rec) ||
-        client_record.decide(held, now.client, now.recovery) != "restore" {
+        client_record.decide(held, now.client, now.recovery) == "newer" {
         return "warning: client-changed: a copy or the record changed during the trial; nothing was changed"
     }
     if end.error != "" || end.status != 0 { return put_back(r, fp, me, rec, reason(end)) }
