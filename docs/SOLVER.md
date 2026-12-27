@@ -52,6 +52,16 @@ than anyone will wait for. install and upgrade use 1,000,000, a matter of second
 `budget-exceeded`, exit 4. An exhaustive search with no valid leaf returns
 `unsatisfiable`, exit 3. Neither returns a partial plan.
 
+A list that is too long to read whole is searched a part at a time. The caller gives the
+packages it has read, the versions it has only seen listed, and where its lists stop. The
+search takes the same steps as over the whole list, and stops where it would need what is
+missing: who meets a need or may stand in for an installed package, the manifest of a listed
+version, or older versions. The caller adds that and searches again from the start. It never
+settles for an older version, or another package, while an unread one may come first. So the
+last search has the plan, the refusal, the explanation and the count of nodes that the whole
+list gives, and the budget, which counts that search alone, ends it at the same node. The
+unit rows compare the two on 10,000 graphs, each with a sufficient and a small budget.
+
 ## S3 — Explanation and independent checker
 
 A refusal identifies its category, snapshot package count, searched node count,
