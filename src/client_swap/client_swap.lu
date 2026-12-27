@@ -321,7 +321,7 @@ pub fn follow(r: walk.Root, fp: failpoint.Fail, me: Owner, rec: client_record.Re
     str,
 ) {
     let want = Copies { client: rec.trial_sha, recovery: rec.active_sha }
-    replace(r, fp, me, BIN, RECOVERY_DIR, RECOVERY_OUTGOING, want, "client:followed")
+    replace(r, fp, me, BIN, RECOVERY_DIR, "", want, "client:followed")
 }
 
 /// The client becomes the recovery copy again. The one that failed has ended, so it needs no second name.
