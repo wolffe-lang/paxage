@@ -42,7 +42,7 @@ pub fn before(
         if e != "" { return settled(rec, "warning: client-record: {e}") }
         return settled(rec, "client: {rec.trial} was not put in place; {rec.active} stays")
     }
-    if what == "trial" {
+    if what == "trial" || what == "restore" {
         if !here {
             return settled(
                 rec,
