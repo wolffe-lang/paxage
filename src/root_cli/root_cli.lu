@@ -2046,7 +2046,7 @@ fn unowned_rules(o: Open, patterns: List[unowned.Pattern]) -> unowned.Rules {
     // The client and its recovery copy belong to no package. They count as known while they are what the record says.
     let (what, _refusal, _rec) = gate.client(o.c.root)
     let known = if what == "" { "none" } else { client_record.known(what) }
-    if known == "both" { unowned.record(mut r, "bin/pxg", false) }
+    if known != "" { unowned.record(mut r, "bin/pxg", false) }
     if known != "none" { unowned.record(mut r, "usr/lib/pax-recovery/pxg", false) }
     r
 }
