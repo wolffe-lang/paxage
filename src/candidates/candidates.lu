@@ -415,7 +415,7 @@ fn list(mut p: Search, e: index.Entry, alone: bool) {
     var mark = ""
     if e.withdrawn != "" { mark = "withdrawn: {e.withdrawn}" }
     if e.removed != "" { mark = "removed: {e.removed}" }
-    if needs != "" || mark != "" && !wanted {
+    if needs != "" {
         for q in p.passed {
             if q.name == key[1] && q.arch == key[2] && q.slot == key[3] && q.version == key[4] {
                 return
