@@ -99,17 +99,12 @@ pub fn quote(s: str) -> str {
 // One list of bytes that grows. Adding each row to a text would copy all rows before it, and none of those copies is given
 // back until the command ends: memory would grow with the square of the rows (#233).
 fn join_rows(rows: List[str]) -> str {
-    var out = List[byte]()
-    (mut out).push(91 as byte)
+    var s = "["
     for i in 0..rows.len {
-        if i > 0 {
-            (mut out).push(44 as byte)
-            (mut out).push(32 as byte)
-        }
-        for b in rows[i].bytes() { (mut out).push(b) }
+        if i > 0 { s += ", " }
+        s += rows[i]
     }
-    (mut out).push(93 as byte)
-    str_from_utf8(out) else |_| { "" }
+    s + "]"
 }
 
 /// Canonical bytes of a generation record.
