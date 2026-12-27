@@ -55,7 +55,7 @@ fn later(line: str) -> bool {
     let words = text.split(line, " ")
     if words.len != 2 || words[0] != "paxage-client" { return false }
     let n = words[1].to_int() else |_| { return false }
-    n > 1 && "{n}" == words[1]
+    n > 1 && "{n}" != words[1]
 }
 
 /// Read a record. Only the spelling `render` gives is sound, so that two records that mean the same are the same bytes.
