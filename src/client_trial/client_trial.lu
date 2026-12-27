@@ -1,0 +1,32 @@
+//! What the recovery copy does at a start about a client that is being replaced. Not there yet.
+
+use walk
+use failpoint
+use client_record
+use client_swap
+use start
+
+/// What the first look came to.
+pub struct Next { trial: bool, rec: client_record.Record, line: str }
+
+/// Settle what is written and what is there, or begin the trial.
+pub fn before(
+    _r: walk.Root,
+    _fp: failpoint.Fail,
+    _me: client_swap.Owner,
+    _release: str,
+    _here: bool,
+) -> Next {
+    Next { trial: false, rec: client_record.parse(List[byte]()), line: "not there yet" }
+}
+
+/// The trial has ended.
+pub fn after(
+    _r: walk.Root,
+    _fp: failpoint.Fail,
+    _me: client_swap.Owner,
+    _rec: client_record.Record,
+    _end: start.Ended,
+) -> str {
+    "not there yet"
+}
