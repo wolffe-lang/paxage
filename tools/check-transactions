@@ -1844,6 +1844,135 @@ def kernel_reserve_large_record(r):
         r.repo.publish(universe())
 
 
+def record_order(data):
+    """The record with a directory made after everything else: no reader takes such an order."""
+    lines = data.split(b'\n')[:-2]
+    count = int(lines[5].split(b'\t')[1])
+    lines.append(b'op\t%d\tmkdir\tusr/new\tabsent\t0\t0\t0\t0\t\t\tdir\t493\t0\t0\t0\t\t\t0' % count)
+    lines[5] = b'ops\t%d' % (count + 1)
+    body = b'\n'.join(lines) + b'\n'
+    return body + b'end\t' + hashlib.sha256(body).hexdigest().encode() + b'\n'
+
+
+RECORD_DAMAGE = {'one-bit': lambda b: b[:-20] + bytes([b[-20] ^ 1]) + b[-19:], 'cut-short': lambda b: b[:-100], 'empty': lambda b: b'',
+                 'missing': None, 'wrong-order': record_order}
+
+
+def damage(path, how):
+    if RECORD_DAMAGE[how] is None:
+        path.unlink()
+    else:
+        path.write_bytes(RECORD_DAMAGE[how](path.read_bytes()))
+
+
+class Each:
+    """One case of several: a red one is reported and the next still runs."""
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        return kind is RowFailed
+
+
+def cut_after_commit(root, *args):
+    q = pxg(*args, '--root', root, '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
+    if q.returncode != CRASH_EXIT:
+        raise RuntimeError(describe(q))
+    return next((root / 'var/lib/paxage/transactions').iterdir())
+
+
+@row('kernel-reserve-damaged-record')
+def kernel_reserve_damaged_record(r):
+    # The outgoing kernel is kept although the transaction's record cannot be read: the previous generation says which file
+    # it is, and the backup with that hash is there (#243).
+    try:
+        base = kernel_root(r, 'kernel-damaged-base', ['1-1'])
+        r.repo.publish(universe() + [kernel_package('2-1')])
+        want = [hashlib.sha256(kernel_manifest(r, '1-1')).hexdigest() + '.payload']
+        whole = r.copy(base, 'kernel-damaged-none')
+        cut_after_commit(whole, 'upgrade')
+        ok(pxg('rescue', '--root', whole), 'kernel-damaged-none-rescue')
+        for how in RECORD_DAMAGE:
+            with Each():
+                root = r.copy(base, f'kernel-damaged-{how}')
+                damage(cut_after_commit(root, 'upgrade') / 'intent', how)
+                recovered_twice(r, root, f'kernel-damaged-{how}-kept', tree_digest(whole))
+                check(reserve_of(root) == want, f'kernel-damaged-{how}-reserve', f'{reserve_of(root)}')
+    finally:
+        r.repo.publish(universe())
+
+
+def not_kept(p, root, name, code, said, line, reserve):
+    """The transaction is finished, the root works, an older reserve is left alone, and the loss is said once, by name."""
+    lost = [x for x in p.stderr.splitlines() if 'kernel-not-kept' in x]
+    check(p.returncode == code and said in p.stdout and lost == [f'paxage: kernel-not-kept: {line}'], name, describe(p))
+    check(reserve_of(root) == reserve and not list((root / 'var/lib/paxage/transactions').iterdir()), f'{name}-finished',
+          f'{reserve_of(root)}')
+    q = pxg('rescue', '--root', root)
+    check(q.returncode == 0 and 'nothing to do' in q.stdout and not q.stderr, f'{name}-second', describe(q))
+    ok(pxg('verify', '--root', root), f'{name}-verify')
+
+
+@row('kernel-reserve-lost')
+def kernel_reserve_lost(r):
+    # What cannot be kept is named, the work goes on, and the exit is 10: done, but the way back to that kernel is gone.
+    try:
+        base = kernel_root(r, 'kernel-lost-base', ['1-1', '2-1'])
+        r.repo.publish(universe() + [kernel_package('3-1')])
+        older = [hashlib.sha256(kernel_manifest(r, '1-1')).hexdigest() + '.payload']
+        check(reserve_of(base) == older, 'kernel-lost-older', f'{reserve_of(base)}')
+        named = 'pax-kernel 2-1, replaced by generation 3, was not kept: '
+
+        def bit(path):
+            data = path.read_bytes()
+            path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+
+        def backups(t):
+            return [p for p in (t / 'backup').iterdir()]
+        previous = 'var/lib/paxage/generations/2'
+        for case, spoil, line in (
+                ('backup', lambda root, t: [bit(p) for p in backups(t)], named + 'no backup has its kernel file'),
+                ('backup-and-record', lambda root, t: ([bit(p) for p in backups(t)], damage(t / 'intent', 'one-bit')),
+                 named + 'no backup has its kernel file'),
+                ('no-backup', lambda root, t: [p.unlink() for p in backups(t)], named + 'no backup has its kernel file'),
+                ('generation', lambda root, t: damage(root / previous / 'db.pxg', 'cut-short'),
+                 named + 'generation 2 cannot be read'),
+                ('manifest', lambda root, t: bit(root / previous / 'manifests' / hashlib.sha256(kernel_manifest(r, '2-1')).hexdigest()),
+                 named + 'its manifest in generation 2 cannot be read'),
+                ('generation-and-record', lambda root, t: (damage(root / previous / 'db.pxg', 'cut-short'),
+                                                           damage(t / 'intent', 'one-bit')),
+                 'if generation 3 replaced a pax-kernel, it was not kept: generation 2 and the record of t3 cannot be read')):
+            with Each():
+                root = r.copy(base, f'kernel-lost-{case}')
+                spoil(root, cut_after_commit(root, 'upgrade'))
+                not_kept(pxg('rescue', '--root', root), root, f'kernel-lost-{case}', 10, 'rescue: finished t3', line, older)
+
+        # The same inside the command itself, without a cut.
+        with Each():
+            root = r.copy(base, 'kernel-lost-upgrade')
+            proc, fifo, line = paused(root, 'commit-renamed', 'upgrade', '--root', root, '--now', NOW)
+            for p in backups(root / 'var/lib/paxage/transactions/t3'):
+                bit(p)
+            not_kept(resume(proc, fifo), root, 'kernel-lost-upgrade', 10, 'upgrade ok generation=3',
+                     named + 'no backup has its kernel file', older)
+
+        # Nothing is said when no kernel was replaced, however damaged the record is. No newer kernel may be listed here: an
+        # install on such a root would take it along.
+        r.repo.publish(universe() + [kernel_package('2-1')])
+        for case, start, args in (('other-package', base, ('install', 'alpha')), ('first-kernel', None, ('install', 'pax-kernel'))):
+            with Each():
+                root = r.copy(start, f'kernel-lost-{case}') if start else r.ready(f'kernel-lost-{case}', 'alpha')
+                before = reserve_of(root)
+                damage(cut_after_commit(root, *args) / 'intent', 'one-bit')
+                p = pxg('rescue', '--root', root)
+                check(p.returncode == 0 and 'rescue: finished' in p.stdout and not p.stderr and reserve_of(root) == before,
+                      f'kernel-lost-{case}-silent', describe(p))
+                have = {q['name']: q['version'] for q in status(root)['packages']}
+                check(have.get('pax-kernel') == '2-1' and 'alpha' in have, f'kernel-lost-{case}-installed', f'{have}')
+    finally:
+        r.repo.publish(universe())
+
+
 @row('kernel-reserve-cuts')
 def kernel_reserve_cuts(r):
     # A cut at each cleanup hook of the kernel change, then rescue twice, leaves the uncut result, reserve included.
