@@ -1,0 +1,218 @@
+//! member: false
+//! Test-only witness of `same-plan`: a search that reads the package index as it goes, against one over the whole list.
+//! Argument: FILE, lines that make up cases. Each ends with a line `.`:
+//!
+//! - `P SHA256 PAGE` and `M SHA256 MANIFEST`, the pages and manifests there are; they stay for the cases after it;
+//! - `clear` forgets them;
+//! - `I FIELD`, an object with the signed list's index field;
+//! - `O SHA256`, an installed package, by its manifest; `H SHA256` the same, and held;
+//! - `W NAME OP VERSION` a want, `N NAME OP VERSION` one from the command line; the version of `any` is empty;
+//! - `B N`, the budget; `slow`, to read only what the search has come to.
+//!
+//! For each case one line: `same` or `differs`, then what both did.
+
+use candidates
+use model
+use package_index as index
+use schema
+use solver
+use std.str as text
+use trust_io as io
+use trust_json as json
+use trust_package as package
+use version
+
+fn number(s: str) -> int { s.to_int() else -1 }
+
+fn need(line: str) -> model.Need {
+    let w = text.split(line, " ")
+    model.Need {
+        name: w[1],
+        op: w[2],
+        version: if w.len > 3 then w[3] else "",
+        arch: "x86_64",
+        slot: "default",
+    }
+}
+
+fn manifest(files: Map[str, str], sha256: str) -> model.Package {
+    let content = "{files[sha256] else ""}\n".bytes()
+    let d = package.parse(content)
+    if d.error != "" { print("BAD manifest {sha256} {d.error}") }
+    schema.package(d, 0)
+}
+
+struct Case {
+    top: index.Top,
+    owns: List[candidates.Own],
+    held: List[str],
+    wants: List[model.Need],
+    named: List[model.Need],
+    budget: int,
+    eager: bool,
+}
+
+/// The whole list as a client without an index takes it: every readable version, but no older one of an installed name
+/// unless a request asks for it, and no marked one unless it is named exactly.
+struct Whole { packages: List[model.Package], all: int }
+
+fn eligible(c: Case, e: index.Entry) -> bool {
+    var exact = false
+    for n in c.named {
+        if n.op == "=" && n.name == e.key[1] && version.compare(n.version, e.key[4]) == 0 {
+            exact = true
+        }
+    }
+    if (e.withdrawn != "" || e.removed != "") && !exact { return false }
+    for o in c.owns {
+        if o.p.name != e.key[1] || version.compare(e.key[4], o.p.version) >= 0 { continue }
+        var asked = false
+        for n in c.named {
+            if n.name != e.key[1] || n.op == "any" { continue }
+            var it = copy o.p
+            it.version = copy e.key[4]
+            it.provides = List[model.Offer]()
+            var now = copy o.p
+            now.provides = List[model.Offer]()
+            if solver.satisfies(it, n) && !solver.satisfies(now, n) { asked = true }
+        }
+        if !asked { return false }
+    }
+    true
+}
+
+fn whole(c: Case, pages: Map[str, str], files: Map[str, str]) -> Whole {
+    var out = Whole { packages: List[model.Package](), all: 0 }
+    var w = index.start(c.top, List[str](), false)
+    var next = index.wants(w)
+    while next != "" {
+        let content = (pages[next] else "").bytes()
+        index.give(mut w, content)
+        for e in w.entries {
+            if e.key[0] != "package" { continue }
+            out.all += 1
+            if candidates.lacks(e, ["setid"]) != "" { continue }
+            var mine = false
+            for o in c.owns { if o.digest == e.manifest.sha256 { mine = true } }
+            if mine || !eligible(c, e) { continue }
+            (mut out.packages).push(manifest(files, e.manifest.sha256))
+        }
+        next = index.wants(w)
+    }
+    if index.error(w) != "" { print("BAD index {index.error(w)}") }
+    for o in c.owns { (mut out.packages).push(copy o.p) }
+    out
+}
+
+fn compare(c: Case, pages: Map[str, str], files: Map[str, str]) {
+    let w = whole(c, pages, files)
+    var ids = List[str]()
+    for o in c.owns { (mut ids).push(model.id(o.p)) }
+    let s = model.Snapshot {
+        packages: w.packages,
+        installed: ids,
+        holds: copy c.held,
+        arch: "x86_64",
+        slot: "default",
+        budget: c.budget,
+    }
+    let want = solver.resolve(s, c.wants)
+    var p = candidates.start(c.top, "x86_64", "default", ["setid"], c.owns, c.named)
+    p.eager = c.eager
+    var bytes = 0
+    var got = candidates.solve(mut p, c.wants, c.held, c.budget)
+    // A page counts once: a client keeps it.
+    var once = Map[str, int]()
+    // Every turn reads something new, so this many mean that it never ends: a red row, not a hang.
+    while got.status == "read" && p.runs < 4 * w.all + 1000 {
+        var j = candidates.job(mut p)
+        while j.kind != "" {
+            if j.kind == "page" {
+                let there = pages[j.sha256] else ""
+                if (once[j.sha256] else 0) == 0 { bytes += j.length }
+                once[j.sha256] = 1
+                let content = there.bytes()
+                candidates.page(mut p, content, there != "")
+            } else {
+                bytes += j.length
+                candidates.manifest(mut p, j.item, manifest(files, j.sha256), "")
+            }
+            j = candidates.job(mut p)
+        }
+        got = candidates.solve(mut p, c.wants, c.held, c.budget)
+    }
+    var good = got.status == want.status &&
+        got.nodes == want.nodes &&
+        got.explanation == want.explanation &&
+        got.picks.len == want.selected.len
+    var plan = ""
+    for i in 0..got.picks.len {
+        let k = copy got.picks[i]
+        let id = if k.own >= 0 then model.id(p.owns[k.own].p) else model.id(p.items[k.item].p)
+        plan += " {id}"
+        if good && id != model.id(s.packages[want.selected[i]]) { good = false }
+    }
+    let word = if good then "same" else "differs"
+    print(
+        "{word} status={want.status}/{got.status} nodes={want.nodes}/{got.nodes} runs={p.runs} steps={p.steps} pages={once.len} manifests={p.manifests} versions={w.all} bytes={bytes}{p.error}",
+    )
+    if !good { print("DETAIL {want.explanation} / {got.explanation}{plan}") }
+}
+
+fn fresh() -> Case {
+    Case {
+        top: index.Top {
+            height: 0,
+            root: index.Ref { length: 0, sha256: "", versions: 0 },
+            error: "",
+        },
+        owns: List[candidates.Own](),
+        held: List[str](),
+        wants: List[model.Need](),
+        named: List[model.Need](),
+        budget: 1000000,
+        eager: true,
+    }
+}
+
+fn main() -> int {
+    let a = env_args()
+    if a.len != 1 { return 2 }
+    let input = io.read(a[0], 268435456)
+    if input.error != "" { return 2 }
+    var pages = Map[str, str]()
+    var files = Map[str, str]()
+    var c = fresh()
+    for line in text.split(str_from_utf8(input.bytes) else "", "\n") {
+        if line == "" { continue }
+        if line == "clear" {
+            pages = Map[str, str]()
+            files = Map[str, str]()
+        } else if line == "slow" {
+            c.eager = false
+        } else if line == "." {
+            region one { compare(c, pages, files) }
+            c = fresh()
+        } else if line.starts_with("P ") {
+            pages[line[2..66]] = line[67..]
+        } else if line.starts_with("M ") {
+            files[line[2..66]] = line[67..]
+        } else if line.starts_with("I ") {
+            let content = line[2..].bytes()
+            let field = json.parse(content)
+            c.top = index.top(field, 0)
+        } else if line.starts_with("O ") || line.starts_with("H ") {
+            let p = manifest(files, line[2..])
+            if line.starts_with("H ") { (mut c.held).push(model.id(p)) }
+            (mut c.owns).push(candidates.Own { p, digest: line[2..] })
+        } else if line.starts_with("W ") {
+            (mut c.wants).push(need(line))
+        } else if line.starts_with("N ") {
+            (mut c.wants).push(need(line))
+            (mut c.named).push(need(line))
+        } else if line.starts_with("B ") {
+            c.budget = number(line[2..])
+        }
+    }
+    0
+}

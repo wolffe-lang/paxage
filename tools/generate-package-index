@@ -302,14 +302,15 @@ BUILDINFO = (f'buildinfo {{ schema: 1, features: [], recipe: "{"0" * 64}", sourc
 PAYLOAD = bytes(1024)
 
 
-def package(name, version, requires=(), provides=(), replaces=(), features=()):
+def package(name, version, requires=(), provides=(), replaces=(), features=(), conflicts=()):
     """A package without files: its entries, and its three files by logical name."""
     offers = ', '.join(f'provide {{ name: "{p}", version: "{version}" }}' for p in provides)
     manifest = (f'manifest {{ schema: 1, features: [{", ".join(json.dumps(f) for f in features)}], name: "{name}", '
                 f'version: "{version}", arch: "x86_64", slot: "default", license: "test-only", '
                 f'sources: [source {{ name: "test-source", sha256: "{"0" * 64}", length: 0 }}], '
                 f'buildinfo: "{digest(BUILDINFO)}", installed_bytes: 0, installed_inodes: 0, '
-                f'requires: [{", ".join(requires)}], optional: [], provides: [{offers}], conflicts: [], '
+                f'requires: [{", ".join(requires)}], optional: [], provides: [{offers}], '
+                f'conflicts: [{", ".join(conflicts)}], '
                 f'replaces: [{", ".join(dep(r) for r in replaces)}], files: [], configs: [], actions: [] }}\n').encode()
     kinds = {'manifest': ('manifest', manifest), 'payload': ('payload.tar', PAYLOAD), 'buildinfo': ('buildinfo', BUILDINFO)}
     files = {kind: {'length': len(data), 'sha256': digest(data)} for kind, (_, data) in kinds.items()}

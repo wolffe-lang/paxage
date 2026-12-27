@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Row same-plan: a search that reads the package index as it goes gives the whole list's plan, and its refusals (TRUST T26).
+
+    check-package-index-plans [--repositories N] [--seed S] [--big VERSIONS]
+
+Runs target/bin/plans-probe (tools/check-test builds it) on small random repositories: names that provide and replace each
+other, version ranges, conflicts, marks, features the client lacks, installed and held packages, requests by exact version,
+and budgets that end the search. Status, nodes, words and plan must be equal. Then the big site and the worst cases, for
+which it prints how often the search began again and what it read.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+PROBE = ROOT / 'target/bin/plans-probe'
+loader = importlib.machinery.SourceFileLoader('generate_package_index', str(ROOT / 'tools/generate-package-index'))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+gi = importlib.util.module_from_spec(spec)
+loader.exec_module(gi)
+FAILED = []
+
+
+def check(ok, name, detail=''):
+    print(f'{"PASS" if ok else "FAIL"} {name}{"" if ok else f" {detail}"[:600]}', flush=True)
+    if not ok:
+        FAILED.append(name)
+
+
+def stock(packages, page=None):
+    """The lines for the pages and manifests of these packages, and the index field."""
+    kept = gi.PAGE, gi.FILL
+    if page:
+        gi.PAGE, gi.FILL = page, page * 3 // 4  # a reader does not depend on where a writer cuts
+    try:
+        tree = gi.Tree()
+        tree.apply(gi.unique(entries for entries, _ in packages))
+    finally:
+        gi.PAGE, gi.FILL = kept
+    out = [b'P %s %s' % (name.encode(), tree.pages[name]) for name in gi.reachable(tree)]
+    for entries, files in packages:
+        text = next(data for name, data in files.items() if name.endswith('.manifest'))
+        out.append(b'M %s %s' % (entries[0]['value']['files']['manifest']['sha256'].encode(), text.rstrip(b'\n')))
+    return out, b'I ' + gi.canonical({'index': tree.index}), tree
+
+
+def sha(package):
+    return package[0][0]['value']['files']['manifest']['sha256'].encode()
+
+
+OPS = ('any', 'any', 'any', '=', '>=', '<', '<=', '>', '!=')
+
+
+def small(rng):
+    """One random repository and what is asked of it, as lines."""
+    names = [f'p{i}' for i in range(rng.randint(2, 6))]
+    words = names + ['cap', 'word']
+
+    def dep():
+        op = rng.choice(OPS)
+        return gi.dep(rng.choice(words), op, '' if op == 'any' else f'{rng.randint(1, 6)}-1')
+    packages = {}
+    for n in names:
+        for v in rng.sample(range(1, 9), rng.randint(1, 6)):
+            p = gi.package(n, f'{v}-1', [dep() for _ in range(rng.choice((0, 0, 1, 1, 2)))],
+                           [w for w in words if w != n and rng.random() < 0.08],
+                           [w for w in names if w != n and rng.random() < 0.06],
+                           ['later'] if rng.random() < 0.08 else (), [dep()] if rng.random() < 0.12 else ())
+            if rng.random() < 0.06:
+                p[0][0]['value'][rng.choice(('withdrawn', 'removed'))] = 'A reason.'
+            packages[n, v] = p
+    lines, field, _ = stock(list(packages.values()), rng.choice((900, 1800, None)))
+    out = [b'clear', *lines, field]
+    own = {}
+    for n in names:
+        have = [v for (m, v), p in packages.items() if m == n and not p[0][0]['value']['features']]
+        if have and rng.random() < 0.45:
+            own[n] = rng.choice(have)
+    held = rng.random() < 0.3
+    for n, v in own.items():
+        out.append((b'H ' if held and rng.random() < 0.7 else b'O ') + sha(packages[n, v]))
+        if rng.random() < 0.5:
+            out.append(b'W %s any ' % n.encode())
+    for _ in range(rng.choice((0, 1, 1, 2))):
+        n, op = rng.choice(words + ['nobody']), rng.choice(OPS)
+        v = '' if op == 'any' else f'{rng.randint(1, 8)}-1'
+        if op == '=' and any('removed' in p[0][0]['value'] for (m, w), p in packages.items() if m == n and f'{w}-1' == v):
+            continue  # refused by name, before any search: another row
+        out.append(b'N %s %s %s' % (n.encode(), op.encode(), v.encode()))
+    if rng.random() < 0.25:
+        out.append(b'B %d' % rng.randint(1, 12))
+    return [*out, b'.']
+
+
+def probe(work, lines):
+    path = Path(work) / 'cases'
+    path.write_bytes(b'\n'.join(lines) + b'\n')
+    p = subprocess.run([str(PROBE), str(path)], capture_output=True, text=True, timeout=850)
+    if p.returncode != 0:
+        raise SystemExit(f'FAIL plans-probe exit={p.returncode} {p.stdout[-300:]} {p.stderr[-300:]}')
+    return p.stdout.splitlines()
+
+
+def same_plan(work, a):
+    rng, seen, bad, at = random.Random(a.seed), {}, [], 0
+    total = {'runs': 0, 'steps': 0, 'whole': 0, 'pages': 0, 'manifests': 0, 'versions': 0}
+    while at < a.repositories:
+        count = min(500, a.repositories - at)
+        said = probe(work, [line for _ in range(count) for line in small(rng)])
+        results = [x for x in said if x.startswith(('same ', 'differs '))]
+        if len(results) != count or any(x.startswith('BAD') for x in said):
+            raise SystemExit(f'FAIL same-plan answers={len(results)} of {count} {[x for x in said if x.startswith("BAD")][:2]}')
+        for i, text in enumerate(results):
+            m = re.fullmatch(r'(\S+) status=(\S+)/(\S*) nodes=(\d+)/(\d+) runs=(\d+) steps=(\d+) pages=(\d+) manifests=(\d+) versions=(\d+) bytes=\d+(.*)', text)
+            seen[m[2]] = seen.get(m[2], 0) + 1
+            for k, v in zip(('whole', 'runs', 'steps', 'pages', 'manifests', 'versions'), (m[4], *m.group(6, 7, 8, 9, 10))):
+                total[k] += int(v)
+            if m[1] != 'same':
+                bad.append(f'repository {at + i}: {text}')
+        at += count
+    mixed = a.repositories < 1000 or all(seen.get(k, 0) > a.repositories // 50 for k in ('solved', 'unsatisfiable', 'budget-exceeded'))
+    check(not bad and mixed, 'same-plan', f'{len(bad)} differ, {seen}: {bad[:3]}')
+    print(f'  same-plan: repositories={at} seed={a.seed} {seen} {total}')
+
+
+def measured(work, name, lines, limit=None):
+    started = time.monotonic()
+    said = probe(work, lines)
+    text = next((x for x in said if x.startswith(('same ', 'differs '))), '')
+    m = re.search(r'nodes=(\d+)/\d+ runs=(\d+) steps=(\d+) pages=(\d+) manifests=(\d+)', text)
+    check(text.startswith('same ') and (not limit or limit(*map(int, m.groups()))), name, repr(said)[:500])
+    print(f'  {name}: {text} secs={time.monotonic() - started:.1f}')
+
+
+def big(work, a):
+    packages = list(gi.site(a.big // 10, a.big, 20261226))
+    lines, field, tree = stock(packages)
+    counts = {}
+    for entries, _ in packages:
+        counts.setdefault(entries[0]['key'][1], []).append(entries)
+    most = max(counts, key=lambda n: len(counts[n]))
+    plain = next(n for n in sorted(counts) if len(counts[n]) == 1 and b'requires: []' in next(
+        d for e, f in packages if e[0]['key'][1] == n for k, d in f.items() if k.endswith('.manifest')))
+    height = tree.index['height']
+    measured(work, 'big-install-one', [*lines, field, b'N %s any ' % plain.encode(), b'.'],
+             lambda whole, runs, steps, pages, manifests: pages == height and manifests == 1)
+    old = counts[most][len(counts[most]) // 2][0]['key'][4]
+    measured(work, 'big-install-with-dependencies', [*lines, field, b'N %s any ' % most.encode(), b'.'])
+    measured(work, 'big-install-old-version', [*lines, field, b'N %s = %s' % (most.encode(), old.encode()), b'.'])
+    # The bound for one version by name, dependencies aside: the way to it, and the way to who provides the name, which lies
+    # behind the newest version. Both begin at the top page. Without providers it is 2 * height - 1 pages and one manifest.
+    provided = {e[1]['key'][1] for e, _ in packages if len(e) > 1 and e[1]['key'][0] == 'provides'}
+    free = {n for n in counts if n not in provided}
+    bare = {}
+    for e, f in packages:
+        n = e[0]['key'][1]
+        if n in free and not e[0]['value']['features'] and b'requires: []' in next(d for k, d in f.items() if k.endswith('.manifest')):
+            bare.setdefault(n, []).append(e)
+    bare = {n: bare[n] for n in sorted(bare, key=lambda n: -len(bare[n]))[:40]}
+    asked = [(n, e[0]['key'][4]) for n, es in bare.items() for e in (es[:1] + es[len(es) // 2:len(es) // 2 + 1])]
+    said = probe(work, [*lines, *(x for n, v in asked for x in (field, b'N %s = %s' % (n.encode(), v.encode()), b'.'))])
+    pages = [int(re.search(r'pages=(\d+) manifests=1 ', x)[1]) for x in said if x.startswith('same status=solved/solved')]
+    check(len(pages) == len(asked) > 50 and max(pages) <= 2 * height - 1, 'big-old-version-bound',
+          f'{len(pages)} of {len(asked)} max={max(pages, default=0)} height={height} {said[:2]}')
+    print(f'  big-old-version-bound: {len(pages)} versions by name, pages {dict(sorted((n, pages.count(n)) for n in set(pages)))}')
+    # 300 installed packages, each at its oldest readable version: an upgrade of everything.
+    chosen = random.Random(3).sample(sorted(counts), min(300, len(counts) // 2))
+    own = []
+    for n in chosen:
+        first = next((e for e in counts[n] if not e[0]['value']['features']), None)
+        if first:
+            own += [b'O ' + first[0]['value']['files']['manifest']['sha256'].encode(), b'W %s any ' % n.encode()]
+    measured(work, 'big-upgrade-300', [*lines, field, *own, b'.'], lambda whole, runs, steps, pages, manifests: runs < 60)
+    if a.slow:
+        measured(work, 'big-upgrade-300-without-looking-ahead', [*lines, field, *own, b'slow', b'.'])
+
+
+def worst(work, a):
+    """Names whose newer versions cannot be installed, so that a search must go through all of them."""
+    for count in 100, 1000, 5000:
+        packages = [gi.package('n', '1-1')] + [gi.package('n', f'{v}-1', [gi.dep('nowhere')]) for v in range(2, count + 2)]
+        lines, field, _ = stock(packages)
+        measured(work, f'worst-broken-{count}', [*lines, field, b'O ' + sha(packages[0]), b'W n any ', b'.'],
+                 lambda whole, runs, steps, pages, manifests: runs < 60 and steps < 8 * whole + 200)
+        packages[0] = gi.package('n', '1-1', [gi.dep('nowhere')])
+        lines, field, _ = stock(packages)
+        measured(work, f'worst-no-plan-{count}', [*lines, field, b'N n any ', b'.'])
+    # A chain of names, 30 versions each, that only the oldest version of the last one completes.
+    packages = [gi.package(f'c{i:02d}', f'{v}-1', [gi.dep(f'c{i + 1:02d}')] if i < 9 else [gi.dep('nowhere')] if v > 1 else [])
+                for i in range(10) for v in range(1, 31)]
+    lines, field, _ = stock(packages)
+    measured(work, 'worst-chain', [*lines, field, b'N c00 any ', b'.'])
+    # Only the budget ends this one: 8 names of 7 versions, and no two may share a version.
+    packages = [gi.package(f'q{i}', f'{v}-1', [], [], [], (), [gi.dep(f'q{j}', '=', f'{v}-1') for j in range(i + 1, 8)])
+                for i in range(8) for v in range(1, 8)]
+    packages.append(gi.package('top', '1-1', [gi.dep(f'q{i}') for i in range(8)]))
+    lines, field, _ = stock(packages)
+    for budget in 5, 50, 20000:
+        measured(work, f'worst-budget-{budget}', [*lines, field, b'N top any ', b'B %d' % budget, b'.'])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--repositories', type=int, default=10000)
+    p.add_argument('--seed', type=int, default=20261227)
+    p.add_argument('--big', type=int, default=20000, help='versions of the big site; 0 leaves the measured cases out')
+    p.add_argument('--slow', action='store_true', help='measure the big upgrade without looking ahead as well; over a minute')
+    p.add_argument('--write', type=Path, help='write the small cases to this file and stop')
+    a = p.parse_args()
+    if a.write:
+        rng = random.Random(a.seed)
+        a.write.write_bytes(b'\n'.join(line for _ in range(a.repositories) for line in small(rng)) + b'\n')
+        return 0
+    if not PROBE.is_file():
+        raise SystemExit(f'FAIL package-index-plans: {PROBE} is not built; run tools/check-test')
+    with tempfile.TemporaryDirectory(prefix='package-index-') as work:
+        same_plan(work, a)
+        if a.big:
+            big(work, a)
+            worst(work, a)
+    print(f'check-package-index-plans failed={len(FAILED)}')
+    return 1 if FAILED else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
