@@ -64,7 +64,7 @@ pub fn render(i: Intent) -> List[byte] {
         if op.backup { backup = 1 }
         append(
             mut out,
-            "op\t{op.index}\t{op.action}\t{op.path}\t{want_fields(op.old)}\t{want_fields(op.new)}\t{backup}\n",
+            "op\t{op.index}\t{op.action}\t{op.path}\t{want_fields(op.old)}\t{want_fields(op.new)}\t{backup}",
         )
     }
     let hash = sha2.to_hex(sha2.sum256(out))
