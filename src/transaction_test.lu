@@ -1,3 +1,4 @@
+use std.x.crypto.sha2 as sha2
 use database as db
 use failpoint
 use intent
@@ -84,6 +85,13 @@ fn main() -> int {
         ok = false
     }
     if !row(same(intent.render(back), bytes), "X5-intent-canonical") { ok = false }
+    // The text itself, the trailer's digest computed over this text and not taken from the program.
+    let h = sample().database
+    let lines = "paxage-intent\t1\ntransaction\tt3\nfrom\t2\nto\t3\ndatabase\t{h}\nops\t2\nop\t0\tput\tusr/share/a b/data\tfile\t420\t0\t0\t3\t{h}\t\tfile\t420\t0\t0\t3\t{h}\t\t1\nop\t1\tlink\tusr/x\tabsent\t0\t0\t0\t0\t\t\tlink\t420\t0\t0\t3\t{h}\tusr/share/a b/data\t0\n"
+    let text_bytes = lines.bytes()
+    let whole = "{lines}end\t{sha2.to_hex(sha2.sum256(text_bytes))}\n"
+    let whole_bytes = whole.bytes()
+    if !row(same(bytes, whole_bytes), "X5-intent-text") { ok = false }
     var mismatch = sample()
     mismatch.ops[0].action = "mkdir"
     if !row(intent.parse(intent.render(mismatch)).error != "", "X5-intent-action-kind") {
