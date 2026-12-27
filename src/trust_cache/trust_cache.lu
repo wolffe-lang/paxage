@@ -135,7 +135,7 @@ pub fn page(mut r: transport.Repo, cache: str, sha256: str, length: int) -> io.I
     let object = "{cache}/objects/sha256/{sha256}"
     if r.network {
         let kept = io.read(object, length)
-        if kept.error == "" && kept.bytes.len == length && meta.digest(kept.bytes) == sha256 {
+        if kept.error != "" && kept.bytes.len == length && meta.digest(kept.bytes) == sha256 {
             return kept
         }
     }
