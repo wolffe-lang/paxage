@@ -3663,6 +3663,113 @@ def evidence_kernel(r):
         r.repo.publish(universe())
 
 
+CLIENT, RECOVERY, BROUGHT = 'bin/pxg', 'usr/lib/pax-recovery/pxg', 'usr/lib/paxage/pxg'
+READS = ('manifest 1', 'metadata 1.0.37', 'database 1', 'intent 1', 'client-record 1', 'target-lock 1', 'package-state 1')
+CLIENT_POINTS = ('copied', 'record-made', 'record', 'outgoing', 'renamed', 'synced')
+
+
+def new_client(version, body=None):
+    """The package pxg with a client that is a script: it says what a fit client's self-test says, or runs body."""
+    release = version.rsplit('-', 1)[0]
+    if body is None:
+        said = [f'self-test paxage {release}', *(f'reads {f}' for f in READS), 'self-test ok']
+        body = ''.join(f"echo '{x}'\n" for x in said)
+    return Package('pxg', version, {'usr': ('dir', 0o755), 'usr/lib': ('dir', 0o755), 'usr/lib/paxage': ('dir', 0o755),
+                                    BROUGHT: ('file', 0o755, ('#!/bin/sh\n' + body).encode())})
+
+
+def swapped(root):
+    """What the root's two copies, the package's file and the record are."""
+    def digest(p):
+        return hashlib.sha256((root / p).read_bytes()).hexdigest() if (root / p).is_file() else ''
+    record = root / 'var/lib/paxage/client'
+    return digest(CLIENT), digest(RECOVERY), digest(BROUGHT), record.read_text().splitlines() if record.exists() else []
+
+
+@row('client-activation')
+def client_activation(r):
+    # The package pxg brings one ordinary file, and on the running system the client copies it over itself. The recovery
+    # copy stays, and until the new client has passed its trial nothing changes packages.
+    if not target_rows('client-activation'):
+        return
+    lasting(r)
+    enrolled = f'{LIVE} enrolled=yes'
+    old = hashlib.sha256(b'the client\n').hexdigest()
+    release = pxg('version').stdout.split()[1]
+    on_trial = f'client: 9.9.9-1 is on trial, and {release} stays as the recovery copy. To finish: exit, then retry, or restart'
+    unchanged = 'the package is installed and the client is unchanged'
+
+    def go(root, name, *args, place=enrolled, env=None):
+        return running(name, root, *args, place=place, env=env)
+    try:
+        r.repo.publish(universe() + [new_client('9.9.9-1')])
+        base = bootable(r.ready('client-activation', 'alpha'))
+        for name, word in (('name', 'pxg'), ('exact', 'pxg=9.9.9-1')):
+            with Each():
+                root = r.copy(base, f'client-activation-{name}')
+                p = go(root, 'install', word)
+                c, h, b, record = swapped(root)
+                check(p.returncode == 0 and p.stdout.splitlines()[-2:] == ['install ok generation=2', on_trial] and p.stderr == '',
+                      f'client-activation-{name}', describe(p))
+                check(c == b != old and h == old, f'client-activation-{name}-copies', f'{c} {h} {b}')
+                check(record[2:] == [f'trial 9.9.9-1 {b}', 'attempt 0', 'failed -'] and record[1].endswith(' ' + old),
+                      f'client-activation-{name}-record', f'{record}')
+                before = reset_tree(root)
+                for change, args in CHANGES.items():
+                    untouched(go(root, change, *args), root, before, f'client-activation-{name}-then-{change}', 1, 'client-trial')
+                ok(go(root, 'verify'), f'client-activation-{name}-verify', last='verify ok')
+                ok(go(root, 'status'), f'client-activation-{name}-status')
+        # Nowhere else: not on a system enrolled with another repository, and not in a directory.
+        with Each():
+            root = r.copy(base, 'client-elsewhere-repository')
+            p = go(root, 'install', 'pxg', place=LIVE)
+            check(p.returncode == 0 and 'client:' not in p.stdout + p.stderr and (root / BROUGHT).exists() and swapped(root)[0] == old
+                  and swapped(root)[3] == [], 'client-elsewhere-repository', describe(p))
+        with Each():
+            root = r.ready('client-elsewhere-directory', 'alpha')
+            p = pxg('install', '--root', root, 'pxg', '--now', NOW)
+            check(p.returncode == 0 and 'client:' not in p.stdout + p.stderr and (root / BROUGHT).exists() and swapped(root)[3] == [],
+                  'client-elsewhere-directory', describe(p))
+        # A new client that is not fit stays a package. Asked for again it is asked again, and other packages go on.
+        for name, version, body, line in (('fails', '9.9.8-1', 'exit 1\n', 'client-self-test: exit 1'),
+                                          ('too-old', '9.9.7-1', 'exit 2\n', 'client-no-trial 9.9.7-1')):
+            r.repo.publish(universe() + [new_client(version, body)])
+            with Each():
+                root = r.copy(base, f'client-unfit-{name}')
+                for again in ('', '-again'):
+                    p = go(root, 'install', 'pxg')
+                    c, h, _, record = swapped(root)
+                    check(p.returncode == 11 and p.stderr.startswith(f'paxage: {line}') and p.stderr.endswith(unchanged + '\n')
+                          and (c, h, record) == (old, old, []), f'client-unfit-{name}{again}', describe(p))
+                ok(go(root, 'verify'), f'client-unfit-{name}-verify', last='verify ok')
+                ok(go(root, 'install', 'lone'), f'client-unfit-{name}-then', last='install ok generation=3')
+        # An older one only by its exact version.
+        r.repo.publish(universe() + [new_client('0.1-1', 'exit 2\n')])
+        with Each():
+            root = r.copy(base, 'client-older')
+            p = go(root, 'install', 'pxg')
+            check(p.returncode == 0 and 'stays; pxg 0.1-1 is older' in p.stdout and swapped(root)[0] == old, 'client-older-stays', describe(p))
+            p = go(root, 'install', 'pxg=0.1-1')
+            check(p.returncode == 11 and 'client-no-trial 0.1-1' in p.stderr and swapped(root)[0] == old, 'client-older-by-version', describe(p))
+        # A cut at every step: both copies are whole, rescue goes through, and the same command finishes, or the trial is open.
+        r.repo.publish(universe() + [new_client('9.9.9-1')])
+        for point in CLIENT_POINTS:
+            with Each():
+                root = r.copy(base, f'client-cut-{point}')
+                p = go(root, 'install', 'pxg', env={'PAXAGE_FAILPOINT': f'client:{point}:crash'})
+                c, h, b, _ = swapped(root)
+                changed = point in ('renamed', 'synced')
+                check(p.returncode == CRASH_EXIT and h == old and c == (b if changed else old), f'client-cut-{point}', describe(p))
+                ok(go(root, 'rescue', place=f'{ADMITTED} phase=recovering'), f'client-cut-{point}-rescue')
+                left = [x for x in ('bin/.pxg-next', 'var/lib/paxage/client.new', 'var/lib/paxage/client.outgoing') if (root / x).exists()]
+                check(not left, f'client-cut-{point}-nothing-left', f'{left}')
+                p = go(root, 'install', 'pxg')
+                good = 'client-trial' in p.stderr and p.returncode == 1 if changed else p.stdout.endswith(on_trial + '\n') and p.returncode == 0
+                check(good and swapped(root)[0] == b, f'client-cut-{point}-again', describe(p))
+    finally:
+        r.repo.publish(universe())
+
+
 @row('evidence-kernel-lost')
 def evidence_kernel_lost(r):
     if not target_rows('evidence-kernel-lost'):
