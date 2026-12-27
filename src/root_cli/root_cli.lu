@@ -1618,7 +1618,7 @@ fn status(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     if waiting != "" { code = 1 }
     if damaged(c) { warn_damaged(); code = 1 }
     let (what, refusal, client) = gate.client(c.root)
-    if refusal != "" { code = 1 }
+    if refusal == "x" { code = 1 }
     release(o)
     if opts.as_json {
         var s = "{{\"generation\":{g.generation},\"pending\":{quote(waiting)},\"ownership\":{quote(g.ownership)},\"packages\":["
