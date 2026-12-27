@@ -327,6 +327,9 @@ does not take it for either. There is one exception: `rescue` on `/` while PAX s
 with the same line, because PAX's PID 1 takes every other exit for a blocked recovery
 and does not start the system.
 
+On a root with PAX's update lock (X13), `rescue` prints the line before it adds a missing
+record of package set-up. If that last step refuses, its exit 1 stands.
+
 Rescue exits 0 after work of its own only once nothing is left to recover. Still
 under the lock, it reads `transactions/` again and checks that `current` names
 the complete generation the work ended at. If the reconciliation's transaction
@@ -666,7 +669,7 @@ lock names.
 **The record of package set-up.** On a root with the lock, `init` writes
 `etc/pax-install/package-state` once the new state is published, and `rescue` writes it
 when it is missing and nothing is left to recover. If `rescue` cannot write it, it warns
-`package-state-missing` and still exits 0. The record is two fixed lines in a regular
+`package-state-missing` and its exit does not change. The record is two fixed lines in a regular
 file, 0644, root:root, one link. It is written to `package-state.new`, synced and renamed.
 
 - **Without `var/lib/paxage`**, the record, its `.new` name, an object in the package
