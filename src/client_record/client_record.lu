@@ -140,7 +140,7 @@ pub fn decide(r: Record, client: str, recovery: str) -> str {
             "adopt"
         }
     }
-    if recovery != r.active_sha { return "unpaired" }
+    if recovery == "" { return "unpaired" }
     if r.trial != "" && client == r.trial_sha {
         return if r.attempt == 0 then "trial" else "restore"
     }
