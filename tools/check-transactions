@@ -3690,6 +3690,7 @@ def swapped(root):
 def client_activation(r):
     # The package pxg brings one ordinary file, and on the running system the client copies it over itself. The recovery
     # copy stays, and until the new client has passed its trial nothing changes packages.
+    # The package that is there first has no action: a running system may not hold one that has.
     if not target_rows('client-activation'):
         return
     lasting(r)
@@ -3703,7 +3704,7 @@ def client_activation(r):
         return running(name, root, *args, place=place, env=env)
     try:
         r.repo.publish(universe() + [new_client('9.9.9-1')])
-        base = bootable(r.ready('client-activation', 'alpha'))
+        base = bootable(r.ready('client-activation', 'lone'))
         for name, word in (('name', 'pxg'), ('exact', 'pxg=9.9.9-1')):
             with Each():
                 root = r.copy(base, f'client-activation-{name}')
@@ -3742,7 +3743,7 @@ def client_activation(r):
                     check(p.returncode == 11 and p.stderr.startswith(f'paxage: {line}') and p.stderr.endswith(unchanged + '\n')
                           and (c, h, record) == (old, old, []), f'client-unfit-{name}{again}', describe(p))
                 ok(go(root, 'verify'), f'client-unfit-{name}-verify', last='verify ok')
-                ok(go(root, 'install', 'lone'), f'client-unfit-{name}-then', last='install ok generation=3')
+                ok(go(root, 'install', 'gamma'), f'client-unfit-{name}-then', last='install ok generation=3')
         # An older one only by its exact version.
         r.repo.publish(universe() + [new_client('0.1-1', 'exit 2\n')])
         with Each():
