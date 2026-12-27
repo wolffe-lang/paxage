@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""install, upgrade and versions over a package index (TRUST T22 and T25), on directory roots.
+
+    check-package-index-root [--rows a,b] [--old-client PROGRAM]
+
+Each site is made here: packages packed by the client, the index by tools/generate-package-index, and every list signed with
+the right throw-away key, so that a refusal can only come from what the row is about. A site served over loopback HTTP
+counts what a command asks for.
+"""
+import argparse
+import fcntl
+import functools
+import hashlib
+import http.server
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import sys
+import threading
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / 'tools' / file))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+pub = load('package_index_publish', 'check-package-index-publish')
+oc, ct, gi, fx = pub.oc, pub.ct, pub.gi, pub.fx
+WORK = ROOT / 'target/package-index-root'
+pub.WORK = ct.WORK = oc.WORK = WORK
+check, refused, ok, pxg = oc.check, oc.refused, oc.ok, oc.pxg
+NOW, EXPIRES = ct.NOW, oc.EXPIRES
+SUFFIX = {'manifest': 'manifest', 'payload': 'payload.tar', 'buildinfo': 'buildinfo'}
+ROWS = {}
+OLD = None
+
+
+def row(name):
+    def keep(f):
+        ROWS[name] = f
+        return f
+    return keep
+
+
+class Shelf:
+    """A repository whose lists are written here. `on` holds every version put into it: its index entries, by name and version."""
+
+    def __init__(self, name):
+        self.site = pub.Site(name)
+        self.name, self.doc, self.n, self.on, self.files = name, self.site.doc, 0, {}, {}
+        (self.doc / 'index').mkdir()
+        (self.doc / 'targets').mkdir(exist_ok=True)
+
+    def put(self, *packages, needs=None):
+        """Packs each package and places its files. With needs, the manifest says it needs those features."""
+        for p in packages:
+            manifest, buildinfo = p.build(WORK / f'packages-{self.name}')
+            text = manifest.read_bytes()
+            if needs:
+                text = text.replace(b'features: []', f'features: [{", ".join(json.dumps(f) for f in needs)}]'.encode(), 1)
+            data = {'manifest': text, 'buildinfo': buildinfo.read_bytes(),
+                    'payload': (manifest.parent / f'{p.name}-{p.version}.payload.tar').read_bytes()}
+            files = {}
+            for kind, content in data.items():
+                sha = hashlib.sha256(content).hexdigest()
+                (self.doc / 'targets' / f'{sha}.{p.name}-{p.version}.{SUFFIX[kind]}').write_bytes(content)
+                files[kind] = {'length': len(content), 'sha256': sha}
+            value = {'schema': 1, 'features': sorted(needs or []), 'files': files}
+            entries = [{'key': ['package', p.name, 'x86_64', 'default', p.version], 'value': value}]
+            entries += [{'key': ['provides', c, p.name], 'value': {}} for c, _ in p.provides]
+            entries += [{'key': ['replaces', r.split('"')[1], p.name], 'value': {}} for r in p.replaces]
+            self.on[p.name, p.version] = entries
+
+    def mark(self, name, version, **marks):
+        self.on[name, version][0]['value'].update(marks)
+
+    def file(self, name, version, kind):
+        sha = self.on[name, version][0]['value']['files'][kind]['sha256']
+        return self.doc / 'targets' / f'{sha}.{name}-{version}.{SUFFIX[kind]}'
+
+    def tree(self):
+        items = {gi.sort_key(e['key']): e for entries in self.on.values() for e in entries}
+        tree = gi.Tree()
+        tree.apply(list(items.values()))
+        return tree
+
+    def publish(self, plain=(), index=True, edit=None):
+        """Signs a list and makes it the one clients see. plain names the versions in the plain list, by package name."""
+        self.n += 1
+        targets = {}
+        for (name, version), entries in self.on.items():
+            if name in plain:
+                for kind, f in entries[0]['value']['files'].items():
+                    targets[f'{name}-{version}.{SUFFIX[kind]}'] = {
+                        'length': f['length'], 'hashes': {'sha256': f['sha256']},
+                        'custom': {'name': name, 'version': version, 'architecture': 'x86_64', 'kind': kind}}
+        body = {'_type': 'targets', 'expires': EXPIRES, 'spec_version': '1.0.37', 'targets': targets, 'version': self.n}
+        if index:
+            tree = self.tree()
+            for page in gi.reachable(tree):
+                (self.doc / 'index' / page).write_bytes(tree.pages[page])
+            body['index'] = tree.index
+        if edit:
+            edit(body)
+        signed = self.site.out / f'{self.n}.targets.signed'
+        signed.write_bytes(gi.canonical(body))
+        listed = self.site.sign('targets', signed, f'{self.n}.targets')
+        # Placed by hand: a commit would refuse some of these lists, which is another tool's row.
+        shutil.copyfile(listed, self.doc / 'metadata' / f'{self.n}.targets.json')
+        for role, below in (('snapshot', 'targets'), ('timestamp', 'snapshot')):
+            out = self.site.out / f'{self.n}.{role}.signed'
+            p = pxg('repo', f'draft-{role}', '--repo', self.doc.as_uri(), '--version', self.n, f'--{below}-version', self.n,
+                    '--expires', EXPIRES, '--now', NOW, '--out', out)
+            if p.returncode == 0:
+                p = self.site.commit(self.site.sign(role, out, f'{self.n}.{role}'))
+            if p.returncode:
+                raise SystemExit(f'FAIL index-root-setup {role} {ct.describe(p)}')
+        return self
+
+    def root(self, name, url=None):
+        root = WORK / f'root-{self.name}-{name}'
+        root.mkdir(mode=0o755)
+        p = pxg('init', '--root', root, '--repo', url or self.doc.as_uri(), '--pinned-root', self.site.root, '--arch', 'x86_64',
+                '--slot', 'default', '--now', NOW)
+        if p.returncode:
+            raise SystemExit(f'FAIL index-root-setup init {ct.describe(p)}')
+        return root
+
+
+def run(root, verb, *args):
+    return pxg(verb, '--root', root, *args, *([] if verb in ('status', 'verify') else ['--now', NOW]))
+
+
+def installed(root):
+    """What status says is installed: {name: version}."""
+    return {w[1]: w[2] for w in (line.split() for line in run(root, 'status').stdout.splitlines()) if w[:1] == ['installed']}
+
+
+def holds(root, p, name, want, out=()):
+    """The command worked, these packages are installed, their files are there and sound, and each line of out was printed."""
+    have, lines = installed(root), p.stdout.splitlines()
+    good = p.returncode == 0 and have == want and run(root, 'verify').returncode == 0 and all(x in lines for x in out)
+    return check(good, name, '' if good else f'installed {have} want {want}; ' + ct.describe(p))
+
+
+class Counting(http.server.SimpleHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def do_GET(self):
+        self.server.asked.append(self.path.lstrip('/'))
+        super().do_GET()
+
+    def log_message(self, *a):
+        pass
+
+
+class Served:
+    """The site over loopback HTTP; asked holds the paths of its requests."""
+
+    def __init__(self, doc):
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Counting, directory=str(doc)))
+        self.server.daemon_threads = True
+        self.server.asked = []
+        self.url = f'http://127.0.0.1:{self.server.server_port}/'
+
+    def __enter__(self):
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def during(self, f):
+        self.server.asked.clear()
+        return f(), list(self.server.asked)
+
+
+@row('index-install')
+def install(name):
+    s = Shelf('install')
+    s.put(ct.simple('a'), ct.simple('b'))
+    s.publish(plain=('a', 'b'))
+    s.put(ct.simple('a', '2-1'), ct.simple('c', requires=[ct.dep('a')]), ct.simple('d', requires=[ct.dep('a', '<', '2-1')]))
+    s.publish(plain=('b',))
+    root = s.root('new')
+    # c, a 2-1 and d are only in the index.
+    holds(root, run(root, 'install', 'c'), name, {'a': '2-1', 'c': '1-1'})
+    root = s.root('older')
+    # A dependency that only an older version meets: the newest is passed over.
+    holds(root, run(root, 'install', 'd'), f'{name}-older-dependency', {'a': '1-1', 'd': '1-1'})
+    root = s.root('back')
+    run(root, 'install', 'a')
+    holds(root, run(root, 'install', 'a=1-1'), f'{name}-back', {'a': '1-1'})
+    holds(root, run(root, 'upgrade'), f'{name}-upgrade', {'a': '2-1'})
+    root = s.root('none')
+    refused(run(root, 'install', 'nowhere'), f'{name}-absent', 3, 'unsatisfiable: exhaustive proof; want  nowhere@x86_64/default')
+
+
+@row('index-provider')
+def provider(name):
+    # Who provides the name asked for counts as much as the package of that name: the highest version is taken, as from a plain list.
+    s = Shelf('provider')
+    s.put(ct.simple('a'), ct.Package('z', '9-1', ct.simple('z').files, provides=[('a', '1-1')]))
+    for kind in 'plain', 'index':
+        s.publish(plain=('a', 'z') if kind == 'plain' else (), index=kind == 'index')
+        root = s.root(kind)
+        holds(root, run(root, 'install', 'a'), f'{name}-{kind}', {'z': '9-1'})
+
+
+@row('index-replaces')
+def replaces(name):
+    # The replacing package is on a page nobody asked for by name.
+    s = Shelf('replaces')
+    s.put(ct.simple('a'), ct.simple('m'), ct.Package('zz', '2-1', ct.simple('zz').files, replaces=[ct.dep('m')]))
+    s.publish()
+    root = s.root('upgrade')
+    run(root, 'install', 'm')
+    p = run(root, 'upgrade')
+    holds(root, p, name, {'m': '1-1'}, ['held-back m: zz replaces m, which was installed explicitly'])
+
+
+@row('index-versions')
+def versions(name):
+    s = Shelf('versions')
+    s.put(ct.simple('a'), ct.simple('a', '2-1'), ct.simple('a', '10-1'), ct.simple('ab'))
+    s.put(ct.simple('a', '11-1'), needs=['later'])
+    s.mark('a', '2-1', withdrawn='It loses data.')
+    s.publish()
+    root = s.root('all')
+    run(root, 'install', 'a=1-1')
+    p = run(root, 'versions', 'a')
+    want = ['a 11-1 needs feature later', 'a 10-1', 'a 2-1 withdrawn: It loses data.', 'a 1-1 installed']
+    check(p.returncode == 0 and p.stdout.splitlines() == want, name, ct.describe(p))
+    refused(run(root, 'versions', 'nowhere'), f'{name}-absent', 1, 'paxage: not-listed nowhere\n')
+    s = Shelf('versions-plain')
+    s.put(ct.simple('a'), ct.simple('a', '2-1'))
+    s.publish(plain=('a',), index=False)
+    p = run(s.root('all'), 'versions', 'a')
+    check(p.returncode == 0 and p.stdout.splitlines() == ['a 2-1', 'a 1-1'], f'{name}-plain-list', ct.describe(p))
+
+
+@row('index-versions-admitted')
+def versions_admitted(name):
+    # versions renews the trust state, so it needs what an upgrade needs, and is refused in the same words.
+    s = Shelf('admitted')
+    s.put(ct.simple('a'))
+    s.publish()
+    root = s.root('new')
+    current = root / 'var/lib/paxage/trust/current'
+    before = json.loads(current.read_bytes())['generation']
+    p = run(root, 'versions', 'a')
+    check(p.returncode == 0 and json.loads(current.read_bytes())['generation'] > before, f'{name}-renews-trust', ct.describe(p))
+    with open(root / 'var/lib/paxage/lock', 'rb') as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        both = [run(root, 'versions', 'a'), run(root, 'upgrade')]
+    check(all(p.returncode == 7 for p in both) and both[0].stderr == both[1].stderr, f'{name}-locked', ct.describe(both[0]))
+    # Stand-ins for a running system; the test-only program takes them.
+    for phase in 'ordinary', 'recovering', 'maintenance':
+        both = [ct.pxg(*args, binary=ROOT / 'target/bin/paxage-failpoint', env={'PAXAGE_FAILPOINT_PLACE': f'phase={phase}'})
+                for args in (('versions', '--root', root, 'a'), ('upgrade', '--root', root, 'all'))]
+        check(both[0].returncode == both[1].returncode != 0 and both[0].stderr == both[1].stderr != '', f'{name}-{phase}',
+              ct.describe(both[0]) + ct.describe(both[1]))
+
+
+@row('index-all-versions')
+def all_versions(name):
+    # Every version of every name, by name, up and down; the tree and the database are checked after each.
+    s = Shelf('all')
+    names = [f'n{i}' for i in range(4)]
+    for n in names:
+        for v in ('1~rc-1', '1-1', '1-2', '2.0-1', '10-1'):
+            s.put(ct.simple(n, v))
+    s.publish()
+    root, wrong = s.root('new'), []
+    for n in names:
+        order = ['1~rc-1', '1-1', '1-2', '2.0-1', '10-1']
+        for v in order + order[-2::-1] + ['10-1', '1~rc-1', '2.0-1']:
+            p = run(root, 'install', f'{n}={v}')
+            body = (root / f'usr/share/{n}/{n}').read_text() if p.returncode == 0 else ''
+            if p.returncode or installed(root).get(n) != v or body != f'{n} {v}\n' or run(root, 'verify').returncode:
+                wrong.append((n, v, ct.describe(p)))
+    check(not wrong, name, repr(wrong[:2]))
+
+
+@row('index-many-newer')
+def many_newer(name):
+    # Thousands of versions newer than the installed one. Only the newest has files: a client that fetched any other would refuse.
+    for count in 65, 1000, 5000:
+        s = Shelf(f'many-{count}')
+        s.put(ct.simple('a'), ct.simple('b'))
+        s.publish()
+        root = s.root('new')
+        run(root, 'install', 'a', 'b')
+        files = s.on['a', '1-1'][0]['value']['files']
+        for v in range(2, count + 1):
+            value = {'schema': 1, 'features': [], 'files': {k: {**f, 'sha256': gi.digest(f'{k} {v}'.encode())} for k, f in files.items()}}
+            s.on['a', f'{v}-1'] = [{'key': ['package', 'a', 'x86_64', 'default', f'{v}-1'], 'value': value}]
+        s.put(ct.simple('a', f'{count + 1}-1'))
+        s.publish()
+        p = run(root, 'upgrade')
+        holds(root, p, f'{name}-{count}', {'a': f'{count + 1}-1', 'b': '1-1'})
+
+
+@row('index-ignored')
+def ignored(name):
+    s = Shelf('ignored')
+    s.put(ct.simple('a'), ct.simple('a', '3-1'), ct.simple('b'))
+    s.put(ct.simple('a', '2-1'), ct.simple('a', '4-1'), ct.simple('b', '2-1'), ct.simple('only'), needs=['later'])
+    s.publish()
+    root = s.root('new')
+    p = run(root, 'install', 'a')
+    # Newer than the newest readable one, and of a name that was looked up: a 4-1, and neither a 2-1 nor b 2-1.
+    holds(root, p, name, {'a': '3-1'}, ['ignored a 4-1: needs feature later'])
+    check([x for x in p.stdout.splitlines() if x.startswith('ignored')] == ['ignored a 4-1: needs feature later'],
+          f'{name}-no-others', ct.describe(p))
+    p = run(root, 'upgrade')
+    held = [x for x in p.stdout.splitlines() if x.startswith('held-back a: installed 3-1, newer 4-1 needs feature later')]
+    check(p.returncode == 0 and len(held) == 1, f'{name}-held-back', ct.describe(p))
+    refused(run(root, 'install', 'only'), f'{name}-only-unreadable', 1, 'paxage: unsupported-feature only\n')
+
+
+@row('index-withdrawn')
+def withdrawn(name):
+    s = Shelf('withdrawn')
+    s.put(ct.simple('a'), ct.simple('a', '2-1'), ct.simple('n', requires=[ct.dep('a', '=', '2-1')]))
+    s.mark('a', '2-1', withdrawn='It loses data.')
+    s.publish()
+    root = s.root('new')
+    holds(root, run(root, 'install', 'a'), f'{name}-not-chosen', {'a': '1-1'})
+    holds(root, run(root, 'upgrade'), f'{name}-no-upgrade', {'a': '1-1'})
+    # A dependency is not somebody asking for this version.
+    p = run(root, 'install', 'n')
+    check(p.returncode == 3 and 'withdrawn a 2-1: It loses data.' in p.stdout.splitlines(), f'{name}-dependency', ct.describe(p))
+    holds(root, run(root, 'install', 'a=2-1'), f'{name}-by-name', {'a': '2-1'}, ['withdrawn a 2-1: It loses data.'])
+    holds(root, run(root, 'upgrade'), f'{name}-stays', {'a': '2-1'})
+
+
+@row('index-removed')
+def removed(name):
+    s = Shelf('removed')
+    s.put(ct.simple('a'), ct.simple('a', '2-1'))
+    s.publish()
+    root, late = s.root('early'), s.root('late')
+    run(root, 'install', 'a')
+    s.mark('a', '2-1', removed='Its licence does not allow it.')
+    s.publish()
+    s.file('a', '2-1', 'payload').unlink()
+    refused(run(late, 'install', 'a=2-1'), name, 1, 'paxage: version-removed a 2-1: Its licence does not allow it.\n')
+    check(installed(late) == {}, f'{name}-nothing-installed')
+    holds(late, run(late, 'install', 'a'), f'{name}-not-chosen', {'a': '1-1'})
+    # Where it is installed it stays, and is nobody's fault.
+    holds(root, run(root, 'upgrade'), f'{name}-stays', {'a': '2-1'})
+
+
+@row('index-lost')
+def lost(name):
+    s = Shelf('lost')
+    s.put(ct.simple('a'), ct.simple('b'))
+    s.publish(plain=('a',))
+    root = s.root('new')
+    run(root, 'install', 'a')
+    s.publish(plain=('a', 'b'), index=False)
+    for turn in 'first', 'again':
+        refused(run(root, 'install', 'b'), f'{name}-{turn}', 1, 'paxage: update: targets: index-lost\n')
+    check(installed(root) == {'a': '1-1'}, f'{name}-nothing-installed')
+    s.publish()
+    holds(root, run(root, 'install', 'b'), f'{name}-found-again', {'a': '1-1', 'b': '1-1'})
+    # A root that never saw an index does not miss one.
+    s.publish(plain=('a', 'b'), index=False)
+    root = s.root('never')
+    holds(root, run(root, 'install', 'b'), f'{name}-never-had-one', {'b': '1-1'})
+
+
+def forget(root):
+    """The header as a client writes it that does not know the index: without the two fields, and the pointer to it put right."""
+    trust = root / 'var/lib/paxage/trust'
+    current = json.loads((trust / 'current').read_bytes())
+    path = trust / f'g{current["generation"]}' / 'state.json'
+    header = {k: v for k, v in json.loads(path.read_bytes()).items() if not k.startswith('index_')}
+    path.write_bytes(gi.canonical(header))
+    (trust / 'current').write_bytes(gi.canonical({**current, 'hash': gi.digest(path.read_bytes())}))
+
+
+@row('index-old-root')
+def old_root(name):
+    # A released client before the index on a root this one has used, and then this one again.
+    s = Shelf('old-root')
+    s.put(ct.simple('a'), ct.simple('b'))
+    s.publish(plain=('a',))
+    root = s.root('new')
+    run(root, 'install', 'a')
+    forget(root)
+    s.publish(plain=('a', 'b'), index=False)
+    refused(run(root, 'install', 'b'), f'{name}-remembers-from-the-list', 1, 'paxage: update: targets: index-lost\n')
+    if not OLD:
+        print(f'SKIP {name}-released reason=no --old-client given; it needs a released program')
+        return
+    s = Shelf('old-client')
+    s.put(ct.simple('a'), ct.simple('b'))
+    s.publish(plain=('a',))
+    root = s.root('new')
+    run(root, 'install', 'a')
+    for args in ('status',), ('verify',), ('upgrade', '--now', NOW), ('install', 'a', '--now', NOW):
+        p = ct.pxg(args[0], '--root', root, *args[1:], binary=OLD)
+        check(p.returncode == 0, f'{name}-released-{args[0]}', ct.describe(p))
+    p = run(root, 'install', 'a')
+    check(p.returncode == 0, f'{name}-released-back', ct.describe(p))
+    s.publish(plain=('a', 'b'), index=False)
+    refused(run(root, 'install', 'b'), f'{name}-released-remembers', 1, 'paxage: update: targets: index-lost\n')
+    # The gap TRUST T25 names: once the older client has accepted such a list, nothing on the root says there was an index.
+    p = ct.pxg('install', '--root', root, 'b', '--now', NOW, binary=OLD)
+    q = run(root, 'install', 'b')
+    check(p.returncode == 0 and q.returncode == 0, f'{name}-released-forgets', ct.describe(q))
+
+
+@row('index-fewer')
+def fewer(name):
+    s = Shelf('fewer')
+    s.put(ct.simple('a'), ct.simple('b'), ct.simple('c'))
+    s.publish()
+    root = s.root('new')
+    run(root, 'install', 'a')
+    s.on.pop(('c', '1-1'))
+    s.publish()
+    p = run(root, 'install', 'b')
+    holds(root, p, name, {'a': '1-1', 'b': '1-1'})
+    said = 'paxage: warning: the list has 2 versions, and had 3 before\n'
+    check(p.stderr == said and run(root, 'upgrade').stderr == said, f'{name}-says', ct.describe(p))
+
+
+@row('index-later')
+def later(name):
+    s = Shelf('later')
+    s.put(ct.simple('a'), ct.simple('pxg'), ct.simple('pxg', '2-1'))
+
+    def edit(body):
+        body['index'] = {'format': 2, 'anything': []}
+    s.publish(plain=('a', 'pxg'), edit=edit)
+    root = s.root('new')
+    refused(run(root, 'install', 'a'), name, 1, 'paxage: index-later: this list needs a newer pxg; run: install --root DIR pxg\n')
+    check(installed(root) == {}, f'{name}-nothing-installed')
+    holds(root, run(root, 'install', 'pxg'), f'{name}-pxg', {'pxg': '2-1'})
+
+
+@row('index-forged')
+def forged(name):
+    s = Shelf('forged')
+    s.put(ct.simple('a'), ct.simple('b'))
+    s.publish()
+    page = s.doc / 'index' / s.tree().index['root']['sha256']
+    good = page.read_bytes()
+    for case, data, want in (('altered', good.replace(b'a-1-1', b'a-9-9', 1) if b'a-1-1' in good else good[:-1] + b' ', 'index-hash'),
+                             ('cut', good[:-1], 'index-hash'), ('missing', None, 'index-missing')):
+        page.unlink(missing_ok=True)
+        if data is not None:
+            page.write_bytes(data)
+        root = s.root(case)
+        refused(run(root, 'install', 'a'), f'{name}-{case}', 1, f'paxage: {want}\n')
+        check(installed(root) == {}, f'{name}-{case}-nothing-installed')
+    page.write_bytes(good)
+    holds(root, run(root, 'install', 'a'), f'{name}-put-right', {'a': '1-1'})
+    # Entries out of order under sound hashes: only the order check can see it.
+    s2 = Shelf('forged-order')
+    s2.put(ct.simple('a'), ct.simple('b'))
+
+    def swap(body):
+        page = json.loads((s2.doc / 'index' / body['index']['root']['sha256']).read_bytes())
+        page['entries'].reverse()
+        data = gi.canonical(page)
+        body['index']['root'] = {'length': len(data), 'sha256': gi.digest(data)}
+        (s2.doc / 'index' / gi.digest(data)).write_bytes(data)
+    s2.publish(edit=swap)
+    refused(run(s2.root('new'), 'install', 'a'), f'{name}-order', 1, 'paxage: index-order\n')
+
+
+@row('index-cost')
+def cost(name):
+    s = Shelf('cost')
+    s.put(ct.simple('a'), ct.simple('a', '2-1'), ct.simple('b'), ct.simple('c', requires=[ct.dep('a')]))
+    s.publish(plain=('b',))
+    height = s.tree().index['height']
+    with Served(s.doc) as http_:
+        root = s.root('new', http_.url)
+        p, asked = http_.during(lambda: run(root, 'install', 'a'))
+        holds(root, p, name, {'a': '2-1'})
+        # The next root (not there), timestamp, snapshot and list; the pages on the way; the three files of one version.
+        targets = sorted(x.split('.', 1)[1] for x in asked if x.startswith('targets/'))
+        check(len(asked) == 7 + height and len(set(asked)) == len(asked) and
+              targets == ['a-2-1.buildinfo', 'a-2-1.manifest', 'a-2-1.payload.tar'], f'{name}-requests', repr(asked))
+        p, asked = http_.during(lambda: run(root, 'install', 'a=1-1'))
+        holds(root, p, f'{name}-back', {'a': '1-1'})
+        targets = sorted(x.split('.', 1)[1] for x in asked if x.startswith('targets/'))
+        check(targets == ['a-1-1.buildinfo', 'a-1-1.manifest', 'a-1-1.payload.tar'] and not [x for x in asked if x.startswith('index/')],
+              f'{name}-back-requests', repr(asked))
+        p, asked = http_.during(lambda: run(root, 'install', 'a=2-1'))
+        check(p.returncode == 0 and not [x for x in asked if not x.startswith('metadata/')], f'{name}-cached', repr(asked))
+
+
+@row('index-signpost')
+def signpost(name):
+    # The feature itself: older clients name the package and pass it over, this one reads it.
+    s = Shelf('signpost')
+    s.put(ct.simple('pxg-upgrade-first'), needs=['index'])
+    s.publish(plain=('pxg-upgrade-first',))
+    p = pxg('check-manifest', s.file('pxg-upgrade-first', '1-1', 'manifest'))
+    check(p.returncode == 0, name, ct.describe(p))
+    # The two features stand in one order, each once. In that order the features are taken, and the next rule speaks (F5.1).
+    text = s.file('pxg-upgrade-first', '1-1', 'manifest').read_text()
+    for case, features, want in (('both', '"index", "setid"', 'feature-unused'), ('order', '"setid", "index"', 'unsupported-feature'),
+                                 ('twice', '"index", "index"', 'unsupported-feature'), ('other', '"index", "later"', 'unsupported-feature')):
+        path = WORK / f'signpost-{case}.manifest'
+        path.write_text(text.replace('features: ["index"]', f'features: [{features}]', 1))
+        p = pxg('check-manifest', path)
+        check(p.returncode == 1 and p.stderr == f'paxage: {want}\n', f'{name}-{case}', ct.describe(p))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--rows', default='')
+    p.add_argument('--old-client', type=Path, help='a released paxage from before the index, 0.5.1 or older')
+    a = p.parse_args()
+    global OLD
+    OLD = a.old_client and a.old_client.resolve()
+    names = a.rows.split(',') if a.rows else list(ROWS)
+    if set(names) - set(ROWS):
+        p.error(f'unknown rows {sorted(set(names) - set(ROWS))}')
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True, mode=0o755)
+    oc.TOOL, version = fx.openssl_binary()
+    print(f'package-index-root: {version}', flush=True)
+    for name in names:
+        try:
+            ROWS[name](name)
+        except Exception as error:
+            check(False, f'{name}-setup', f'{type(error).__name__}: {error}')
+    if ct.FAILED:
+        print(f'package-index-root: {len(ct.FAILED)} red rows: {" ".join(ct.FAILED)}')
+        return 1
+    print('PASS package-index-root')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
