@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An install, upgrade or removal no longer needs memory that grows with the square of the number of configuration files on the root (#233). With 1,500 of them installed, installing one more small package took about 1,000 MB. The installed record is the same, byte for byte.
+
 ## 0.5.1 — 2026-12-27
 
 - Experimental preview and patch release for 0.5.0. No change to package formats or trust rules.
