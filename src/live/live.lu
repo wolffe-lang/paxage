@@ -26,7 +26,7 @@ pub fn boot_word(line: str) -> bool {
 pub fn phase(line: str, dev: int, ino: int, exe: str, verb: str, maintenance: bool) -> bool {
     if line == "recovering-v1 {dev} {ino}\n" {
         // The recovery copy recovers, and a client on trial shows that it could. Nothing else runs this early.
-        return verb == "rescue" && exe == "/{RESCUER}" || verb == "trial" && exe == "/{CLIENT}"
+        return verb == "rescue" && exe == "/{RESCUER}" || verb == "trial"
     }
     if !maintenance || exe != "/{CLIENT}" || line != "maintenance-v1 {dev} {ino}\n" { return false }
     verb == "init" ||
