@@ -1,7 +1,75 @@
-//! The one place where the client starts another program. Not written yet: nothing is started.
+//! The one place where the client starts, waits for or stops another program, and the only one that uses the
+//! capability `exec`. It starts one thing: the new client that the package `pxg` brought, to ask it about itself. The path
+//! and the arguments are fixed. There is no shell, no search path and no environment, and the input is empty. No package,
+//! repository, option or setting can name a program or an argument.
+
+use walk
 
 /// Where the package `pxg` keeps its client.
 pub fn source() -> str { "usr/lib/paxage/pxg" }
 
-/// How a started program ended. `error` says why it was not started.
+/// How a started program ended: its exit status, or a negative signal number, and what it wrote on its standard output.
+/// `error` is "" when it was started and waited for, and says why not otherwise.
 pub struct Ended { status: int, said: str, error: str }
+
+/// More than any self-test says. A program that writes more is stopped.
+const MOST: int = 65536
+
+fn not_started(why: str) -> Ended { Ended { status: -1, said: "", error: why } }
+
+/// Leave nothing of this program's own environment to a program it starts. Nothing here reads it any more by then.
+fn bare() -> bool {
+    for entry in env_vars() {
+        var at = 0
+        let b = entry.bytes()
+        while at < b.len && b[at] != 61 as byte { at += 1 }
+        let name = entry[0..at]
+        if name == "" { continue }
+        env_unset(name) else |_| { return false }
+    }
+    env_vars().len == 0
+}
+
+/// Run `usr/lib/paxage/pxg self-test --expect RELEASE` of this root and wait for its end. It runs at a prompt, before
+/// anything was replaced, so there is no time limit: stopping it there leaves everything as it was.
+pub fn self_test(r: walk.Root, release: str) -> Ended {
+    if !bare() { return not_started("environment") }
+    let input = fs_open("/dev/null") else |_| { return not_started("/dev/null") }
+    let (from, to) = os_pipe() else |_| {
+        fs_close(input) else |_| {}
+        return not_started("pipe")
+    }
+    var why = ""
+    let child = os_spawn_job(
+        walk.absolute(r, source()),
+        ["self-test", "--expect", release],
+        [0, input, 1, to],
+        0,
+        -1,
+        0,
+    ) else |e| match e {
+        not_found => { why = "not-found"; -1 },
+        denied => { why = "denied"; -1 },
+        _ => { why = "cannot-start"; -1 },
+    }
+    fs_close(input) else |_| {}
+    fs_close(to) else |_| {}
+    if why != "" {
+        fs_close(from) else |_| {}
+        return not_started(why)
+    }
+    var said = List[byte]()
+    loop {
+        let more = fs_read_chunk(from, 4096) else |_| { List[byte]() }
+        if more.len == 0 { break }
+        for b in more { (mut said).push(b) }
+        if said.len > MOST {
+            os_kill(child) else |_| {}
+            why = "too-much-output"
+            break
+        }
+    }
+    fs_close(from) else |_| {}
+    let status = os_wait_status(child) else |_| { return not_started("wait") }
+    Ended { status, said: str_from_utf8(said) else "", error: why }
+}

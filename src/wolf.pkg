@@ -2,5 +2,5 @@ pkg {
     name: "paxage",
     version: "0.5.1",
     edition: "1",
-    capabilities: [env, fs, net],
+    capabilities: [env, exec, fs, net],
 }
