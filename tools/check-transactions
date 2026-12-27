@@ -1810,6 +1810,40 @@ def kernel_reserve(r):
         r.repo.publish(universe())
 
 
+@row('kernel-reserve-large-record')
+def kernel_reserve_large_record(r):
+    # Cleanup keeps the outgoing kernel however long the transaction's record is, up to what rescue itself reads. The record
+    # here is a real one, cut off after the commit and made longer with removals of directories that never were. They come last
+    # in a record; lines in a wrong order would be refused at any length, so a record with one such line has to pass too. The reader stops at the end of the piece that passes its limit, so
+    # the long one goes 1 MiB past the 16 MiB that this step once took.
+    try:
+        base = kernel_root(r, 'kernel-large-base', ['1-1'])
+        r.repo.publish(universe() + [kernel_package('2-1')])
+        want = [hashlib.sha256(kernel_manifest(r, '1-1')).hexdigest() + '.payload']
+        for case, size in (('as-written', 0), ('one-line', 1), ('17-mib', 17825792)):
+            root = r.copy(base, f'kernel-large-{case}')
+            q = pxg('upgrade', '--root', root, '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'commit-renamed:crash'})
+            check(q.returncode == CRASH_EXIT and reserve_of(root) == [], f'kernel-large-{case}-cut', describe(q))
+            path = root / 'var/lib/paxage/transactions/t2/intent'
+            lines = path.read_bytes().split(b'\n')[:-2]
+            count = int(lines[5].split(b'\t')[1])
+            left = size
+            deep = b'/'.join([b'd' * 200] * 19)
+            while left > 0:
+                lines.append(b'op\t%d\trmdir\tusr/%s/%d\tdir\t493\t0\t0\t0\t\t\tabsent\t0\t0\t0\t0\t\t\t0' % (count, deep, count))
+                left -= len(lines[-1])
+                count += 1
+            lines[5] = b'ops\t%d' % count
+            body = b'\n'.join(lines) + b'\n'
+            path.write_bytes(body + b'end\t' + hashlib.sha256(body).hexdigest().encode() + b'\n')
+            check(size < path.stat().st_size < size + 1048576, f'kernel-large-{case}-size', f'{path.stat().st_size}')
+            p = pxg('rescue', '--root', root)
+            check(p.returncode == 0 and 'rescue: finished t2' in p.stdout, f'kernel-large-{case}-rescue', describe(p))
+            check(reserve_of(root) == want, f'kernel-large-{case}-kept', f'{reserve_of(root)}')
+    finally:
+        r.repo.publish(universe())
+
+
 @row('kernel-reserve-cuts')
 def kernel_reserve_cuts(r):
     # A cut at each cleanup hook of the kernel change, then rescue twice, leaves the uncut result, reserve included.
