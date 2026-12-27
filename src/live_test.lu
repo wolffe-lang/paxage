@@ -63,6 +63,15 @@ fn main() -> int {
     if !row(!live.phase(recovery, 254, 2, client, "rescue", true), "LIVE-not-rescuer") {
         ok = false
     }
+    if !row(live.phase(recovery, 254, 2, client, "trial", false), "LIVE-trial") { ok = false }
+    if !row(
+        !live.phase(recovery, 254, 2, helper, "trial", false) &&
+            !live.phase(session, 254, 2, client, "trial", true) &&
+            !live.phase("", 254, 2, client, "trial", true),
+        "LIVE-trial-nowhere-else",
+    ) {
+        ok = false
+    }
     if !row(live.phase(recovery, 254, 2, helper, "rescue", true), "LIVE-recovery-before-auth") {
         ok = false
     }
