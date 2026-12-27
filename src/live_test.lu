@@ -40,6 +40,24 @@ fn main() -> int {
     ) {
         ok = false
     }
+    // OPEN (what the record says is to be done), whether the copies are one program, the start of the refusal.
+    for c in [
+        ["none", "one", ""],
+        ["adopt", "one", ""],
+        ["clear", "one", ""],
+        ["accept", "one", ""],
+        ["record-failed", "one", ""],
+        ["trial", "two", "client-trial"],
+        ["restore", "two", "client-trial"],
+        ["repair", "two", "live-root-pair"],
+        ["unpaired", "two", "live-root-pair"],
+        ["newer", "two", "live-root-pair"],
+        ["newer", "one", "client-record-version"],
+    ] {
+        let got = live.copies_refusal(c[0], c[1] == "one")
+        let good = if c[2] == "" then got == "" else got.starts_with(c[2])
+        if !row(good, "LIVE-copies-{c[0]}-{c[1]}") { ok = false }
+    }
     if !row(!live.phase(session, 254, 2, client, "init", false), "LIVE-no-boot-word") { ok = false }
     if !row(!live.phase(session, 254, 2, helper, "install", true), "LIVE-not-client") { ok = false }
     if !row(!live.phase(recovery, 254, 2, client, "rescue", true), "LIVE-not-rescuer") {
