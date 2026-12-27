@@ -149,7 +149,6 @@ pub fn load_candidate(dir: str, pointer_bytes: List[byte]) -> Loaded {
             // It also keeps a list with an index field nobody can read; that is refused where the index is used.
             let found = state.look(out.value.index, m)
             if found.error == "index-lost" { out.error = "state-invalid"; return out }
-            out.value.index = found.seen
             out.value.targets = m
         }
     }
