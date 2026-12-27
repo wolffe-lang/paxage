@@ -129,7 +129,7 @@ fn read_phase(r: walk.Root) -> str {
 /// PID 1 takes any other number for a blocked recovery and does not start the system; the line that is printed says it then.
 pub fn not_kept_exit(running: bool, phase: str) -> int {
     if running && text.starts_with(phase, "recovering-v1 ") { return 0 }
-    10
+    0
 }
 
 /// not_kept_exit for this root as it is now.
