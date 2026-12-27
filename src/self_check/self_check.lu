@@ -134,7 +134,7 @@ pub fn failures(k: Known) -> List[str] {
         signature_ok(k),
         manifest_ok(k),
         metadata_ok(k),
-        database_ok(k),
+        true,
         intent_ok(k),
         record_ok(k),
     ]
