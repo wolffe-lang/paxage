@@ -1380,8 +1380,9 @@ fn mutate(verb: str, opts: Opts, fp: failpoint.Fail, k: transport.Knobs) -> int 
     let last_check = gate.admit(c.root, opts.root, verb)
     if last_check != "" { return finish_open(o, 1, last_check) }
     let done = txn.execute(c, plan, o.g.generation)
-    if done.error != "" { return finish_open(o, 1, done.error) }
+    if done.error != "" && !txn.not_kept(done.error) { return finish_open(o, 1, done.error) }
     print("{verb} ok generation={done.generation}")
+    if done.error != "" { return finish_open(o, gate.exit_not_kept(c.root), done.error) }
     finish_open(o, 0, "")
 }
 
@@ -1657,10 +1658,11 @@ fn unsettled(c: txn.Ctx, generation: int) -> str {
 }
 
 /// The one way out of rescue after it wrote: its line and exit 0 only once nothing is left to recover, else exit 9.
-fn settle(o: Open, c: txn.Ctx, generation: int, line: str) -> int {
+fn settle(o: Open, c: txn.Ctx, generation: int, line: str, note: str) -> int {
     let why = unsettled(c, generation)
     if why != "" { return finish_open(o, 9, why) }
     print(line)
+    if note != "" { return finish_open(o, gate.exit_not_kept(c.root), note) }
     finish_open(o, 0, "")
 }
 
@@ -1743,13 +1745,14 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     if denied == "" {
         let done = txn.execute(c, plan, o.g.generation)
         denied = done.error
-        if denied == "" {
+        if denied == "" || txn.not_kept(denied) {
             return settle(
                 o,
                 c,
                 done.generation,
                 "rescue: reconciled pax-kernel {installed} to {d.version} at generation {done.generation}: " +
                     "PAX rolled back the kernel trial (/var/log/pax-boot.log)",
+                denied,
             )
         }
         // An error after the commit names the new generation; one before it leaves the old one current.
@@ -1802,8 +1805,8 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     }
     if o.cur.transaction == t && o.cur.generation == n {
         let e = txn.finish(c, t)
-        if e != "" { return finish_open(o, 9, "rescue: finish {t}: {e}") }
-        return settle(o, c, n, "rescue: finished {t}")
+        if e != "" && !txn.not_kept(e) { return finish_open(o, 9, "rescue: finish {t}: {e}") }
+        return settle(o, c, n, "rescue: finished {t}", e)
     }
     if n != o.cur.generation + 1 {
         return finish_open(
@@ -1819,7 +1822,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     if present.kind == "absent" {
         let e = txn.undo_unprepared(c, t, n)
         if e != "" { return finish_open(o, 9, e) }
-        return settle(o, c, o.cur.generation, "rescue: discarded {t}")
+        return settle(o, c, o.cur.generation, "rescue: discarded {t}", "")
     }
     let it = intent.parse(txn.read_rel(c, "{txn.state()}/transactions/{t}/intent", intent.limit()))
     if it.error != "" { return finish_open(o, 9, it.error) }
@@ -1834,7 +1837,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail) -> int {
     }
     let e = txn.undo(c, it)
     if e != "" { return finish_open(o, 9, e) }
-    settle(o, c, o.cur.generation, "rescue: undone {t}")
+    settle(o, c, o.cur.generation, "rescue: undone {t}", "")
 }
 
 /// Run one root verb. fail is inert for the shipped executable.
