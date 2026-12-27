@@ -131,7 +131,7 @@ pub fn decide(r: Record, client: str, recovery: str) -> str {
     if r.error != "" { return if pair then "adopt" else "unpaired" }
     if pair && client == r.active_sha {
         if r.trial == "" { return "none" }
-        return if r.attempt == 0 then "clear" else "record-failed"
+        return if r.attempt == 0 then "trial" else "record-failed"
     }
     if pair {
         return if r.trial != "" && client == r.trial_sha && r.attempt == 1 {
