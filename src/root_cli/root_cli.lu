@@ -32,6 +32,9 @@ use trust_reset as reset
 use transport
 use unowned
 use registry
+use candidates
+use index_client
+use package_index
 use std.json as json
 use std.str as text
 use std.list as list
@@ -720,12 +723,32 @@ struct Universe {
     entries: List[meta.Entry],
     ignored: List[Ignored],
     budget: int,
+    top: package_index.Top,
+    pool: candidates.Search,
+    known: List[str],
     error: str,
 }
+
+/// Whether the packages are chosen from the list's index (TRUST T26) and not from the plain list.
+fn indexed(u: Universe) -> bool { u.top.height > 0 }
+
+/// What a list with an index of a later format still gives: the client itself, from the plain list (TRUST T25).
+fn only_client(u: Universe) -> bool { u.top.error == "index-later" }
 
 /// The search nodes a plan may take unless --budget says otherwise. It bounds time, not a count of packages: a search
 /// this long takes seconds, and some requests would take for ever without a bound.
 const SEARCH_BUDGET: int = 1000000
+
+fn no_pool(o: Open) -> candidates.Search {
+    candidates.start(
+        index_client.top(meta.absent("targets")),
+        o.g.arch,
+        o.g.slot,
+        List[str](),
+        List[candidates.Own](),
+        List[model.Need](),
+    )
+}
 
 fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
     var u = Universe {
@@ -733,6 +756,9 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
         entries: List[meta.Entry](),
         ignored: List[Ignored](),
         budget: SEARCH_BUDGET,
+        top: index_client.top(meta.absent("targets")),
+        pool: no_pool(o),
+        known: package.known(r.knobs.forget),
         error: "",
     }
     let c = o.c
@@ -751,12 +777,15 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
     if fewer != "" { eprint("paxage: warning: {fewer}") }
     let after = check_state(c)
     if after != "" { u.error = after; return u }
+    u.top = index_client.top(loaded.value.targets)
+    if u.top.error == "index-field" { u.error = copy u.top.error; return u }
+    if indexed(u) { return u }
     u.entries = copy loaded.value.targets.entries
     let clock = io.lock(cache_dir(c))
     if clock < 0 { u.error = "cache-locked"; return u }
-    let known = package.known(r.knobs.forget)
+    let known = copy u.known
     for t in loaded.value.targets.entries {
-        if t.kind != "manifest" { continue }
+        if t.kind != "manifest" || only_client(u) && t.name != "pxg" { continue }
         e = cache.fetch(mut r, cache_dir(c), t)
         if e != "" { break }
         let input = io.read("{cache_dir(c)}/objects/sha256/{t.digest}", 1048576)
@@ -922,13 +951,82 @@ fn candidate_allowed(p: model.Package, installed: List[txn.Pkg], wants: List[mod
     true
 }
 
-fn resolve(
+/// resolve() over an index: fetches what the search needs, and what the plan's packages need to be installed.
+fn resolve_indexed(
     o: Open,
-    u: Universe,
+    mut u: Universe,
+    mut r: transport.Repo,
     wants: List[model.Need],
     explicit: List[str],
     holds: List[str],
 ) -> Chosen {
+    var out = Chosen { pkgs: List[txn.Pkg](), code: 0, error: "" }
+    let dir = cache_dir(o.c)
+    let got = index_client.search(mut u.pool, mut r, dir, wants, holds, u.budget)
+    if got.status != "solved" {
+        return refusal(got.status, got.explanation, u.budget, u.pool.error)
+    }
+    let lock = io.lock(dir)
+    if lock < 0 {
+        out.code = 1
+        out.error = "cache-locked"
+        return out
+    }
+    for k in got.picks {
+        if k.own >= 0 {
+            var p = copy o.pkgs[k.own]
+            p.reason = "dependency"
+            for n in explicit { if n == p.name { p.reason = "explicit" } }
+            (mut out.pkgs).push(p)
+            continue
+        }
+        let e = copy u.pool.items[k.item].entry
+        for kind in ["manifest", "payload", "buildinfo"] {
+            let t = index_client.target(e, kind)
+            var listed = false
+            for old in u.entries { if old.path == t.path && old.arch == t.arch { listed = true } }
+            if !listed { (mut u.entries).push(t) }
+        }
+        let t = index_client.target(e, "manifest")
+        let object = "{dir}/objects/sha256/{t.digest}"
+        let provenance = cache.fetch(mut r, dir, index_client.target(e, "buildinfo"))
+        let input = io.read(object, 1048576)
+        if provenance != "" || input.error != "" || meta.digest(input.bytes) != t.digest {
+            out.code = 1
+            out.error = if provenance != "" then provenance else "manifest-hash {t.path}"
+            break
+        }
+        var p = txn.decode(input.bytes, "dependency")
+        for n in explicit { if n == p.name { p.reason = "explicit" } }
+        p.manifest_object = object
+        (mut out.pkgs).push(p)
+    }
+    fs_close(lock) else |_| {}
+    out
+}
+
+/// A search that gave no plan, as the command's exit status and words. error is what stopped the reading, or "".
+fn refusal(status: str, explanation: str, budget: int, error: str) -> Chosen {
+    var out = Chosen { pkgs: List[txn.Pkg](), code: 1, error }
+    if status == "unsatisfiable" {
+        out.code = 3
+        out.error = "unsatisfiable: {explanation}"
+    } else if status == "budget-exceeded" {
+        out.code = 4
+        out.error = "budget-exceeded: {explanation}; to search further, repeat it with --budget N, N above {budget}"
+    }
+    out
+}
+
+fn resolve(
+    o: Open,
+    mut u: Universe,
+    mut r: transport.Repo,
+    wants: List[model.Need],
+    explicit: List[str],
+    holds: List[str],
+) -> Chosen {
+    if indexed(u) { return resolve_indexed(o, mut u, mut r, wants, explicit, holds) }
     var out = Chosen { pkgs: List[txn.Pkg](), code: 0, error: "" }
     // Every eligible version (FORMAT F3) goes to the solver. from[k] is package k's place in the repository's
     // packages, or, counted on from their end, in the installed ones it does not list any more.
@@ -963,16 +1061,7 @@ fn resolve(
     }
     for p in o.pkgs { (mut s.installed).push(model.id(p.model)) }
     let plan = solver.resolve(s, wants)
-    if plan.status == "unsatisfiable" {
-        out.code = 3
-        out.error = "unsatisfiable: {plan.explanation}"
-        return out
-    }
-    if plan.status == "budget-exceeded" {
-        out.code = 4
-        out.error = "budget-exceeded: {plan.explanation}; to search further, repeat it with --budget N, N above {u.budget}"
-        return out
-    }
+    if plan.status != "solved" { return refusal(plan.status, plan.explanation, u.budget, "") }
     let checked = checker.check(s, wants, plan.selected)
     if checked != "" {
         out.code = 5
@@ -996,12 +1085,13 @@ fn pkg_less(a: txn.Pkg, b: txn.Pkg) -> bool { version.lexical(a.name, b.name) < 
 /// an empty pair when an unheld solve fails too or changes none of them.
 fn held_blocker(
     o: Open,
-    u: Universe,
+    mut u: Universe,
+    mut r: transport.Repo,
     wants: List[model.Need],
     explicit: List[str],
     holds: List[str],
 ) -> gate.Pair {
-    let free = resolve(o, u, wants, explicit, List[str]())
+    let free = resolve(o, mut u, mut r, wants, explicit, List[str]())
     if free.error != "" { return gate.Pair { replacer: "", replaced: "" } }
     var first = ""
     for p in o.pkgs {
@@ -1039,15 +1129,26 @@ fn replace_pairs(o: Open, news: List[txn.Pkg]) -> List[gate.Pair] {
 /// empty pair, with no solve, when no readable package replaces an explicit one.
 fn explicit_replacement(
     o: Open,
-    u: Universe,
+    mut u: Universe,
+    mut r: transport.Repo,
     wants: List[model.Need],
     explicit: List[str],
 ) -> gate.Pair {
     let none = gate.Pair { replacer: "", replaced: "" }
     var demoted = List[str]()
-    for p in o.pkgs {
+    for k in 0..o.pkgs.len {
+        let p = copy o.pkgs[k]
         if p.reason != "explicit" { continue }
         var replaceable = false
+        if indexed(u) {
+            // Who replaces it has a key of its own in the index, so a package nobody asked for is found too.
+            var a = candidates.replaceable(mut u.pool, k)
+            while !a.known {
+                index_client.feed(mut u.pool, mut r, cache_dir(o.c))
+                a = candidates.replaceable(mut u.pool, k)
+            }
+            replaceable = a.yes
+        }
         for q in u.pkgs { if q.name != p.name && replaces(q.model, p.model) { replaceable = true } }
         if replaceable { (mut demoted).push(p.name) }
     }
@@ -1058,14 +1159,14 @@ fn explicit_replacement(
         if w.op == "any" { for d in demoted { if d == w.name { drop = true } } }
         if !drop { (mut rest).push(copy w) }
     }
-    let second = resolve(o, u, rest, explicit, List[str]())
+    let second = resolve(o, mut u, mut r, rest, explicit, List[str]())
     if second.error != "" { return none }
     gate.explicit_replaced(held_of(o.pkgs), held_of(second.pkgs), replace_pairs(o, second.pkgs))
 }
 
 /// Whether a live upgrade all would go on at its plan: it solves, drops no
 /// package and replaces no explicit package on a second solve.
-fn whole_goes_on(o: Open, u: Universe) -> bool {
+fn whole_goes_on(o: Open, mut u: Universe, mut r: transport.Repo) -> bool {
     var wants = List[model.Need]()
     var explicit = List[str]()
     for p in o.pkgs {
@@ -1075,15 +1176,26 @@ fn whole_goes_on(o: Open, u: Universe) -> bool {
                 Need { name: p.name, op: "any", version: "", arch: o.g.arch, slot: o.g.slot })
         }
     }
-    let plan = resolve(o, u, wants, explicit, List[str]())
+    let plan = resolve(o, mut u, mut r, wants, explicit, List[str]())
     if plan.error != "" { return false }
     if gate.dropped(held_of(o.pkgs), held_of(plan.pkgs)) != "" { return false }
-    explicit_replacement(o, u, wants, explicit).replaced == ""
+    explicit_replacement(o, mut u, mut r, wants, explicit).replaced == ""
 }
 
 /// The newest readable version of an installed package's name, arch and slot
 /// that is strictly newer than the installed one, or "".
-fn newest(u: Universe, p: txn.Pkg) -> str {
+fn newest(o: Open, mut u: Universe, mut r: transport.Repo, p: txn.Pkg) -> str {
+    if indexed(u) {
+        for k in 0..o.pkgs.len {
+            if o.pkgs[k].name != p.name { continue }
+            var a = candidates.newer(mut u.pool, k)
+            while !a.known {
+                index_client.feed(mut u.pool, mut r, cache_dir(o.c))
+                a = candidates.newer(mut u.pool, k)
+            }
+            return a.version
+        }
+    }
     var best = ""
     for q in u.pkgs {
         if q.name != p.name || q.arch != p.arch || q.slot != p.slot { continue }
@@ -1136,6 +1248,39 @@ fn held_back(news: List[txn.Pkg], ignored: List[Ignored]) {
         print(
             "held-back {q.name}: installed {q.version}, newer {ignored[newest].version} needs {ignored[newest].needs}; upgrade paxage first",
         )
+    }
+}
+
+/// What a search over the index passed over, said once: the versions a request named although they are withdrawn, and
+/// those of a name it looked up that are newer than the newest it can read (CLI C13). They are kept for held_back.
+fn passed_over(o: Open, mut u: Universe) {
+    if !indexed(u) || u.ignored.len > 0 { return }
+    for line in u.pool.said { print(line) }
+    for q in u.pool.passed {
+        if q.needs == "" || q.mark != "" || q.arch != o.g.arch { continue }
+        (mut u.ignored).push(Ignored { name: q.name, version: q.version, needs: q.needs })
+        var newer = true
+        for i in u.pool.items {
+            if i.p.name == q.name &&
+                i.p.slot == q.slot &&
+                version.compare(i.p.version, q.version) > 0 {
+                newer = false
+            }
+        }
+        for p in o.pkgs {
+            if p.name == q.name && p.slot == q.slot && version.compare(p.version, q.version) > 0 {
+                newer = false
+            }
+        }
+        if newer { print("ignored {q.name} {q.version}: needs {q.needs}") }
+    }
+}
+
+/// The marked versions of the names a refused search looked up: one of them may be what it lacked.
+fn marked(u: Universe) {
+    for q in u.pool.passed {
+        let at = q.mark.find(":") else 0
+        if q.mark != "" { print("{q.mark[0..at]} {q.name} {q.version}{q.mark[at..]}") }
     }
 }
 
@@ -1252,10 +1397,29 @@ fn mutate(
                     Need { name: p.name, op: "any", version: "", arch: o.g.arch, slot: o.g.slot })
             }
         }
+        var named = List[model.Need]()
+        for s in opts.names {
+            if verb != "install" && !only_client(u) { break }
+            let n = spec(s, o.g.arch, o.g.slot)
+            if !spec_ok(n) { return finish_open(o, 2, "bad-want: {s}") }
+            (mut named).push(copy n)
+        }
+        if only_client(u) {
+            var client = named.len > 0
+            for n in named { if n.name != "pxg" { client = false } }
+            let way = if c.root.running then "upgrade pxg" else "install --root DIR pxg"
+            if !client {
+                return finish_open(o, 1, "index-later: this list needs a newer pxg; run: {way}")
+            }
+        }
+        if indexed(u) {
+            var owns = List[candidates.Own]()
+            for p in o.pkgs { (mut owns).push(candidates.Own { p: copy p.model, digest: p.digest }) }
+            u.pool = candidates.start(u.top, o.g.arch, o.g.slot, u.known, owns, named)
+        }
         for s in opts.names {
             if verb != "install" { break }
             let n = spec(s, o.g.arch, o.g.slot)
-            if !spec_ok(n) { return finish_open(o, 2, "bad-want: {s}") }
             if unreadable(o, u, n) { return finish_open(o, 1, "unsupported-feature {n.name}") }
             (mut wants).push(n)
             (mut explicit).push(n.name)
@@ -1273,7 +1437,7 @@ fn mutate(
             for p in o.pkgs {
                 var named = false
                 for n in opts.names { if n == p.name { named = true } }
-                let target = if named then newest(u, p) else ""
+                let target = if named then newest(o, mut u, mut r, p) else ""
                 if target == "" { (mut holds).push(model.id(p.model)); continue }
                 (mut wants).push(model.
                     Need { name: p.name, op: "=", version: target, arch: o.g.arch, slot: o.g.slot })
@@ -1296,13 +1460,22 @@ fn mutate(
                 if keep { (mut holds).push(model.id(p.model)) } else { (mut movable).push(p.name) }
             }
         }
-        let chosen = resolve(o, u, wants, explicit, holds)
+        let chosen = resolve(o, mut u, mut r, wants, explicit, holds)
+        passed_over(o, mut u)
+        if chosen.error != "" && indexed(u) && chosen.code == 3 {
+            for n in named {
+                if index_client.unreadable(u.pool, n) {
+                    return finish_open(o, 1, "unsupported-feature {n.name}")
+                }
+            }
+            marked(u)
+        }
         if chosen.error != "" {
             if live && chosen.code == 3 {
-                let blocker = held_blocker(o, u, wants, explicit, holds)
+                let blocker = held_blocker(o, mut u, mut r, wants, explicit, holds)
                 if blocker.replaced != "" {
                     if verb == "upgrade" {
-                        let whole = blocker.replacer == "" && whole_goes_on(o, u)
+                        let whole = blocker.replacer == "" && whole_goes_on(o, mut u, mut r)
                         let line = gate.advice(blocker.replaced, blocker.replacer, whole)
                         if line != "" { print(line) }
                     }
@@ -1310,7 +1483,7 @@ fn mutate(
                 }
                 if verb == "upgrade" {
                     // Only a replacement of an explicit package could satisfy it: name the pair.
-                    let hidden = explicit_replacement(o, u, wants, explicit)
+                    let hidden = explicit_replacement(o, mut u, mut r, wants, explicit)
                     if hidden.replaced != "" {
                         print("{hidden.replacer} replaces {hidden.replaced}")
                         return finish_open(o, 1, "live-root-held {hidden.replaced}")
@@ -1319,6 +1492,8 @@ fn mutate(
             }
             return finish_open(o, chosen.code, chosen.error)
         }
+        if u.pool.error != "" { return finish_open(o, 1, u.pool.error) }
+        if indexed(u) { entries = copy u.entries }
         news = chosen.pkgs
         if form == "all" {
             // A whole upgrade on the live root never removes or replaces a package,
@@ -1330,7 +1505,8 @@ fn mutate(
                 if by != "" { print("{by} replaces {gone}") }
                 return finish_open(o, 1, "live-root-held {gone}")
             }
-            let hidden = explicit_replacement(o, u, wants, explicit)
+            let hidden = explicit_replacement(o, mut u, mut r, wants, explicit)
+            if u.pool.error != "" { return finish_open(o, 1, u.pool.error) }
             if hidden.replaced != "" {
                 print("{hidden.replacer} replaces {hidden.replaced}")
                 return finish_open(o, 1, "live-root-held {hidden.replaced}")
@@ -1352,7 +1528,8 @@ fn mutate(
         if verb == "upgrade" && !live {
             // A directory root reports a replacement its explicit packages keep out,
             // and goes on with the plan.
-            let hidden = explicit_replacement(o, u, wants, explicit)
+            let hidden = explicit_replacement(o, mut u, mut r, wants, explicit)
+            if u.pool.error != "" { return finish_open(o, 1, u.pool.error) }
             if hidden.replaced != "" {
                 print(
                     "held-back {hidden.replaced}: {hidden.replacer} replaces {hidden.replaced}, which was installed explicitly",
@@ -1508,6 +1685,75 @@ fn rebased(g: db.Db, next: db.Db) -> db.Db {
     r.transaction = next.transaction
     r
 }
+
+// ------------------------------------------------------------------ versions
+
+/// Every version the repository lists of one name, newest first (CLI C19). It changes no package, but it brings the list up
+/// to date first, as an upgrade does, so it is admitted and locked like one.
+fn versions(opts: Opts, fp: failpoint.Fail, k: transport.Knobs, place: admission.Place) -> int {
+    let c = open_root(opts, fp, "upgrade", place)
+    if c.root.error != "" { return denied(c) }
+    var o = take_lock(c, "upgrade")
+    if o.code != 0 {
+        walk.close_root(c.root)
+        eprint("paxage: {o.error}")
+        return o.code
+    }
+    let guard = check_state(c)
+    if guard != "" { return finish_open(o, 1, guard) }
+    let far = txn.storage(c)
+    if far != "" { return finish_open(o, 1, far) }
+    load(mut o)
+    if o.error != "" { return finish_open(o, o.code, o.error) }
+    let now = now_of(opts, k)
+    if now < 0 { return finish_open(o, 1, "metadata-time") }
+    let early = trust_options.build_refusal(opts.now != "", now)
+    if early != "" { return finish_open(o, 1, early) }
+    var r = transport.named(o.g.repository, roots_of(opts), now, k)
+    if r.error != "" { return finish_open(o, 1, r.error) }
+    var u = universe(o, now, mut r)
+    if u.error != "" { return finish_open(o, 1, u.error) }
+    let name = opts.names[0]
+    var here = ""
+    for p in o.pkgs { if p.name == name { here = p.version } }
+    var count = 0
+    if indexed(u) {
+        let got = index_client.versions(
+            u.top,
+            mut r,
+            cache_dir(c),
+            name,
+            o.g.arch,
+            o.g.slot,
+            here,
+            u.known,
+        )
+        if got.error != "" { return finish_open(o, 1, got.error) }
+        count = got.count
+    } else {
+        // The plain list, unread versions among the others.
+        var lines = List[Ignored]()
+        for p in u.pkgs {
+            if p.name != name || p.arch != o.g.arch { continue }
+            var words = if p.slot != o.g.slot then " slot {p.slot}" else ""
+            if p.slot == o.g.slot && p.version == here { words += " installed" }
+            (mut lines).push(Ignored { name, version: p.version, needs: words })
+        }
+        for g in u.ignored {
+            if g.name == name {
+                (mut lines).push(Ignored { name, version: g.version, needs: " needs {g.needs}" })
+            }
+        }
+        list.sort_by(mut lines, newer_line)
+        for l in lines { print("{name} {l.version}{l.needs}") }
+        count = lines.len
+    }
+    transport.finish(mut r)
+    if count == 0 { return finish_open(o, 1, "not-listed {name}") }
+    finish_open(o, 0, "")
+}
+
+fn newer_line(a: Ignored, b: Ignored) -> bool { version.compare(a.version, b.version) > 0 }
 
 // ------------------------------------------------------------------ read-only verbs
 
@@ -2047,6 +2293,12 @@ pub fn run_with(
     if verb == "status" { return status(opts, fp, place) }
     if verb == "verify" { return verify(opts, fp, place) }
     if verb == "rescue" { return rescue(opts, fp, place) }
+    if verb == "versions" {
+        if opts.names.len != 1 || !schema.identity(opts.names[0]) {
+            return usage("versions takes one package name")
+        }
+        return versions(opts, fp, k, place)
+    }
     if verb == "install" || verb == "remove" || verb == "upgrade" || verb == "autoremove" {
         return mutate(verb, opts, fp, k, place)
     }
@@ -2059,6 +2311,7 @@ pub fn owns(verb: str) -> bool {
         verb == "status" ||
         verb == "verify" ||
         verb == "rescue" ||
+        verb == "versions" ||
         verb == "install" ||
         verb == "remove" ||
         verb == "upgrade" ||
