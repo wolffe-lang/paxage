@@ -167,9 +167,9 @@ def refused(name, work, a):
     path = store.pages / page
     data = path.read_bytes()
     path.write_bytes(data[:-1] + b' ')
-    check(store.apply(n, [{'key': ['zz'], 'value': {}}])[0] == 'refused index-hash', f'{name}-altered')
+    check(store.apply(n, [{'key': ['zz', 'zz'], 'value': {}}])[0] == 'refused index-hash', f'{name}-altered')
     path.unlink()
-    check(store.apply(n, [{'key': ['zz'], 'value': {}}])[0] == 'refused index-missing', f'{name}-missing')
+    check(store.apply(n, [{'key': ['zz', 'zz'], 'value': {}}])[0] == 'refused index-missing', f'{name}-missing')
     check(store.diff(n, store.write({**tree.index, 'height': 2}))[0].startswith('refused index-'), f'{name}-diff')
     path.write_bytes(data)
     check(not isinstance(store.apply(n, key)[0], str), f'{name}-sound')
@@ -206,7 +206,7 @@ def diffs(name, work, a):
         for e in rng.sample(changes, rng.choice((0, 1, 30, 400))):
             new.setdefault(gi.sort_key(e['key']), e)
         want = [('added', k) for k in new.keys() - old.keys()]
-        packages = [k for k in old if k[0] == b'package']
+        packages = [k for k, e in old.items() if e['key'][0] == 'package']
         rng.shuffle(packages)
         for kind in rng.sample(('dropped', 'changed', 'marked'), rng.randrange(4)):
             for k in [packages.pop() for _ in range(min(rng.randrange(1, 4), len(packages)))]:

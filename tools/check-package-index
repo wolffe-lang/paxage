@@ -127,11 +127,29 @@ def index_grow(name):
             worst = max(worst, tree.written - before - 2 * height)
         have.update((gi.sort_key(e['key']), e) for e in batch)
         good = good and entries_of(tree) == [have[k] for k in sorted(have)]
-        good = good and tree.index['versions'] == sum(k[0] == b'package' for k in have)
+        good = good and tree.index['versions'] == sum(e['key'][0] == 'package' for e in have.values())
     largest = max(map(len, tree.pages.values()))
     # One entry more: at most two pages a level, and one page on top when the tree gets higher.
     check(good and at >= len(changes) and worst <= 1 and largest <= gi.PAGE, name,
           f'good={good} at={at} of={len(changes)} worst={worst} largest={largest}')
+
+
+@row('index-near')
+def index_near(name):
+    # What a client must know before it takes a package's newest version lies on one way down: that version, who else
+    # provides the name, and who replaces it.
+    changes = of_site(2000, 20000, seed=20261226)
+    tree, asked, most = tree_of(changes), set(), 0
+
+    def fetch(page):
+        asked.add(page)
+        return tree.pages[page]
+    for n in sorted({e['key'][1] for e in changes if e['key'][0] == 'package'}):
+        asked.clear()
+        for key in ['package', n, 'x86_64', 'default', '999999-1'], ['provides', n, '0'], ['replaces', n, '0']:
+            gi.lookup(fetch, tree.index, key)
+        most = max(most, len(asked))
+    check(most == tree.index['height'], name, f'{most} pages for one name, height {tree.index["height"]}')
 
 
 @row('index-same')
