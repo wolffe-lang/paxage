@@ -7,6 +7,7 @@ use client_record
 use database as db
 use intent
 use package_index as index
+use target_lock
 use trust_json as json
 use trust_metadata as meta
 use trust_package as package
@@ -132,6 +133,33 @@ fn record_ok(k: Known) -> bool {
     client_record.parse("paxage-client 2\n".bytes()).error == "client-record-version"
 }
 
+/// The known marker of PAX's update lock is read, and a later one is told apart.
+fn marker_ok(k: Known) -> bool {
+    let m = target_lock.marker(k.marker.bytes())
+    m.error == "" &&
+        m.id != "" &&
+        target_lock.marker(
+            text.replace(k.marker, "pax-target-lock 1", "pax-target-lock 2").bytes(),
+        ).error ==
+            "version"
+}
+
+/// The known record of package set-up is good in root's own file, and damaged with a byte more or in anybody else's.
+fn setup_ok(k: Known) -> bool {
+    var file = target_lock.Look {
+        kind: "file",
+        mode: 420,
+        uid: 0,
+        gid: 0,
+        links: 1,
+        same_device: true,
+    }
+    if target_lock.evidence(file, k.setup.bytes()) != "good" { return false }
+    if target_lock.evidence(file, "{k.setup}.".bytes()) == "good" { return false }
+    file.uid = 1
+    target_lock.evidence(file, k.setup.bytes()) == "damaged"
+}
+
 /// What a walk for the known package's versions ends with, over a list's index field and its only page: the version, or
 /// the refusal.
 fn walked(top: str, page: str) -> str {
@@ -157,7 +185,18 @@ fn index_ok(k: Known) -> bool {
 
 /// The names of the checks, in the order they are made.
 pub fn names() -> List[str] {
-    ["sha256", "ed25519", "manifest", "metadata", "database", "intent", "client-record", "index"]
+    [
+        "sha256",
+        "ed25519",
+        "manifest",
+        "metadata",
+        "database",
+        "intent",
+        "client-record",
+        "target-lock",
+        "package-state",
+        "index",
+    ]
 }
 
 /// The checks that fail over these inputs, by name.
@@ -170,6 +209,8 @@ pub fn failures(k: Known) -> List[str] {
         database_ok(k),
         intent_ok(k),
         record_ok(k),
+        marker_ok(k),
+        setup_ok(k),
         index_ok(k),
     ]
     let all = names()
@@ -188,6 +229,8 @@ pub fn reads() -> List[str] {
     (mut out).push("reads database 1")
     (mut out).push("reads intent 1")
     (mut out).push("reads client-record 1")
+    (mut out).push("reads target-lock 1")
+    (mut out).push("reads package-state 1")
     (mut out).push("reads index 1")
     out
 }

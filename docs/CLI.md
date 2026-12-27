@@ -541,11 +541,11 @@ as fallback state. Keep the named backup for inspection; reset does not delete i
 
 What a client says about itself, for the client it is about to replace. It checks its SHA-256, its strict Ed25519
 verification, and its readers for manifests, signed metadata, the package database, transaction intents, the
-record of a client replacement and the package index, each against an answer built into it, and each against a wrong input that must be
+record of a client replacement, the marker of PAX's update lock, the record of package set-up and the package index, each against an answer built into it, and each against a wrong input that must be
 refused. It needs no root directory, reads no file, no clock and no network, and writes nothing.
 
 Success prints, on stdout and in this order: `self-test paxage RELEASE`; `check NAME ok` for `sha256`, `ed25519`,
-`manifest`, `metadata`, `database`, `intent`, `client-record` and `index`; one line `reads NAME VERSION` for each format it
+`manifest`, `metadata`, `database`, `intent`, `client-record`, `target-lock`, `package-state` and `index`; one line `reads NAME VERSION` for each format it
 reads, `reads feature F` for each manifest feature; and `self-test ok` last. A later client may add lines and never
 changes what one means.
 
