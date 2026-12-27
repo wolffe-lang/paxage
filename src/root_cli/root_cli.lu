@@ -2024,7 +2024,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
         return 9
     }
     held = hold(opts, fp, place)
-    if held.code != 0 { return held.code }
+    if held.code != 0 { return 0 }
     say(client_trial.after(held.c.root, fp, me, next.rec, end))
     // This program may have been replaced just now. The locks stay until it has ended: its second name may go only then.
     0
