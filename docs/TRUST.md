@@ -495,10 +495,14 @@ its one leaf.
 | `["provides",CAPABILITY,NAME]` | `{}`: some version of NAME provides the capability |
 | `["replaces",OLD,NAME]` | `{}`: some version of NAME replaces OLD |
 
-Names, architectures and slots obey F3, and versions V2. Keys sort by kind, then part by
-part as bytes, but the VERSION of a package by V1; so the versions of a package lie
-together, oldest first. Two versions V1 calls equal have the same place, and only one may
-be listed. A client skips an entry of a kind it does not know. Its parts sort as bytes.
+Names, architectures and slots obey F3, and versions V2. Keys sort by their second part,
+then by kind, then by the other parts in turn, all as bytes, but the VERSION of a package by
+V1. A key of one part comes before every key that has a second one, and a key comes before
+the longer ones that begin with it. So the versions of a package lie together, oldest first,
+and right behind them the names that provide it and those that replace it. A client needs all
+three before it takes a package's newest version, and finds them on one way down. Two versions
+V1 calls equal have the same place, and only one may be listed. A client skips an entry of a
+kind it does not know. Its parts sort as bytes.
 
 A package's value has `schema` and `features`, the manifest's own (F3), so that a client
 can tell what it cannot read without fetching it; and `files`, with `length` and `sha256`
