@@ -21,7 +21,7 @@ fn main() -> int {
     let good = self_check.known()
     if !expect(
         text.join(",", self_check.names()),
-        "sha256,ed25519,manifest,metadata,database,intent,client-record",
+        "sha256,ed25519,manifest,metadata,database,intent,client-record,target-lock,package-state",
         "SELF-names",
     ) {
         ok = false
@@ -54,9 +54,15 @@ fn main() -> int {
     k = copy good
     k.record = text.replace(good.record, "attempt 1", "attempt 2")
     if !expect(failed(k), "client-record", "SELF-record") { ok = false }
+    k = copy good
+    k.marker = text.replace(good.marker, "partuuid", "partition")
+    if !expect(failed(k), "target-lock", "SELF-target-lock") { ok = false }
+    k = copy good
+    k.setup = text.replace(good.setup, "initialized", "initialised")
+    if !expect(failed(k), "package-state", "SELF-package-state") { ok = false }
     if !expect(
         text.join(";", self_check.reads()),
-        "reads manifest 1;reads feature setid;reads metadata 1.0.37;reads database 1;reads intent 1;reads client-record 1",
+        "reads manifest 1;reads feature setid;reads metadata 1.0.37;reads database 1;reads intent 1;reads client-record 1;reads target-lock 1;reads package-state 1",
         "SELF-reads",
     ) {
         ok = false
