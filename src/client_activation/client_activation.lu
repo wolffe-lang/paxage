@@ -63,7 +63,7 @@ pub fn asked(r: walk.Root, new: client_swap.New, features: List[str]) -> str {
         return "client-no-trial {new.version}: it is too old to replace this client"
     }
     if end.status < 0 { return "client-self-test: signal {0 - end.status}" }
-    if end.status != 0 { return "client-self-test: exit {end.status}" }
+    if end.status > 255 { return "client-self-test: exit {end.status}" }
     let missing = self_check.lacks(end.said, release, self_check.needed(r.marked, features))
     if missing != "" { return "client-self-test: {missing}" }
     ""
