@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Peak memory of one install with many files (docs/TRANSACTIONS.md X5).
+
+    check-transaction-memory [--files 2000] [--report]
+
+An empty root gets that many ordinary files in one transaction, from packages of 500. The transaction's record has a line
+for each file, and writing it must not cost memory that grows with the square of the lines. --files takes several numbers
+with commas between them; --report prints the figures and judges nothing.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+WORK = ROOT / 'target/transaction-memory'
+PER_PACKAGE = 500
+FILES = 2000
+BOUND_MB = 320
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / 'tools' / file))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+ct = load('check_transactions', 'check-transactions')
+ct.WORK, ct.KEEP_GOING = WORK, True
+
+
+def package(name):
+    files = {f'usr/share/{name}/f{i:04d}': ('file', 0o644, f'{name} {i}\n'.encode()) for i in range(PER_PACKAGE)}
+    return ct.Package(name, '1-1', files)
+
+
+def peak(*args):
+    """Exit status, output and peak resident memory in MB of one command. The figure starts at this process's own size,
+    some 20 MB, because a child keeps the peak it had before exec."""
+    with tempfile.TemporaryFile() as out:
+        p = subprocess.Popen([str(ct.BIN), *map(str, args)], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        _, status, used = os.wait4(p.pid, 0)
+        p.returncode = os.waitstatus_to_exitcode(status)
+        out.seek(0)
+        text = out.read().decode(errors='replace')
+    return p.returncode, text, used.ru_maxrss / (1048576 if sys.platform == 'darwin' else 1024)
+
+
+def measure(files):
+    fixture = ct.fixture_dir(WORK / f'fixture-{files}')
+    ct.fixture_dir(fixture / 'packages')
+    repo = ct.Repo(fixture)
+    repo.setup()
+    names = [f'p{i}' for i in range(files // PER_PACKAGE)]
+    repo.publish([package(n) for n in names])
+    root = WORK / f'root-{files}'
+    root.mkdir(mode=0o755)
+    ct.ok(ct.pxg('init', '--root', root, '--repo', repo.url, '--pinned-root', repo.pinned, '--arch', ct.ARCH, '--slot',
+                 ct.SLOT, '--now', ct.NOW), 'transaction-memory-init')
+    code, text, mb = peak('install', '--root', root, *names, '--now', ct.NOW)
+    ct.check(code == 0 and 'install ok generation=1' in text, 'transaction-memory-install', f'exit={code} {text[-200:]}')
+    there = sum(len(list((root / 'usr/share' / n).iterdir())) for n in names)
+    ct.check(there == files, 'transaction-memory-files', f'{there} of {files}')
+    print(f'  {files} files in one install: {mb:.0f} MB', flush=True)
+    return mb
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--files', default=str(FILES))
+    ap.add_argument('--report', action='store_true')
+    a = ap.parse_args()
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True, mode=0o755)
+    for files in (int(n) for n in a.files.split(',')):
+        try:
+            mb = measure(files)
+            if not a.report:
+                ct.check(mb <= BOUND_MB, 'transaction-memory', f'{files} files: {mb:.0f} MB, at most {BOUND_MB}')
+        except ct.RowFailed:
+            continue
+    if ct.FAILED:
+        print(f'transaction-memory: {len(ct.FAILED)} red rows: {" ".join(ct.FAILED)}', flush=True)
+        return 1
+    print('PASS transaction-memory-all', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
