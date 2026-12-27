@@ -303,6 +303,7 @@ pub fn page(mut p: Search, bytes: List[byte], there: bool) {
     }
     if t.kind == "group" && entries.len > 0 {
         p.groups[t.at].pages += 1
+        p.groups[t.at].done = true
         p.tasks[at].left -= 1
         if p.tasks[at].left < 1 { let _done = (mut p.tasks).pop() else |_| { return } }
     }
