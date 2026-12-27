@@ -1,6 +1,6 @@
 //! Puts a new client in the client's place, in steps that a power cut can stop anywhere. There are two fixed names to
-//! write, `bin/pxg` and the record of its replacement, and no path comes from a caller, a package or a setting. The recovery
-//! copy is only read here. What may be put in place, and when, is decided elsewhere (client_activation, client_record).
+//! write, `bin/pxg` and the recovery copy, besides the record of the replacement, and no path comes from a caller, a package or
+//! a setting. What may be put in place, and when, is decided elsewhere (client_activation, client_record).
 //!
 //! The order is what makes it safe: the copy is whole and synced before it is named in the record, the record is synced
 //! before the client changes, and the client changes by one rename. The outgoing client keeps a second name until the
@@ -27,7 +27,7 @@ const NAME: str = "pxg"
 
 const NEXT: str = ".pxg-next"
 
-const RECOVERY: str = "usr/lib/pax-recovery/pxg"
+const RECOVERY_DIR: str = "usr/lib/pax-recovery"
 
 const STATE: str = "var/lib/paxage"
 
@@ -37,10 +37,12 @@ const RECORD_NEXT: str = "client.new"
 
 const OUTGOING: str = "client.outgoing"
 
+const RECOVERY_OUTGOING: str = "recovery.outgoing"
+
 /// The longest record there can be is far below this.
 const RECORD_MOST: int = 4096
 
-/// Whether a look found one of the two copies as it has to be. The client may have its second name here.
+/// Whether a look found one of the two copies as it has to be. It may have its second name here.
 fn program(r: walk.Root, me: Owner, file: walk.Ident, twin: int) -> bool {
     file.kind == "file" &&
         file.uid == me.uid &&
@@ -51,16 +53,25 @@ fn program(r: walk.Root, me: Owner, file: walk.Ident, twin: int) -> bool {
         (file.nlink == 1 || file.nlink == 2 && twin == file.ino)
 }
 
+/// Whether this root has a record of a replacement at all. Without one there is nothing to judge at a start.
+pub fn recorded(root: str) -> bool {
+    fs_exists(if root == "/" { "/{STATE}/{RECORD}" } else { "{root}/{STATE}/{RECORD}" })
+}
+
 /// Both copies as they are now.
 pub fn copies(r: walk.Root, me: Owner) -> Copies {
     let client = walk.look_path(r, "{BIN}/{NAME}", true)
-    let recovery = walk.look_path(r, RECOVERY, true)
+    let recovery = walk.look_path(r, "{RECOVERY_DIR}/{NAME}", true)
     let twin = walk.look_path(r, "{STATE}/{OUTGOING}", false)
+    let other = walk.look_path(r, "{STATE}/{RECOVERY_OUTGOING}", false)
     var out = Copies { client: "", recovery: "" }
     if program(r, me, client, if twin.kind == "file" then twin.ino else -1) {
         out.client = client.sha256
     }
-    if program(r, me, recovery, -1) && recovery.ino != client.ino { out.recovery = recovery.sha256 }
+    if program(r, me, recovery, if other.kind == "file" then other.ino else -1) &&
+        recovery.ino != client.ino {
+        out.recovery = recovery.sha256
+    }
     out
 }
 
@@ -134,7 +145,13 @@ pub fn write(r: walk.Root, fp: failpoint.Fail, rec: client_record.Record) -> str
 /// Forget what an earlier replacement that was cut left behind. The caller holds the locks, so the program that ran from
 /// the outgoing client has ended, and its second name can go.
 pub fn tidy(r: walk.Root) -> str {
-    for place in [(BIN, NEXT), (STATE, RECORD_NEXT), (STATE, OUTGOING)] {
+    for place in [
+        (BIN, NEXT),
+        (RECOVERY_DIR, NEXT),
+        (STATE, RECORD_NEXT),
+        (STATE, OUTGOING),
+        (STATE, RECOVERY_OUTGOING),
+    ] {
         let (dir, name) = place
         let d = walk.dir(r, dir)
         if d.error != "" { if walk.missing(d) { continue } else { return d.error } }
@@ -171,6 +188,39 @@ pub fn sound(r: walk.Root, me: Owner, new: New) -> bool {
     true
 }
 
+/// A whole, synced copy of a held file beside a program, as NEXT, with the program's owner and mode.
+fn beside(me: Owner, from: int, d: walk.Dir, sha: str, length: int) -> str {
+    var e = ""
+    let out = fs_open_at(d.fd, NEXT, 20, 384) else |_| {
+        return walk.because("create {d.rel}/{NEXT}")
+    }
+    let h = walk.copy_fd(from, out, length)
+    if walk.copy_failed(h) {
+        e = "write {d.rel}/{NEXT}{walk.copy_why(h)}"
+    } else if h != sha {
+        e = "{d.rel}/{NEXT}: what was copied changed meanwhile"
+    }
+    if e == "" && me.uid == 0 {
+        fs_set_owner_fd(out, me.uid, me.gid) else |_| { e = "owner {d.rel}/{NEXT}" }
+    }
+    if e == "" { fs_set_mode_fd(out, 493) else |_| { e = "mode {d.rel}/{NEXT}" } }
+    if e == "" { fs_sync(out) else |_| { e = walk.because("sync {d.rel}/{NEXT}") } }
+    fs_close(out) else |_| { if e == "" { e = "close {d.rel}/{NEXT}" } }
+    if e == "" { e = walk.sync(d) }
+    e
+}
+
+/// Give a program that may be running a second name in the state directory, before its own name goes to another file.
+fn second_name(r: walk.Root, d: walk.Dir, name: str) -> str {
+    let state = walk.dir(r, STATE)
+    if state.error != "" { return state.error }
+    defer walk.close(state)
+    fs_link_at(d.fd, NAME, state.fd, name, false) else |_| {
+        return walk.because("link {STATE}/{name}")
+    }
+    walk.sync(state)
+}
+
 /// Everything before the client changes: the whole copy beside it, the record that names it as on trial, and the
 /// outgoing client's second name. "" or what stopped it; the client is untouched either way.
 pub fn prepare(
@@ -186,41 +236,11 @@ pub fn prepare(
     if from < 0 { return "{start.source()} is not the file its package recorded" }
     let bin = walk.dir(r, BIN)
     if bin.error != "" { fs_close(from) else |_| {}; return bin.error }
-    var e = ""
-    let out = fs_open_at(bin.fd, NEXT, 20, 384) else |_| {
-        e = walk.because("create {BIN}/{NEXT}")
-        -1
-    }
-    if out >= 0 {
-        let h = walk.copy_fd(from, out, new.length)
-        if walk.copy_failed(h) {
-            e = "write {BIN}/{NEXT}{walk.copy_why(h)}"
-        } else if h != new.sha256 {
-            e = "{start.source()} changed while it was copied"
-        }
-        if e == "" && me.uid == 0 {
-            fs_set_owner_fd(out, me.uid, me.gid) else |_| { e = "owner {BIN}/{NEXT}" }
-        }
-        if e == "" { fs_set_mode_fd(out, 493) else |_| { e = "mode {BIN}/{NEXT}" } }
-        if e == "" { fs_sync(out) else |_| { e = walk.because("sync {BIN}/{NEXT}") } }
-        fs_close(out) else |_| { if e == "" { e = "close {BIN}/{NEXT}" } }
-    }
+    var e = beside(me, from, bin, new.sha256, new.length)
     fs_close(from) else |_| {}
-    if e == "" { e = walk.sync(bin) }
     if e == "" { e = hook(fp, "client:copied") }
     if e == "" { e = write(r, fp, client_record.opened(rec, new.version, new.sha256)) }
-    if e == "" {
-        let state = walk.dir(r, STATE)
-        if state.error != "" {
-            e = state.error
-        } else {
-            fs_link_at(bin.fd, NAME, state.fd, OUTGOING, false) else |_| {
-                e = walk.because("link {STATE}/{OUTGOING}")
-            }
-            if e == "" { e = walk.sync(state) }
-        }
-        walk.close(state)
-    }
+    if e == "" { e = second_name(r, bin, OUTGOING) }
     if e == "" { e = hook(fp, "client:outgoing") }
     walk.close(bin)
     e
@@ -252,6 +272,62 @@ pub fn change(r: walk.Root, fp: failpoint.Fail) -> (bool, str) {
     let synced = walk.sync(bin)
     if synced != "" { return (true, synced) }
     (true, hook(fp, "client:synced"))
+}
+
+/// One program takes the other's place: the client the recovery copy's, or the other way round. Both are held to the digests
+/// the record names, before and right before the rename. The first word says whether the name changed.
+fn replace(
+    r: walk.Root,
+    fp: failpoint.Fail,
+    me: Owner,
+    from: str,
+    to: str,
+    outgoing: str,
+    want: Copies,
+    point: str,
+) -> (bool, str) {
+    let old = tidy(r)
+    if old != "" { return (false, old) }
+    let source = walk.dir(r, from)
+    if source.error != "" { return (false, source.error) }
+    defer walk.close(source)
+    let target = walk.dir(r, to)
+    if target.error != "" { return (false, target.error) }
+    defer walk.close(target)
+    let sha = if from == BIN { want.client } else { want.recovery }
+    let file = walk.look(r, source, NAME, false)
+    let fd = fs_open_at(source.fd, NAME, 21, 0) else |_| { return (false, "open {from}/{NAME}") }
+    var e = beside(me, fd, target, sha, file.length)
+    fs_close(fd) else |_| {}
+    if e == "" { e = hook(fp, "{point}-copied") }
+    if e == "" && outgoing != "" { e = second_name(r, target, outgoing) }
+    if e == "" && outgoing != "" { e = hook(fp, "{point}-outgoing") }
+    if e == "" {
+        let now = copies(r, me)
+        if now.client != want.client || now.recovery != want.recovery {
+            e = "client-changed: a copy changed meanwhile"
+        }
+    }
+    if e == "" { e = walk.rename(r, target, NEXT, NAME) }
+    if e != "" { return (false, e) }
+    let after = hook(fp, point)
+    if after != "" { return (true, after) }
+    (true, walk.sync(target))
+}
+
+/// The recovery copy becomes the client that passed its trial. It runs while it is replaced, so it keeps a second name.
+pub fn follow(r: walk.Root, fp: failpoint.Fail, me: Owner, rec: client_record.Record) -> (
+    bool,
+    str,
+) {
+    let want = Copies { client: rec.trial_sha, recovery: rec.active_sha }
+    replace(r, fp, me, BIN, RECOVERY_DIR, RECOVERY_OUTGOING, want, "client:followed")
+}
+
+/// The client becomes the recovery copy again. The one that failed has ended, so it needs no second name.
+pub fn back(r: walk.Root, fp: failpoint.Fail, me: Owner, rec: client_record.Record) -> (bool, str) {
+    let want = Copies { client: rec.trial_sha, recovery: rec.active_sha }
+    replace(r, fp, me, RECOVERY_DIR, BIN, "", want, "client:back")
 }
 
 /// Take back what prepare() did. The record goes back to one without a trial; if even that fails, the next recovery pass
