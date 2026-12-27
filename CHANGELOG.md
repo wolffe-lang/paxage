@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On a running PAX enrolled with its own repository, a new `pxg` package now puts its client in place of the old one, after that client has passed its self-test ([Transactions](docs/TRANSACTIONS.md) X14). The recovery copy stays as it is. While the new client is on trial, commands that change packages refuse `client-trial`. A client that is not fit stays a package, exit 11. **The trial itself is not there yet, so no release may be made from this state.** The client now declares the capability `exec`; one module uses it, to run that self-test and nothing else.
 - Only the package `pxg` may own `usr/lib/paxage`: another package with a path there refuses `client-path PATH` before anything is written ([Transactions](docs/TRANSACTIONS.md) X9). The hint for a package this client cannot read now names the package to upgrade, `upgrade pxg first`.
 - `self-test` checks the client's hash, signature check and readers against answers built into it, and lists the formats it reads ([CLI](docs/CLI.md) C18). Nothing uses it yet; a client that is replaced is to ask the new one first.
 - `install` and `upgrade` choose from a package index when the repository's list has one, and fetch only the manifests they look at ([Trust](docs/TRUST.md) T22, T25, T26). Without an index nothing changes. A withdrawn version is installed only by its exact version, and a removed one is refused by name. No published list has an index yet.
