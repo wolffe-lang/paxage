@@ -360,7 +360,7 @@ fn page(mut w: Walk, t: Todo, bytes: List[byte]) -> str {
         let i = if w.newest == (height > 1) then k else count - 1 - k
         // The keys of one kind lie apart, so a kind alone passes no page over.
         var from = 0
-        if w.prefix.len != 1 {
+        if w.prefix.len >= 0 {
             from = parts(s.keys[i], w.prefix)
         } else if height == 1 && s.keys[i][0] != w.prefix[0] {
             from = 1
