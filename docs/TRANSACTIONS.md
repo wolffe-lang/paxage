@@ -788,7 +788,16 @@ What a start finds, and does:
 | accepted | accepted | on trial, attempt 1 | it was put back, and that is written down |
 | new | new | on trial, attempt 1 | it was followed, and that is written down |
 | one program, not named in the record | the same | any | replaced by hand or by an image: it becomes the accepted one |
-| anything else | | | `client-repair` or `client-unpaired`: a warning, and nothing is changed |
+| missing, damaged, or not named in the record | accepted | any | the recovery copy puts itself there and says so |
+| anything else | | | `client-unpaired`: a warning, and nothing is changed |
+
+**A damaged client is repaired, a damaged recovery copy is not.** The recovery copy only takes the client's place when its own hash
+is the accepted one. So a client that was replaced by hand is put back too, once there is a record. To set one by hand, write the
+same file over both copies: the next start then takes it as the accepted one. When the recovery copy itself is damaged, nothing here
+helps: PAX does not start without it, or starts it as it is.
+
+**Going back.** `install pxg=VERSION` goes to an older client through the same self-test and the same trial, and the next start
+follows it. Its package must be one whose client has a trial and reads everything the system uses.
 
 Without a record nothing of this happens. A disk that is mounted and not running is judged by the digests alone; none of its
 programs is ever started, and an open trial waits for that system's own start.

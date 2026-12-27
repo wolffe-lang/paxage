@@ -403,7 +403,7 @@ prints: generation, mode,
 installed packages with reasons, residuals, proposals, accounts, pending actions,
 and the pending transaction (`recovery-needed t<N>`). JSON keys: `generation`,
 `pending`, `ownership`, `packages`, `residuals`, `proposals`, `accounts`,
-`pending_actions`. `verify --root DIR` takes the lock and compares every owned
+`pending_actions`, `client`. `verify --root DIR` takes the lock and compares every owned
 non-config path with its manifest record (on a logical root, owners and set-ID bits
 excluded, since they are recorded and never applied); drift prints `drift PATH (NAME)` and
 exits 1. While a writer runs it exits 7, and 8 when work was left behind. Success:
@@ -411,13 +411,21 @@ exits 1. While a writer runs it exits 7, and 8 when work was left behind. Succes
 
 `status` exits 1 when it finds something that keeps packages from being changed, so that a
 script notices without reading the text. It still prints everything it can read. There are
-two such cases:
+three such cases:
 
 - **Work was cut.** It prints `recovery-needed t<N>`, and `pending` names it in the JSON. Run
   `rescue`. On a plain directory, where `status` takes no lock, an install that is still
   running looks the same.
 - **The record of package set-up is damaged** (TRANSACTIONS X13). It prints two warning lines
   on stderr, with `--json` too. `verify` refuses `package-state-invalid`.
+
+- **The client is on trial, or it and its recovery copy do not fit together** (TRANSACTIONS X14). The
+  line about the client says which.
+
+On a PAX system whose client was replaced, `status` prints one line about it: `client V` for the
+accepted one, and after it what became of a newer one, such as `; W is on trial: exit, then retry,
+or restart` or `; W failed its trial: REASON`. In the JSON `client` has `state`, `active`, `trial`,
+`failed` and `reason`. It is `null` where the client was never replaced, and in a directory.
 
 Otherwise it exits 0. When it cannot answer at all, it exits 1 or 7 and says why on stderr.
 
@@ -426,7 +434,8 @@ X12) and prints `unowned PATH` for each path that no record of the current gener
 names, that is not paxage's own state or cache, that is not a directory above one of
 those or above an allow-list pattern, and that no pattern in
 `usr/share/pax/unowned-allowed` allows. An unowned directory is one line, without its
-contents. The lines follow any drift lines, in byte order, then `verify: N drifted paths`
+contents. No package owns the client and its recovery copy. They are not listed while they are what
+the record of the client's replacement says. The lines follow any drift lines, in byte order, then `verify: N drifted paths`
 and `verify: M unowned paths` for each kind found, and the exit is 1. A list that is
 absent, recorded by no package or drifted is ignored and named first
 (`unowned-allowed-ignored absent`, `unrecorded` or `drifted`). A malformed list refuses
