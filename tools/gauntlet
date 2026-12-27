@@ -124,6 +124,7 @@ fi
 step trust-local-replay-limit python3 -I tools/witness-trust-replay "$PWD/target/bin/paxage"
 step trust-local-replay-limit-rerun python3 -I tools/witness-trust-replay "$PWD/target/bin/paxage"
 step copies python3 -I tools/check-copies
+step transaction-memory python3 -I tools/check-transaction-memory
 step fetch-https python3 -I tools/check-fetch-https
 if [ "$(uname -s)" = Linux ]; then
   step fetch-attacks prlimit --as=2147483648 python3 -I tools/check-fetch-attacks
