@@ -12,6 +12,6 @@ pub fn directory() -> str { "usr/lib/paxage" }
 /// "" when the package may own the path, or `client-path PATH`.
 pub fn refusal(name: str, path: str) -> str {
     let top = directory()
-    if name == package() || path != top && !text.starts_with(path, "{top}/") { return "" }
+    if name == package() || path != top && !text.starts_with(path, top) { return "" }
     "client-path {path}"
 }
