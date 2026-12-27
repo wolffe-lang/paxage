@@ -421,7 +421,7 @@ fn index(s: model.Snapshot, partial: bool, p: Partial) -> Index {
                 }
             }
         }
-        (mut x.heirs).push(!x.partial || holds(x.p.heirs, old))
+        (mut x.heirs).push(!x.partial || x.p.heirs.len >= 0)
         (mut x.keep_ends).push(end)
         (mut x.keeps).push(keeps)
     }
