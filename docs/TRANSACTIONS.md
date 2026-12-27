@@ -238,6 +238,13 @@ in order, each followed by its named hook (X8):
    and any other reserve is removed. The backup is the only other copy of the
    old kernel after the commit, so it never goes before the reserve is durable;
    a crash at either hook leaves the transaction for rescue to finish.
+   The backup is found by the length and SHA-256 the old package's manifest gives
+   the kernel file, not by its number. So the kernel is also kept when `intent`
+   cannot be read: then the two generations say whether `pax-kernel` changed, and
+   its old kernel file must be gone from the root. When it cannot be kept, because no
+   backup has that file or the previous generation cannot be read, the cleanup goes on
+   to its end, since the new generation is complete and stopping would help nobody. An
+   older reserve stays. The verb then says so (X6, exit 10).
    **cleanup:backup**, **:stage**, **:intent**, **:dir**, **done**: `t<N>/` is
    removed through handles, deepest first, with each directory fsynced.
 
@@ -305,6 +312,20 @@ was rolled back whole. An unread record names no
 command (`rescue: kernel not reconciled: state-version`) and is printed only
 when the measured running kernel is not the installed one. `confirmed` is not
 consulted. A kernel package replaced before the reserve existed has none.
+
+A replaced kernel that could not be kept is named once, on stderr, by whichever command
+finished the transaction, after its own success line:
+
+    paxage: kernel-not-kept: pax-kernel V, replaced by generation N, was not kept: REASON
+
+REASON is `no backup has its kernel file`, `generation M cannot be read` or `its manifest
+in generation M cannot be read`. If neither generation M nor the record can be read, it
+cannot be known whether a kernel was replaced, and the line says that. The transaction is
+finished and the root is whole; only a failed trial of the new kernel can no longer be
+answered from the reserve. The exit is 10, neither success nor a refusal, so a script
+does not take it for either. There is one exception: `rescue` on `/` while PAX starts exits 0
+with the same line, because PAX's PID 1 takes every other exit for a blocked recovery
+and does not start the system.
 
 Rescue exits 0 after work of its own only once nothing is left to recover. Still
 under the lock, it reads `transactions/` again and checks that `current` names
