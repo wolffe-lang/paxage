@@ -18,7 +18,8 @@ exactly `https://pkg.lupp.us/pax/`; any other remote repository refuses
 `live-root-repository`. Recovery recognizes the recorded name without opening
 the repository, reading trust or requiring a working ordinary client. In
 maintenance, a client and recovery copy that are
-linked, differ or are not root-owned single files refuse `live-root-pair`, a
+linked, differ or are not root-owned single files refuse `live-root-pair` (`client-trial` while
+a new client is on trial, X14), a
 protected path or package action refuses `live-root-policy PATH`, and unsafe
 state directories refuse `live-root-state PATH`. The running root, and any root that
 carries PAX's update lock, is an installed PAX system: X13's locks and refusals come
@@ -710,3 +711,61 @@ tree, with links followed.
 
 A paxage from before this section knows only its own lock. It keeps out other paxage
 processes, but not PAX's tools.
+
+## X14 — The client's own replacement
+
+**This is half of a feature.** A new client can be put in place, and nothing here tries or accepts it yet. A release must not
+be made from a source tree that has only this half: a system would stay on trial.
+
+The package `pxg` owns one ordinary file, `usr/lib/paxage/pxg`. No package owns the client itself, `bin/pxg`, or the
+recovery copy, `usr/lib/pax-recovery/pxg`: X1's protected paths are the same for `pxg` as for every package. After an
+`install` or `upgrade` has done its own work, the client may copy that file over `bin/pxg`. It does so only when all of
+this holds:
+
+- the root is the running system, at the maintenance prompt, and is enrolled with `https://pkg.lupp.us/pax/`;
+- the command brought a new `pxg` package, or named `pxg`;
+- the package's client is newer than the accepted one. An older one stays a package, and the command says so, unless it
+  was asked for by its version: `install pxg=VERSION`. The same goes for one that failed its trial before;
+- the file has the length and SHA-256 that the installed package's manifest records, and is root's, 0755, with one link;
+- it passes its own `self-test` ([CLI](CLI.md) C18) as the release its package names, and reads every format in use here.
+
+**The record,** `var/lib/paxage/client`, is five lines, root's, 0600, one link. It is written beside itself, synced and renamed.
+
+    paxage-client 1
+    active VERSION SHA256
+    trial VERSION SHA256 | trial -
+    attempt 0 | attempt 1
+    failed VERSION SHA256 REASON | failed -
+
+**The order.** Each step is synced before the next, and a cut leaves both copies whole:
+
+1. a copy of the new client beside the old one, `bin/.pxg-next`, hashed while it is written;
+2. the record, with the new client on trial;
+3. a second name for the outgoing client, `var/lib/paxage/client.outgoing`. PAX does not list a file that is removed while it
+   runs, so without this a power cut would lose its space. The next `rescue` removes it;
+4. another look: the lock, the disk, the phase, both copies, the package's file, the new copy and the record;
+5. **one rename over `bin/pxg`**, and a sync of `bin`.
+
+Before step 5 every error takes back what was made. After it the command prints
+
+    client: V is on trial, and U stays as the recovery copy. To finish: exit, then retry, or restart
+
+and ends. The recovery copy is not touched. While a client is on trial, `init`, `install`, `upgrade` and `remove` refuse
+`client-trial` (exit 1), so the recovery copy never meets what a newer client wrote. `status`, `verify` and `rescue` work.
+
+If the client is not put in place although it was to be, the package stays installed, the client stays as it was, and the exit
+is 11 with the reason:
+
+| Refusal | Means |
+|---|---|
+| `client-file` | the package's file is not what its manifest records |
+| `client-self-test` | the new client did not start, failed its self-test, is another release, or does not read a format in use here |
+| `client-no-trial` | the new client is from before the self-test and cannot be tried |
+| `client-record` | the two copies and the record do not fit together |
+| `client-not-placed` | a step failed, or something moved before the last one |
+
+A record that a later client wrote refuses changes with `client-record-version` (exit 1): only that client may judge it.
+
+**What the client runs.** Only the module `start` starts another program, and only
+`/usr/lib/paxage/pxg self-test --expect RELEASE`: a fixed path and fixed arguments, no shell, no search path, an empty
+environment and an empty input. No package, repository, option or setting names a program or an argument.
