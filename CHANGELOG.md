@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `install` and `upgrade` choose from a package index when the repository's list has one, and fetch only the manifests they look at ([Trust](docs/TRUST.md) T22, T25, T26). Without an index nothing changes. A withdrawn version is installed only by its exact version, and a removed one is refused by name. No published list has an index yet.
+- `versions --root DIR NAME` prints every version the repository lists of a package, newest first ([CLI](docs/CLI.md) C19).
 - `repo draft-mark` marks one listed version withdrawn or removed, with a reason, or lifts the mark, and `repo draft-index --plain NAME` also puts a batch's version into the plain list that older clients read ([Trust](docs/TRUST.md) T22 and T24).
 - `repo draft-index` writes a signed list with a package index beside the plain one, and `repo commit` refuses a list that loses or changes a version ([Trust](docs/TRUST.md) T22 to T24). No command installs from an index yet, and no published list has one.
 - An install, upgrade or removal with many files no longer needs memory that grows with the square of their number (#233). 2,000 files in one install took about 490 MB and now take about 220 MB. The record of a transaction is the same, byte for byte.
