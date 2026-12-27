@@ -1695,7 +1695,7 @@ fn client_follows(
     place: admission.Place,
     code: int,
 ) -> int {
-    let enrolled = gate.official_origin(o.g.repository) || place.enrolled
+    let enrolled = o.g.repository != "" || place.enrolled
     if !c.root.running || !enrolled || verb != "install" && verb != "upgrade" {
         return finish_open(o, code, "")
     }
