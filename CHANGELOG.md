@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Asking for exact versions of many installed packages is planned at once. On a root of 200 packages, 100 of them named with a version, it took 15 seconds, and longer with each name ([Solver](docs/SOLVER.md) S2). Plans and refusals are the same.
 - `install` and `upgrade` choose from a package index when the repository's list has one, and fetch only the manifests they look at ([Trust](docs/TRUST.md) T22, T25, T26). Without an index nothing changes. A withdrawn version is installed only by its exact version, and a removed one is refused by name. No published list has an index yet.
 - `versions --root DIR NAME` prints every version the repository lists of a package, newest first ([CLI](docs/CLI.md) C19).
 - `repo draft-mark` marks one listed version withdrawn or removed, with a reason, or lifts the mark, and `repo draft-index --plain NAME` also puts a batch's version into the plain list that older clients read ([Trust](docs/TRUST.md) T22 and T24).
