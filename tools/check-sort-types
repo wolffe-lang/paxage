@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """No two types with one name are sorted by the library's generic sort in one program.
 
-The compiler this repository pins makes one sort for all types of the same bare name, whatever module they are from, so the second
-type is read with the layout of the first. The program then crashes or mixes up fields, and nothing warns of it. This check reads
+The compiler this repository pins makes one sort for all types of the same bare name, whatever module they are from
+(wolf-lang#1597), so the second type is read with the layout of the first. The program then crashes or mixes up fields, and nothing warns of it. This check reads
 every comparator handed to sort_by or sorted_by under src/ and refuses two different types of one name. `--self-test` shows it red.
 """
 import re
