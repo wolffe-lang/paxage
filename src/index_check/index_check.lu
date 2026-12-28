@@ -72,7 +72,7 @@ pub fn shown(repo: str, e: index.Entry, known: List[str]) -> Shown {
         return Shown { listed: l, error: "manifest-hash" }
     }
     let u = package.unread(input.bytes, known)
-    if package.ignored(u) { l.needs = package.needs(u) }
+    if package.ignored(u) { l.needs = "" }
     Shown { listed: l, error: "" }
 }
 
