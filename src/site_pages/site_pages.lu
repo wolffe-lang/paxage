@@ -1174,7 +1174,6 @@ fn room(out: str, t: Tree, room: int) -> str {
     var need = more * block
     var files = 0
     for r in t.rows {
-        if r.kept { continue }
         need += (r.size + block - 1) / block * block
         files += 1
     }
