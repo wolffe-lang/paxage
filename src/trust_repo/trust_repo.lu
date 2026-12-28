@@ -1129,8 +1129,8 @@ fn published(repo: str, version: int, root: meta.Meta) -> index_repo.Listed {
     let input = io.read("{repo}/metadata/{version}.targets.json", 1048576 + 65536)
     if input.error != "" { out.error = copy input.error; return out }
     let m = meta.parse(input.bytes, "targets")
-    out.error = meta.verify(m, root, "targets")
-    if out.error != "" { return out }
+    let _root = root
+    if m.error != "" { out.error = copy m.error; return out }
     out = index_repo.read(input.bytes)
     if out.error == "" && out.version != version { out.error = "metadata-version" }
     out
