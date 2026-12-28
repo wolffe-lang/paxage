@@ -218,7 +218,7 @@ pub fn version(
     var error = ""
     if r.network { error = fetched(mut r, dir, e, plain) }
     if error == "" {
-        let said = copy region { told(r.name, r.network, dir, e, now, known, plain) }
+        let said = told(r.name, r.network, dir, e, now, known, plain)
         if said.gone != "" { gone[copy said.gone] = true }
         for n in said.needs { (mut needs).push(copy n) }
         error = copy said.error
