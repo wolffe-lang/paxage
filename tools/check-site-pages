@@ -648,7 +648,7 @@ def main():
                 for n in range(count)]
 
     def row_memory(row):
-        # Ten times the site, and hardly more memory: a page is gone once it is written.
+        # Ten times the site, and less than twice the memory: a page is gone once it is written. Kept pages take ten times as much.
         peaks = []
         for count in (3, 30):
             place = work / f'{row}-{count}'
@@ -659,7 +659,7 @@ def main():
             peaks.append(int(p.stdout) if p.returncode == 0 else -1)
             shutil.rmtree(place)
         print(f'INFO {row} KiB {peaks}', flush=True)
-        check(min(peaks) > 0 and peaks[1] - peaks[0] < 16384, row, repr(peaks))
+        check(min(peaks) > 0 and peaks[1] < 2 * peaks[0], row, repr(peaks))
 
     def row_large(row):
         # There was a bound of 1 GiB on the whole tree.
