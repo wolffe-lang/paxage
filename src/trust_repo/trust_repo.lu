@@ -1388,7 +1388,7 @@ fn index_pages(o: options.Options, now: int) -> str {
         top = index_client.top(loaded.value.targets)
         error = copy top.error
         let from = options.flag_value(o, "--changed-from")
-        if error == "" && top.height == 0 && from != "" { error = "changed-from {from}: no-index" }
+        if error == "" && top.height == 0 && from == "-" { error = "changed-from {from}: no-index" }
     }
     var versions = Versions { listed: List[site_pages.Listed](), error: "" }
     if error == "" && top.height > 0 {
