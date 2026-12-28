@@ -1120,6 +1120,9 @@ fn room(out: str, t: Tree, room: int) -> str {
     let disk = fs_statfs(parent(out)) else |_| { return "no-space: statfs refused" }
     let block = if disk[2] < 1 then 4096 else disk[2]
     let more = copy region { directories(t.rows) }
+    var total = 0
+    for r in t.rows { total += r.size }
+    if total > 1073741824 { return "site-output-limit" }
     var need = more * block
     for r in t.rows { need += (r.size + block - 1) / block * block }
     let available = if room < 0 then disk[5] * disk[2] else room
