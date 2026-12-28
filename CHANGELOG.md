@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Asking for exact versions of many installed packages is planned at once. On a root of 200 packages, 100 of them named with a version, it took 15 seconds, and longer with each name ([Solver](docs/SOLVER.md) S2). Plans and refusals are the same.
 - Read an installed record of any size: more than 256 packages, and a record in parts, for more configuration files than one document holds ([Transactions](docs/TRANSACTIONS.md) X4, #230). Nothing writes one yet, and an install that would pass 256 packages still refuses `installed-packages-limit`. Older clients refuse every command on a root with a larger record, so clients have to read it one release before any of them writes it.
 - When a kernel was replaced and the generation before does not list `pax-kernel`, `kernel-not-kept` says so, with exit 10 ([Transactions](docs/TRANSACTIONS.md) X5). Until now the kernel was lost without a word. It takes a record that was changed and still reads as a whole one.
 - A new client can be started on a system with little memory and many installed files. wolf's runtime starts a program with a `fork`, for which PAX copies all of the caller's memory, so the client now forks as its first step, while it is small ([Transactions](docs/TRANSACTIONS.md) X14). Before, `install pxg` on such a system ended with 11 and left the client as it was.
