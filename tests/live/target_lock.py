@@ -33,6 +33,7 @@ G = runpy.run_path(str(HERE / 'guest.py'))
 FX = G['FX']
 IDS = {n: f'{n * 8}-1234-4321-abcd-0123456789ab' for n in 'abcdef'}
 MIB = 96
+INODES = ()  # more words for mke2fs, for a disk with many files
 TOTAL = 20480 + MIB * 2048 + 2048  # sectors; the table helper puts the root partition at 20480
 RTC = '2026-12-13T01:00:00'
 RECORD = 'etc/pax-install/package-state'
@@ -79,7 +80,7 @@ def tables():
 
 def volume(tree, img, fs):
     kind = ['-t', 'ext3'] if fs == 'ext3' else ['-t', 'ext4', '-O', 'none,has_journal,extent,filetype,sparse_super,large_file']
-    run('mke2fs', '-q', '-F', *kind, '-b', '4096', '-I', '256', '-J', 'size=4', '-d', tree, img, f'{MIB}M')
+    run('mke2fs', '-q', '-F', *kind, '-b', '4096', '-I', '256', '-J', 'size=4', *INODES, '-d', tree, img, f'{MIB}M')
     run('e2fsck', '-fn', img)
 
 
