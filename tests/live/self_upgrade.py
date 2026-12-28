@@ -292,7 +292,7 @@ class System:
         lines = [x.rstrip() for x in lines]
         missing = [w for w in words if not any(x.startswith(w[:-1]) if w.endswith('…') else x == w for x in lines)]
         extra = [x for x in lines if any(x.startswith(a) for a in absent)]
-        say(f'{self.tag} {row}', got == code and not missing and not extra, f'exit {got}, wanted {code} {missing} without {extra}: {lines[-8:]}')
+        say(f'{self.tag} {row}', got == code and not missing and not extra, f'exit {got}, wanted {code}; lines MISSING: {missing}; lines that should not be there: {extra}; the console said: {lines[-8:]}')
         return got == code and not missing
 
     def retry(self, con):
