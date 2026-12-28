@@ -12,6 +12,7 @@ import html.parser
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,16 @@ GRANTS = [{'name': 'root', 'threshold': 2, 'keys': ['1' * 64, '2' * 64, '3' * 64
           {'name': 'snapshot', 'threshold': 1, 'keys': ['5' * 64]},
           {'name': 'timestamp', 'threshold': 1, 'keys': ['6' * 64]}]
 DEADLINE = '2026-11-10T00:00:00Z'
+# What the row site-determinism's bundle has always given. A change of any page's markup changes it, and the template
+# revision with it (docs/SITE.md).
+INVENTORY = '6494de3646d804f1980e32098afa108bb1ec1974692b09b06e20a30565770e3d'
+# A small parent, so that nothing of this process is counted: the child's peak resident memory in KiB.
+PEAK = '''
+import resource, subprocess, sys
+code = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL).returncode
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // (1024 if sys.platform == 'darwin' else 1))
+sys.exit(code)
+'''
 
 
 def sha(data):
@@ -77,8 +88,9 @@ class Package:
                 'actions: [] }\n').encode()
 
 
-def bundle(where, packages, cap=1073741824, base='/pax/', names=None):
-    """Write an unsigned bundle; `names` overrides a package's targets-list name to test path safety."""
+def bundle(where, packages, room=-1, base='/pax/', names=None):
+    """Write an unsigned bundle; `names` overrides a package's targets-list name to test path safety. `room` stands in
+    for the free bytes of the disk; -1 asks the disk."""
     (where / 'objects').mkdir(parents=True)
     targets = {}
     for p in packages:
@@ -101,7 +113,7 @@ def bundle(where, packages, cap=1073741824, base='/pax/', names=None):
             targets[f'{stem}.site-data'] = {'length': len(side), 'hashes': {'sha256': sha(side)},
                                             'custom': {**custom, 'kind': 'site-data'}}
     (where / 'targets.json').write_text(json.dumps({'targets': targets}, sort_keys=True))
-    (where / 'site.json').write_text(json.dumps({'now': NOW, 'base': base, 'cap': cap, 'program': 'paxage test',
+    (where / 'site.json').write_text(json.dumps({'now': NOW, 'base': base, 'room': str(room), 'program': 'paxage test',
                                                  'roles': ROLES, 'grants': GRANTS}))
     return targets
 
@@ -234,6 +246,7 @@ def main():
     parser.add_argument('--probe', type=Path, default=ROOT / 'target/bin/site-probe')
     parser.add_argument('--work', type=Path, default=ROOT / 'target/site-pages')
     parser.add_argument('--row', help='run only one named row')
+    parser.add_argument('--large', action='store_true', help='also render a site of more than 1 GiB; needs 3 GiB of disk')
     args = parser.parse_args()
     probe, work = args.probe.resolve(), args.work.resolve()
     if work.exists():
@@ -382,6 +395,22 @@ def main():
     def row_missing(row):
         refused(row, [Package('app', '1-1', requires=(dep('lib', '>=', '3-1'),)), Package('lib', '2-1')],
                 'site-required-dependency-missing app@x86_64/default=1-1 requires lib >= 3-1')
+
+    def row_missing_older(row):
+        # Only the current version must have what it requires. An older one is shown, and its page says what is missing.
+        app = [Package('app', '1-1', requires=(dep('lib', '>=', '3-1'), dep('lib'), dep('nowhere'))), Package('app', '2-1'), Package('lib', '2-1')]
+        p, out = render(row, app)
+        f = out / version_dir(app[0]) / 'index.html'
+        text = ''.join(page(f).text) if p.returncode == 0 and f.exists() else ''
+        good = all(f'Cannot be installed from here: nothing listed provides {x} on x86_64/default.' in text for x in ('lib >= 3-1', 'nowhere'))
+        check(good and 'provides lib on' not in text and 'Status: Previous.' in text and 'install --root' not in text, row,
+              repr((p.stderr[:200], text[-300:])))
+        text = ''.join(page(out / version_dir(app[1]) / 'index.html').text) if text else ''
+        check('Status: Current.' in text and 'install --root' in text and 'Cannot be' not in text, row + '-current')
+
+    def row_missing_newest(row):
+        refused(row, [Package('app', '1-1'), Package('app', '2-1', requires=(dep('lib', '>=', '3-1'),)), Package('lib', '2-1')],
+                'site-required-dependency-missing app@x86_64/default=2-1 requires lib >= 3-1')
 
     def row_duplicate(row):
         refused(row, [Package('alpha', '1.0-1'), Package('alpha', '1.00-1')], 'duplicate-version')
@@ -587,6 +616,7 @@ def main():
         if good:
             print(f"INFO {row} inventory-sha256={sha((out1 / 'site-inventory.json').read_bytes())}", flush=True)
         check(good, row, repr((p1.stderr[:100], p2.stderr[:100])))
+        check(good and sha((out1 / 'site-inventory.json').read_bytes()) == INVENTORY, row + '-as-before')
 
     def row_many_packages(row):
         # The 65th package was refused once; 300 are listed like any other, each with its pages.
@@ -600,12 +630,44 @@ def main():
             good = good and all((out / f'packages/p{i:03d}/x86_64/default/index.html').is_file() for i in range(n))
         check(good, row, repr(seen))
 
-    def row_output_limit(row):
-        p, out = render(row, pair, cap=4096)
-        q_, out2 = render(row + '-room', pair)
-        good = (p.returncode == 1 and p.stderr == b'site-probe: site-output-limit\n' and not out.exists()
-                and q_.returncode == 0 and out2.exists())
-        check(good, row, repr((p.returncode, p.stderr[:100])))
+    def row_no_space(row):
+        # The refusal says what the tree takes. With that much room it is written, with one byte less it is not.
+        p, out = render(row, pair, room=4096)
+        said = re.fullmatch(rb'site-probe: no-space: need ([0-9]+) bytes, 4096 available\n', p.stderr)
+        check(p.returncode == 1 and said is not None and not out.exists(), row, repr((p.returncode, p.stderr[:100])))
+        need = int(said[1]) if said else 0
+        p, out = render(row + '-less', pair, room=need - 1)
+        check(need > 0 and p.returncode == 1 and b'no-space' in p.stderr and not out.exists(), row + '-one-byte-less', repr(p.stderr[:100]))
+        p, out = render(row + '-room', pair, room=need)
+        size = sum(f.stat().st_size for f in out.rglob('*') if f.is_file()) if out.exists() else 0
+        check(p.returncode == 0 and 0 < size <= need, row + '-just-enough', repr((need, size, p.stderr[:100])))
+
+    def wide_site(count, text):
+        # Few records with long paths: a manifest near its bound of 1 MiB that is quickly checked.
+        return [Package(f'w{n:03d}', '1-1', files=tuple(regular(f'usr/{i:03d}' + text * 3900, b'w') for i in range(230)))
+                for n in range(count)]
+
+    def row_memory(row):
+        # Ten times the site, and hardly more memory: a page is gone once it is written.
+        peaks = []
+        for count in (3, 30):
+            place = work / f'{row}-{count}'
+            place.mkdir(mode=0o700)
+            bundle(place / 'bundle', wide_site(count, 'x'))
+            p = subprocess.run([sys.executable, '-I', '-c', PEAK, str(probe), str(place / 'bundle'), str(place / 'out')],
+                               capture_output=True, text=True, timeout=600)
+            peaks.append(int(p.stdout) if p.returncode == 0 else -1)
+            shutil.rmtree(place)
+        print(f'INFO {row} KiB {peaks}', flush=True)
+        check(min(peaks) > 0 and peaks[1] - peaks[0] < 16384, row, repr(peaks))
+
+    def row_large(row):
+        # There was a bound of 1 GiB on the whole tree.
+        p, out = render(row, wide_site(260, '&'), timeout=3600)
+        size = sum(f.stat().st_size for f in out.rglob('*') if f.is_file()) if out.exists() else 0
+        print(f'INFO {row} bytes={size}', flush=True)
+        check(p.returncode == 0 and size > 1 << 30, row, repr((p.returncode, size, p.stderr[:200])))
+        shutil.rmtree(work / row)
 
     def row_path(row):
         refused(row, [Package('alpha', '1-1')], 'site-path', names={('alpha', '1-1'): '..'})
@@ -637,6 +699,8 @@ def main():
         ('site-duplicate-version', row_duplicate),
         ('site-deps-direct', row_direct), ('site-deps-capability', row_capability),
         ('site-deps-wrong-slot', row_wrong_slot), ('site-required-dependency-missing', row_missing),
+        ('site-required-dependency-missing-older', row_missing_older),
+        ('site-required-dependency-missing-newest', row_missing_newest),
         ('site-optional-missing', row_optional), ('site-reverse-edges', row_reverse),
         ('site-files-empty', row_files_empty), ('site-files-kinds', row_kinds), ('site-files-pages', row_pages),
         ('site-files-long-path', row_long_path), ('site-files-setid', row_setid), ('site-escape', row_escape),
@@ -644,8 +708,11 @@ def main():
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
         ('site-determinism', row_determinism), ('site-many-packages', row_many_packages),
-        ('site-output-limit', row_output_limit), ('site-path', row_path), ('site-producer-plan', row_plan),
+        ('site-no-space', row_no_space), ('site-memory', row_memory), ('site-path', row_path),
+        ('site-producer-plan', row_plan),
     ]
+    if args.large:
+        rows.append(('site-large', row_large))
     names = [name for name, _ in rows]
     if args.row and args.row not in names:
         raise ValueError('unknown site-pages row')
