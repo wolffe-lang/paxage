@@ -586,7 +586,7 @@ fn receipt(input: Input) -> List[byte] {
 fn again(input: Input, f: File, word: str) -> io.Input {
     let name = if input.named then "{f.digest}.{f.path}" else copy f.digest
     var got = io.read("{input.files}/{name}", f.length)
-    if got.error != "" || meta.digest(got.bytes) != f.digest { got.error = copy word }
+    if got.error != "" { got.error = copy word }
     got
 }
 
