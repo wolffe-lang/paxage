@@ -911,7 +911,7 @@ fn part_file(c: Ctx, n: int, p: db.Part) -> List[byte] {
 fn record_of(c: Ctx, n: int, bytes: List[byte]) -> db.Db {
     var r = db.open(bytes)
     while db.wants(r).sha256 != "" {
-        region piece {
+        if true {
             let parts = db.piece(mut r, part_file(c, n, db.wants(r)))
             for p in parts {
                 if !db.expects(mut r, p) { break }
