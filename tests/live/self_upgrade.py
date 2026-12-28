@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
@@ -129,21 +130,49 @@ def plain(ct, work, packages):
 
 def indexed(ct, work, listed, only):
     """The same with an index: every package is in it, and only `listed` are in the plain list too."""
-    loader = importlib.machinery.SourceFileLoader('package_index_root', str(ROOT / 'tools/check-package-index-root'))
-    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(m)
-    work.mkdir()
-    for part in (m, m.pub, m.oc, m.ct):
-        part.WORK, part.BIN = work, ct.BIN
-    m.oc.TOOL = TLS['openssl_binary']()[0]
-    shelf = m.Shelf('self')
-    shelf.put(*listed, *only)
-    shelf.publish(plain=[p.name for p in listed])
-    return SimpleNamespace(repo=shelf.doc, trust=trusted(ct, shelf.site.root, work / 'trust', fixture=False))
+    def make():
+        loader = importlib.machinery.SourceFileLoader('package_index_root', str(ROOT / 'tools/check-package-index-root'))
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(m)
+        for part in (m, m.pub, m.oc, m.ct):
+            part.WORK, part.BIN = work, ct.BIN
+        m.oc.TOOL = TLS['openssl_binary']()[0]
+        shelf = m.Shelf('self')
+        shelf.put(*listed, *only)
+        shelf.publish(plain=[p.name for p in listed])
+        need((shelf.doc, shelf.site.root) == (doc, pinned) and any((doc / 'index').iterdir()), 'no repository with an index was made')
+    doc, pinned = work / 'docroot-self', work / 'out-self/1.root.json'
+    ct.fixture_dir(work)
+    as_user(ct, make)
+    return SimpleNamespace(repo=doc, trust=trusted(ct, pinned, work / 'trust'))
 
 
-def trusted(ct, pinned, state, fixture=True):
-    p = ct.pxg('bootstrap', '--repo', BASE, '--root', pinned, '--state', state, '--now', FX['NOW'], fixture=fixture)
+def as_user(ct, do):
+    """DO as the user that owns the fixtures, in a child: the client signs and commits nothing for root."""
+    if not ct.PRIVILEGED:
+        return do()
+    sys.stdout.flush()
+    child = os.fork()
+    if child == 0:
+        end = 1
+        try:
+            os.setgroups([])
+            os.setgid(ct.FIXTURE_GID)
+            os.setuid(ct.FIXTURE_UID)
+            ct.PRIVILEGED = False
+            do()
+            end = 0
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(end)
+    need(os.waitpid(child, 0)[1] == 0, 'the repository was not made, for the reason above')
+
+
+def trusted(ct, pinned, state):
+    p = ct.pxg('bootstrap', '--repo', BASE, '--root', pinned, '--state', state, '--now', FX['NOW'], fixture=True)
     need(p.returncode == 0 and 'bootstrap ok' in p.stdout, ct.describe(p))
     return state
 
@@ -202,7 +231,10 @@ class System:
                         f'    cmdline: quiet root=/dev/vda2 rootfstype={self.fs} rw{" pax.maintenance=pxg" if maintenance else ""}\n')
         run(self.o.pax / 'tools/mkimage', '--conf', conf, self.o.elf, out / 'boot.iso')
         self.k.rows.ARGS = SimpleNamespace(leg=self.leg, accel=self.o.accel)
-        with H['machine'](out, 'install', self.port, more=list(more)):
+        # Each start is ten minutes after the one before: the client refuses a clock that is behind what it has seen.
+        minutes = 60 + 10 * self.n
+        need(minutes < 1440, 'more starts than the day has room for')
+        with H['machine'](out, 'install', self.port, more=list(more), time=f'T{minutes // 60:02}:{minutes % 60:02}:00'):
             con = self.k.rows.Console(out, out / 'boot.iso', None if more else self.img)
         try:
             answer = session(con)

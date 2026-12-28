@@ -198,12 +198,12 @@ def prepare(root, args, repo, case, ca, trust):
 
 
 @contextmanager
-def machine(top, case, port, network=True, more=()):
+def machine(top, case, port, network=True, more=(), time='T01:00:00'):
     # qemu-run takes an executable through PAX_QEMU. Add the clock and a
     # restricted, single-destination forward only to the actual boot.
     relay = HERE / 'relay.py'
     need(re.fullmatch(r'[-a-zA-Z0-9_./]+', str(relay)), 'use a plain absolute test path')
-    extra = ['-rtc', 'base=' + RTC.get(case, '2026-12-13') + 'T01:00:00,clock=vm']
+    extra = ['-rtc', 'base=' + RTC.get(case, '2026-12-13') + time + ',clock=vm']
     if case not in REFUSALS and network:
         extra += ['-netdev', 'user,id=testnet,restrict=on,guestfwd=tcp:10.0.2.100:443-cmd:'
                   f'python3 -I {relay} {port}', '-device', 'virtio-net-pci,netdev=testnet']
