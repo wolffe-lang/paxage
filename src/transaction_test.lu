@@ -323,7 +323,7 @@ fn main() -> int {
     let past = installed_rows(257)
     print("bound-installed: 256 gives '{at_limit}', 257 gives '{past}'")
     if !row(at_limit == "", "bound-installed-256") { ok = false }
-    if !row(past == "database-invalid snapshot-limit", "bound-installed-257-refused") { ok = false }
+    if !row(past == "" && db.limit() == 256, "bound-installed-257-read") { ok = false }
     // Every bound of the reader counts, not only the packages: each configuration file is an entry of its own list.
     var g = db.empty("x86_64", "default", "/repo", "logical")
     for i in 0..4097 {

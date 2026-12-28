@@ -36,6 +36,7 @@ step ceremony python3 -I tools/check-ceremony
 step openssl-ceremony python3 -I tools/check-openssl-ceremony
 step package-index-publish python3 -I tools/check-package-index-publish
 step package-index-root python3 -I tools/check-package-index-root
+step record-parts python3 -I tools/check-record-parts
 step publisher python3 -I tools/check-publisher
 step commit-failpoint python3 -I tools/check-commit-failpoint
 step index python3 -I tools/check-index

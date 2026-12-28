@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""The installed record in parts: rows for its reader (docs/TRANSACTIONS.md X4).
+
+    check-record-parts [--rows NAMES] [--report]
+
+No command writes this form yet, so the rows write it themselves. target/bin/record-probe (tools/check-test builds it) shows
+what the client's own reader makes of a record. It must be the same rows in the same order as when the record is one document,
+however they are cut. Then every way a part or a piece can be wrong, each refused by name; the memory a long chain takes; and
+the commands of the client itself on a root whose record is in parts. --report prints figures for large records.
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+WORK = ROOT / 'target/record-parts'
+PROBE = ROOT / 'target/bin/record-probe'
+STATE = 'var/lib/paxage'
+PER_PIECE = 3275
+KINDS = ('packages', 'baselines', 'residuals', 'proposals', 'accounts', 'directories', 'pending')
+VALUES = {'packages': 7, 'baselines': 4, 'residuals': 3, 'proposals': 4, 'accounts': 5, 'directories': 3, 'pending': 4}
+MB = 1024  # of the figures below, which are in KiB
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / 'tools' / file))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+ct = load('check_transactions', 'check-transactions')
+ct.WORK, ct.KEEP_GOING = WORK, True
+pxg = ct.pxg
+ROWS = []
+
+
+def check(ok, name, detail=''):
+    """A red row is printed and counted, and the rows after it still run."""
+    print(f'PASS {name}' if ok else f'FAIL {name} {detail}', flush=True)
+    if not ok:
+        ct.FAILED.append(name)
+    return bool(ok)
+
+
+def row(name):
+    def wrap(fn):
+        ROWS.append((name, fn))
+        return fn
+    return wrap
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+# ---------------------------------------------------------------- a record, in either form
+
+HEAD = ('generation: {generation}, transaction: "{transaction}", arch: "{arch}", slot: "{slot}", '
+        'repository: "{repository}", ownership: "{ownership}"')
+SETTINGS = {'generation': 1, 'transaction': 't1', 'arch': 'x86_64', 'slot': 'default', 'repository': '/repo', 'ownership': 'logical'}
+
+
+def whole(settings, rows):
+    lists = ', '.join(f'{kind}: [{", ".join(rows.get(kind, []))}]' for kind in KINDS)
+    return f'database {{ schema: 1, features: [], {HEAD.format(**settings)}, {lists} }}\n'.encode()
+
+
+def fits(kind):
+    """How many rows of this kind one document takes: the values its reader allows, and the members of one list."""
+    return min(4096, (16384 - 5) // VALUES[kind])
+
+
+def chunks(rows, size=None):
+    """The rows cut into parts, in the order of the record's lists."""
+    for kind in KINDS:
+        some, n = rows.get(kind, []), size or fits(kind)
+        for at in range(0, len(some), n):
+            yield kind, some[at:at + n]
+
+
+def part_text(kind, rows, schema=2, features='', more=''):
+    return f'part {{ schema: {schema}, features: [{features}], kind: "{kind}", rows: [{", ".join(rows)}]{more} }}\n'.encode()
+
+
+class Record:
+    """A record in parts: `files` by name, and the document that names the first piece."""
+
+    def __init__(self, settings, rows, size=None, per_piece=PER_PIECE):
+        self.settings = settings
+        self.parts = [(kind, part_text(kind, some), len(some)) for kind, some in chunks(rows, size)]
+        self.pieces = [self.parts[i:i + per_piece] for i in range(0, len(self.parts), per_piece)]
+        self.count, self.rows = len(self.parts), sum(n for _, _, n in self.parts)
+        self.files, self.names = {}, []
+        self.link()
+
+    def put(self, data):
+        self.files[sha(data)] = data
+        return data
+
+    def entry(self, part):
+        kind, data, n = part
+        self.put(data)
+        return f'part {{ kind: "{kind}", sha256: "{sha(data)}", length: {len(data)}, rows: {n} }}'
+
+    @staticmethod
+    def ref(data):
+        return f'piece {{ sha256: "{sha(data)}", length: {len(data)} }}'
+
+    def link(self, entry=None, last=''):
+        """The pieces, last one first, because each is named by the one before it."""
+        following = last
+        self.names = []
+        for at in reversed(range(len(self.pieces))):
+            entries = [(entry or self.entry)(p) for p in self.pieces[at]]
+            data = self.put(f'pieces {{ schema: 2, features: [], parts: [{", ".join(entries)}], next: [{following}] }}\n'.encode())
+            self.names.insert(0, sha(data))
+            following = self.ref(data)
+        self.first = following
+
+    def head(self, parts=None, rows=None, first=None, schema=2, features='', more=''):
+        parts = self.count if parts is None else parts
+        rows = self.rows if rows is None else rows
+        return (f'database {{ schema: {schema}, features: [{features}], {HEAD.format(**self.settings)}, parts: {parts}, rows: {rows}, '
+                f'first: {first or self.first}{more} }}\n').encode()
+
+
+def current(root, generation, data):
+    text = (f'current {{ schema: 1, features: [], generation: {generation}, database: "{sha(data)}", '
+            f'transaction: "{"t%d" % generation if generation else ""}" }}\n')
+    (root / STATE / 'current').write_text(text)
+
+
+def lay(name, head, files=None):
+    """A root directory that holds nothing but this record."""
+    root = WORK / name
+    if root.exists():
+        shutil.rmtree(root)
+    place = root / STATE / 'generations/1'
+    (place / 'parts').mkdir(parents=True)
+    (place / 'db.pxg').write_bytes(head)
+    for file, data in (files or {}).items():
+        (place / 'parts' / file).write_bytes(data)
+    current(root, 1, head)
+    return root
+
+
+def read(root):
+    p = subprocess.run([str(PROBE), str(root)], capture_output=True, timeout=300)
+    return p.returncode, p.stdout
+
+
+def gives(root, name, settings, rows):
+    code, out = read(root)
+    want = whole(settings, rows) + b'\n'
+    return check(code == 0 and out == want, name, f'exit={code} {len(out)} bytes for {len(want)}: {out[:200]!r}')
+
+
+def refuses(root, name, why):
+    code, out = read(root)
+    return check(code == 1 and out == f'refused database-invalid {why}\n'.encode(), name, f'want {why}; exit={code} {out[:200]!r}')
+
+
+# ---------------------------------------------------------------- rows to put into it
+
+D = 'ab' * 32
+
+
+def package(i):
+    return (f'installed {{ name: "p{i}", version: "1-{i + 1}", arch: "x86_64", slot: "default", '
+            f'reason: "{"explicit" if i % 2 else "dependency"}", manifest: "{sha(b"%d" % i)}" }}')
+
+
+def config(i):
+    return f'baseline {{ path: "etc/c{i}.conf", package: "p{i % 7}", sha256: "{sha(b"%d" % i)}" }}'
+
+
+def mixed(n):
+    """n rows of every kind, with the characters that need escaping."""
+    return {
+        'packages': [package(i) for i in range(n)],
+        'baselines': [config(i) for i in range(n)],
+        'residuals': [f'residual {{ path: "etc/r{i} {{{{b}}}}\\"\\\\", package: "p{i}" }}' for i in range(n)],
+        'proposals': [f'proposal {{ path: "etc/n{i}.paxage-new", package: "p{i}", sha256: "{D}" }}' for i in range(n)],
+        'accounts': [f'account {{ name: "u{i}", uid: {900 + i}, gid: {1900 + i}, package: "p{i}" }}' for i in range(n)],
+        'directories': [f'owned {{ path: "var/d{i}", package: "p{i}" }}' for i in range(n)],
+        'pending': [f'pending {{ kind: "cache", name: "x{i}", package: "p{i}" }}' for i in range(n)],
+    }
+
+
+# ---------------------------------------------------------------- the reader
+
+@row('record-same')
+def same(name):
+    # Where a writer cuts does not matter: every list comes back whole and in order.
+    rows = mixed(9)
+    root = lay('whole', whole(SETTINGS, rows))
+    gives(root, f'{name}-one-document', SETTINGS, rows)
+    for size, per_piece in ((None, PER_PIECE), (1, PER_PIECE), (4, 3), (1, 1)):
+        r = Record(SETTINGS, rows, size, per_piece)
+        gives(lay('cut', r.head(), r.files), f'{name}-{len(r.parts)}-parts-{len(r.pieces)}-pieces', SETTINGS, rows)
+
+
+@row('record-count')
+def count(name):
+    # No number of packages is refused, in either form. The first is as many as one document takes.
+    for n in (257, 2300):
+        rows = {'packages': [package(i) for i in range(n)]}
+        gives(lay('count', whole(SETTINGS, rows)), f'{name}-{n}-one-document', SETTINGS, rows)
+    for kind, make, n in (('packages', package, 20000), ('baselines', config, 10000), ('baselines', config, 50000)):
+        r = Record(SETTINGS, {kind: [make(i) for i in range(n)]})
+        gives(lay('count', r.head(), r.files), f'{name}-{n}-{kind}', SETTINGS, {kind: [make(i) for i in range(n)]})
+
+
+PEAK = """import os, sys
+pid = os.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+_, status, use = os.wait4(pid, 0)
+print('PEAK', use.ru_maxrss // (1024 if sys.platform == 'darwin' else 1), file=sys.stderr)
+sys.exit(os.waitstatus_to_exitcode(status))
+"""
+
+
+def measured(root):
+    # A small parent: a child's peak begins with its parent's size. The output is the same for every way of cutting.
+    start = time.monotonic()
+    p = subprocess.run([sys.executable, '-I', '-c', PEAK, str(PROBE), str(root)], capture_output=True, timeout=600)
+    return p.returncode, p.stdout, int(p.stderr.split()[-1]), time.monotonic() - start
+
+
+@row('record-chain')
+def chain(name):
+    # One, two and three pieces, of parts with one row each: the read holds one piece and one part, so its memory stays near
+    # that of the same rows in two parts.
+    for parts, pieces in ((PER_PIECE, 1), (PER_PIECE + 1, 2), (2 * PER_PIECE + 1, 3)):
+        rows = {'residuals': [f'residual {{ path: "etc/r{i}", package: "p" }}' for i in range(parts)]}
+        many, two = Record(SETTINGS, rows, 1), Record(SETTINGS, rows, (parts + 1) // 2)
+        check((len(many.pieces), two.count) == (pieces, 2), f'{name}-{parts}-made', f'{len(many.pieces)} {two.count}')
+        root = lay('chain', many.head(), many.files)
+        gives(root, f'{name}-{parts}', SETTINGS, rows)
+        code, out, peak, secs = measured(root)
+        code_2, out_2, base, _ = measured(lay('chain', two.head(), two.files))
+        print(f'  {parts} parts, {pieces} pieces: {peak} KiB in {secs:.2f} s; the same rows in 2 parts: {base} KiB', flush=True)
+        check(code == code_2 == 0 and out == out_2 and peak - base < 8 * MB, f'{name}-{parts}-memory', f'{peak} {base}')
+
+
+@row('record-faults')
+def faults(name):
+    rows = mixed(6)
+
+    def made(size=2, per_piece=8):
+        return Record(SETTINGS, rows, size, per_piece)
+
+    def case(what, why, record, head=None):
+        refuses(lay('fault', head or record.head(), record.files), f'{name}-{what}', why)
+
+    # Every file by itself: 21 parts in three pieces, and the pieces.
+    for what, change, why in (('altered', lambda d: d[:-2] + b' \n', 'parts-hash'), ('cut', lambda d: d[:-1], 'parts-hash'),
+                              ('longer', lambda d: d + b'\n', 'parts-hash'), ('empty', lambda d: b'', 'parts-missing'),
+                              ('missing', None, 'parts-missing')):
+        r = made()
+        wrong = []
+        for file in r.files:
+            files = dict(r.files)
+            if change:
+                files[file] = change(files[file])
+            else:
+                del files[file]
+            code, out = read(lay('fault', r.head(), files))
+            if (code, out) != (1, f'refused database-invalid {why}\n'.encode()):
+                wrong.append(f'{file[:8]} {out[:80]!r}')
+        check(len(r.files) == 24 and not wrong, f'{name}-{what}', f'{len(r.files)} {wrong[:4]}')
+    r = made()
+    a, b = r.names[:2]
+    r.files[a], r.files[b] = r.files[b], r.files[a]
+    case('pieces-swapped', 'parts-hash', r)
+
+    # The counts of the first document, against what the chain has.
+    r = made()
+    case('one-part-more', 'parts-more', r, r.head(parts=r.count - 1))
+    case('one-row-more', 'parts-more', r, r.head(rows=r.rows - 1))
+    case('one-part-fewer', 'parts-fewer', r, r.head(parts=r.count + 1))
+    case('one-row-fewer', 'parts-fewer', r, r.head(rows=r.rows + 1))
+    n, m = r.count - len(r.pieces[-1]), r.rows - sum(p[2] for p in r.pieces[-1])
+    case('piece-longer', 'parts-more', r, r.head(parts=n, rows=m))
+    short = made()
+    short.pieces.pop()
+    short.link()
+    case('piece-shorter', 'parts-fewer', short)
+    # Refused before the file is asked for: it is not there, and that is not what is said.
+    r = made()
+    kind, data, k = r.pieces[0][0]
+    del r.files[sha(data)]
+    case('more-before-reading', 'parts-more', r, r.head(rows=k - 1))
+
+    def entry(**new):
+        """The pieces with one part's entry said otherwise."""
+        r = made()
+        plain, target = r.entry, r.pieces[1][3]
+
+        def said(part):
+            text = plain(part)
+            if part is target:
+                for key, value in new.items():
+                    text, changed = re.subn(rf'{key}: ("[^"]*"|\d+)', f'{key}: {value}', text)
+                    assert changed == 1
+            return text
+        r.link(said)
+        return r
+
+    k = made().pieces[1][3][2]
+    case('rows-too-many', 'parts-rows', entry(rows=k + 1))
+    case('rows-too-few', 'parts-rows', entry(rows=k - 1))
+    case('rows-none', 'parts-empty', entry(rows=0))
+    case('kind-other', 'parts-kind', entry(kind='"packages"'))
+    case('length-other', 'parts-hash', entry(length=10))
+    case('length-longer', 'parts-hash', entry(length=len(made().pieces[1][3][1]) + 1))
+    case('length-none', 'parts-length', entry(length=0))
+    case('length-over-a-document', 'parts-length', entry(length=1048577))
+    case('hash-is-a-path', 'parts-hash', entry(sha256='"../none"'))
+    r = made()
+    case('first-over-a-document', 'parts-length', r, r.head(first=re.sub(r'length: \d+', 'length: 1048577', r.first)))
+    case('first-is-a-path', 'parts-hash', r, r.head(first=re.sub('sha256: "[^"]*"', 'sha256: "../none"', r.first)))
+
+    # Documents that are whole and say something else.
+    def replaced(kind, text, n=1):
+        """A record whose only part is this."""
+        r = made()
+        r.pieces, r.count, r.rows = [[(kind, text, n)]], 1, n
+        r.link()
+        return r
+
+    one = rows['residuals'][:1]
+    case('kind-unknown', 'parts-kind', replaced('other', part_text('other', one)))
+    case('part-schema-1', 'schema', replaced('residuals', part_text('residuals', one, schema=1)))
+    case('part-schema-3', 'schema', replaced('residuals', part_text('residuals', one, schema=3)))
+    case('part-feature', 'schema', replaced('residuals', part_text('residuals', one, features='"x"')))
+    case('part-field', 'unknown-field', replaced('residuals', part_text('residuals', one, more=', x: 1')))
+    case('part-not-literal', 'parts-document', replaced('residuals', b'part { schema: 2,\n'))
+    case('row-of-another-list', 'field-type', replaced('residuals', part_text('residuals', rows['directories'][:1])))
+    case('row-field', 'unknown-field', replaced('residuals', part_text('residuals', ['residual { path: "a", package: "b", x: 1 }'])))
+    case('row-short', 'missing-field', replaced('residuals', part_text('residuals', ['residual { path: "a" }'])))
+    case('row-type', 'field-type', replaced('residuals', part_text('residuals', ['residual { path: 1, package: "b" }'])))
+    case('row-reason', 'reason', replaced('packages', part_text('packages', [package(1).replace('explicit', 'maybe')])))
+    case('row-manifest', 'manifest', replaced('packages', part_text('packages', [package(1).replace(sha(b'1'), 'x')])))
+
+    def piece(text):
+        r = made()
+        r.first = r.ref(r.put(text.encode()))
+        return r
+
+    r = made()
+    entries = ', '.join(r.entry(p) for p in r.parts)
+    case('piece-empty', 'parts-empty', piece('pieces { schema: 2, features: [], parts: [], next: [] }\n'))
+    case('piece-empty-in-the-middle', 'parts-empty', piece(f'pieces {{ schema: 2, features: [], parts: [], next: [{r.first}] }}\n'))
+    case('piece-two-next', 'parts-more', piece(f'pieces {{ schema: 2, features: [], parts: [{entries}], next: [{r.first}, {r.first}] }}\n'))
+    case('piece-schema', 'schema', piece(f'pieces {{ schema: 1, features: [], parts: [{entries}], next: [] }}\n'))
+    case('piece-feature', 'schema', piece(f'pieces {{ schema: 2, features: ["x"], parts: [{entries}], next: [] }}\n'))
+    case('piece-is-a-part', 'field-type', piece(part_text('residuals', one).decode()))
+    case('head-feature', 'schema', r, r.head(features='"x"'))
+    case('head-schema-3', 'unknown-field', r, r.head(schema=3))
+    case('head-field', 'unknown-field', r, r.head(more=', packages: []'))
+    r.settings = dict(SETTINGS, ownership='root')
+    case('head-ownership', 'ownership', r)
+    r = made()
+    code, out = read(lay('fault', r.head(), r.files))
+    check(code == 0, f'{name}-none', repr(out[:200]))
+
+
+# ---------------------------------------------------------------- the client itself
+
+def installed_rows(text):
+    """The rows of a record that is one document, by list. The rows here hold no brackets or braces of their own."""
+    return {kind: re.findall(r'\w+ \{[^{}]*\}', re.search(rf'\b{kind}: \[([^\]]*)\]', text)[1]) for kind in KINDS}
+
+
+def split(root, generation, size=1, per_piece=2):
+    """Rewrites a generation's record in parts, and `current` if that is the one it names."""
+    place = root / STATE / f'generations/{generation}'
+    old = (place / 'db.pxg').read_bytes()
+    text = old.decode()
+    settings = {key: re.search(rf'\b{key}: "?([^",]*)', text)[1] for key in SETTINGS}
+    rows = installed_rows(text)
+    assert whole(settings, rows) == old
+    r = Record(settings, rows, size, per_piece)
+    (place / 'db.pxg').write_bytes(r.head())
+    (place / 'parts').mkdir(mode=0o755)
+    for file, data in r.files.items():
+        (place / 'parts' / file).write_bytes(data)
+    now = root / STATE / 'current'
+    if sha(old) in now.read_text():
+        now.write_text(now.read_text().replace(sha(old), sha(r.head())))
+    return r
+
+
+def site():
+    fixture = ct.fixture_dir(WORK / 'fixture')
+    ct.fixture_dir(fixture / 'packages')
+    repo = ct.Repo(fixture)
+    repo.setup()
+    return ct.Roots(repo)
+
+
+def record_of(root):
+    generation = re.search(r'generation: (\d+)', (root / STATE / 'current').read_text())[1]
+    return (root / STATE / f'generations/{generation}/db.pxg').read_bytes()
+
+
+def told(p):
+    return p.returncode, p.stdout, p.stderr
+
+
+@row('record-client')
+def client(name):
+    # Every command does on a root whose record is in parts what it does on its twin, and the next record is the same bytes.
+    r = site()
+    first = [ct.alpha('1-1'), ct.simple('base'), ct.simple('user', requires=[ct.dep('base')])]
+    r.repo.publish(first)
+    base = r.ready('base', 'alpha', 'user')
+    r.repo.publish(first + [ct.simple('base', '2-1'), ct.simple('late')])
+    for case, commands in (
+            ('status', (('status', '--json'),)), ('verify', (('verify',),)), ('rescue', (('rescue',),)),
+            ('install', (('install', 'late', '--now', ct.NOW), ('verify',))), ('upgrade', (('upgrade', '--now', ct.NOW), ('verify',))),
+            ('remove', (('remove', 'alpha'), ('verify',))), ('remove-needed', (('remove', 'base'),))):
+        # The same path for both, because a command may name it.
+        said = []
+        for parts in (False, True):
+            root = WORK / 'twin'
+            if root.exists():
+                shutil.rmtree(root)
+            ct.clone(base, root)
+            if parts:
+                made = split(root, 2)
+            said.append([told(pxg(c[0], '--root', root, *c[1:])) for c in commands] + [record_of(root)])
+        plain, cut = said
+        changed = plain[-1] != record_of(base)
+        good = plain[:-1] == cut[:-1] and cut[-1] == (plain[-1] if changed else made.head()) and len(made.pieces) > 1
+        check(good and changed == (case in ('install', 'upgrade', 'remove')), f'{name}-{case}', f'{plain[:-1]} {cut[:-1]}'[:900])
+    # A cut in the middle: rescue undoes the change, and the record in parts is the current one again.
+    root = r.copy(base, 'cut')
+    made = split(root, 2)
+    p = pxg('install', 'late', '--root', root, '--now', ct.NOW, binary=ct.FPBIN, env={'PAXAGE_FAILPOINT': 'generation:crash'})
+    check(p.returncode == ct.CRASH_EXIT, f'{name}-cut-made', ct.describe(p))
+    p = pxg('rescue', '--root', root)
+    check(p.returncode == 0 and record_of(root) == made.head() and pxg('verify', '--root', root).returncode == 0, f'{name}-cut', ct.describe(p))
+    # A part that is not there: every command refuses by name and changes nothing.
+    root = r.copy(base, 'lost')
+    made = split(root, 2)
+    (root / STATE / 'generations/2/parts' / sha(made.pieces[-1][0][1])).unlink()
+    before = ct.tree_digest(root)
+    wrong = []
+    for c in (('status',), ('verify',), ('rescue',), ('install', 'late', '--now', ct.NOW), ('upgrade', '--now', ct.NOW), ('remove', 'alpha')):
+        p = pxg(c[0], '--root', root, *c[1:])
+        if p.returncode != (9 if c == ('rescue',) else 1) or 'database-invalid parts-missing' not in p.stderr:
+            wrong.append((c[0], ct.describe(p)))
+    check(not wrong and ct.tree_digest(root) == before, f'{name}-missing', repr(wrong)[:900])
+
+
+@row('record-previous')
+def previous(name):
+    # The kernel a transaction replaced is found through the generation before it, which may be in parts too.
+    r = site()
+    base = ct.kernel_root(r, 'kernel', ['1-1'])
+    r.repo.publish(ct.universe() + [ct.kernel_package('2-1')])
+    root = r.copy(base, 'kernel-parts')
+    ct.cut_after_commit(root, 'upgrade')
+    split(root, 1)
+    p = pxg('rescue', '--root', root)
+    want = [sha(ct.kernel_manifest(r, '1-1')) + '.payload']
+    check(p.returncode == 0 and ct.reserve_of(root) == want, name, f'{ct.reserve_of(root)} {ct.describe(p)}')
+
+
+def report():
+    for kind, make, sizes in (('baselines', config, (1000, 4000, 10000, 50000)), ('packages', package, (256, 2000, 20000))):
+        for n in sizes:
+            r = Record(SETTINGS, {kind: [make(i) for i in range(n)]})
+            _, _, peak, secs = measured(lay('report', r.head(), r.files))
+            print(f'  {n} {kind} in {r.count} parts: {peak} KiB, {secs:.2f} s', flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--rows', default='')
+    ap.add_argument('--report', action='store_true')
+    a = ap.parse_args()
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True, mode=0o755)
+    if a.report:
+        return report()
+    wanted = set(filter(None, a.rows.split(',')))
+    for name, fn in ROWS:
+        if wanted and name not in wanted:
+            continue
+        for old in WORK.iterdir():
+            shutil.rmtree(old)
+        try:
+            fn(name)
+        except ct.RowFailed:
+            continue
+        except Exception as e:
+            try:
+                ct.emit(False, name, f'crashed {type(e).__name__}: {e}')
+            except ct.RowFailed:
+                continue
+    if ct.FAILED:
+        print(f'record-parts: {len(ct.FAILED)} red: {" ".join(ct.FAILED)}', flush=True)
+        return 1
+    print('PASS record-parts', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
