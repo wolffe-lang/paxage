@@ -3878,8 +3878,8 @@ def client_trial(r):
 
 @row('client-starts-first')
 def client_starts_first(r):
-    # The program that starts another one is copied whole on PAX. So the copy is made first, while the command is small and
-    # holds no lock: before it opens anything of the root. One copy a command, and none where no client can be started.
+    # A program is started with a fork, and PAX copies all of the caller's memory for one. So the fork comes first, while the
+    # command is small and holds no lock: before it opens anything of the root. One copy a command, and none where no client can be started.
     if not target_rows('client-starts-first'):
         return
     lasting(r)
