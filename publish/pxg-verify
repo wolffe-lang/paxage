@@ -1,0 +1,42 @@
+#!/bin/bash
+# pxg-verify: read the whole repository once, as a client does, and leave one line that says how it went.
+#
+# What it changes: it writes DOCROOT/checked.txt (one line, replaced atomically, served with the repository), and works in
+# a scratch directory under STATE that it removes. It takes no lock and holds nobody up: published files never change, and
+# a batch that arrives meanwhile is checked the next day. It runs as the publish user and reads no signing key.
+#
+#   checked 2026-12-28T05:41:07Z ok targets 7 snapshot 12 versions 43 files 6
+#   checked 2026-12-28T05:41:07Z failed target-hash alpha 1-1
+#
+# `versions` counts the package index (0 without one) and `files` the plain list. The exit is 0 or 1, so a failed check is
+# also a failed unit. tools/check-canary reads the line from outside, and is red when it is old or says failed.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck disable=SC1091
+. "${PXG_SETTINGS_LIB:-$here/pxg-settings}"
+umask 022
+mkdir -p "$STATE"
+work=$(mktemp -d "$STATE/verify.XXXXXX")
+next=$DOCROOT/checked.txt.next.$$
+trap 'rm -rf "$work" "$next"' EXIT
+mkdir "$work/state" "$work/cache"
+targets=$(newest targets)
+snapshot=$(newest snapshot)
+if "$PXG" repo verify --repo "file://$DOCROOT" --root "$ROOT_PIN" --state "$work/state" --cache "$work/cache" > "$work/out" 2> "$work/err"; then
+  versions=$(sed -n 's/^verified index versions \([0-9]*\) pages .*/\1/p' "$work/out")
+  files=$(sed -n 's/^verified targets //p' "$work/out")
+  said="ok targets ${targets:-0} snapshot ${snapshot:-0} versions ${versions:-0} files ${files:-0}"
+  code=0
+else
+  # The refusal, in printable characters and at most 200 of them: the line is public.
+  reason=$(head -1 "$work/err" | sed 's/^paxage: //' | LC_ALL=C tr -cd ' -~' | cut -c1-200)
+  said="failed ${reason:-without a word}"
+  code=1
+fi
+line="checked $(expiry 0) $said"
+printf '%s\n' "$line" > "$next"
+chmod 0644 "$next"
+mv "$next" "$DOCROOT/checked.txt"
+if command -v restorecon > /dev/null 2>&1; then restorecon "$DOCROOT/checked.txt" || true; fi
+echo "$line"
+exit "$code"

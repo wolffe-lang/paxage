@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the whole repository
+Documentation=file:///usr/local/libexec/pxg-verify
+
+[Service]
+Type=oneshot
+User=pxgpub
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/libexec/pxg-verify
