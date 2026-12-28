@@ -1959,6 +1959,11 @@ def kernel_reserve_lost(r):
             data = path.read_bytes()
             path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
 
+        def unlist(path):
+            data = path.read_bytes()
+            assert data.count(b'"pax-kernel"') == 1
+            path.write_bytes(data.replace(b'"pax-kernel"', b'"pax-kernex"'))
+
         def backups(t):
             return [p for p in (t / 'backup').iterdir()]
         previous = 'var/lib/paxage/generations/2'
@@ -1971,6 +1976,8 @@ def kernel_reserve_lost(r):
                  named + 'generation 2 cannot be read'),
                 ('manifest', lambda root, t: bit(root / previous / 'manifests' / hashlib.sha256(kernel_manifest(r, '2-1')).hexdigest()),
                  named + 'its manifest in generation 2 cannot be read'),
+                # A whole record that no longer names the package: only the transaction's own record says a kernel went away.
+                ('unlisted', lambda root, t: unlist(root / previous / 'db.pxg'), named + 'generation 2 does not list it'),
                 ('generation-and-record', lambda root, t: (damage(root / previous / 'db.pxg', 'cut-short'),
                                                            damage(t / 'intent', 'one-bit')),
                  'if generation 3 replaced a pax-kernel, it was not kept: generation 2 and the record of t3 cannot be read')):
@@ -2001,6 +2008,12 @@ def kernel_reserve_lost(r):
                       f'kernel-lost-{case}-silent', describe(p))
                 have = {q['name']: q['version'] for q in status(root)['packages']}
                 check(have.get('pax-kernel') == '2-1' and 'alpha' in have, f'kernel-lost-{case}-installed', f'{have}')
+        # Nor when the file belonged to a package that is not pax-kernel: no kernel of PAX's went away.
+        r.repo.publish(universe() + [Package('other-kernel', '1-1', {'usr/lib/pax/kernel/9-1/pax': ('file', 0o644, b'other\n')})])
+        with Each():
+            root = r.ready('kernel-lost-not-pax', 'other-kernel')
+            p = pxg('remove', '--root', root, 'other-kernel')
+            check(p.returncode == 0 and not p.stderr and reserve_of(root) == [], 'kernel-lost-not-pax-silent', describe(p))
     finally:
         r.repo.publish(universe())
 
