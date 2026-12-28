@@ -209,7 +209,10 @@ attached, then placed.
   snapshot or timestamp must name a file that is in the docroot or in the same commit (`commit-dangling`
   otherwise). It then writes roots, targets and snapshots create-only (a file already there with the same bytes is left as it is, so a commit that was interrupted can be run again; other bytes refuse `immutable-rewrite`) and replaces
   `metadata/timestamp.json` last, atomically; a timestamp that is not newer than the current one refuses
-  `publish-version`, an expired one `expired-timestamp`. A refusal writes nothing, and an interruption between two writes leaves the old timestamp serving a repository that
+  `publish-version`, an expired one `expired-timestamp`. With `--changed-from N` the files that list N, in the docroot
+  and signed, names the same way are not measured again, and `measured M of T files in the plain list` says how many
+  were. Every file of a version that is new to the index is measured in either form, so the first
+  list with an index measures all. A refusal writes nothing, and an interruption between two writes leaves the old timestamp serving a repository that
   still verifies.
 - `repo verify --repo URL --root PINNED --state DIR --cache DIR` reads the whole repository with the
   client's own code: it bootstraps a fresh state from the pinned root, updates, and fetches every target the
