@@ -654,7 +654,6 @@ fn grouped(input: Input, offers: List[Offer]) -> List[Group] {
         }
         for r in ranks {
             (mut g.ranked).push(r.i)
-            if mark(input.listed[offers[r.i].at]) != "" { continue }
             if g.current < 0 {
                 g.current = r.i
             } else if g.previous < 0 {
