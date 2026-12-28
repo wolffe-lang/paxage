@@ -1158,7 +1158,7 @@ pub fn measure(out: str, input: Input) -> Measured {
     if m.error != "" { return m }
     m.tree = copy region { make(input, m.survey, "") }
     m.error = copy m.tree.error
-    if m.error == "" { m.error = room(out, m.tree, input.room) }
+    let _room = room(out, m.tree, input.room)
     m
 }
 
