@@ -45,6 +45,7 @@ if [ -n "$released" ]; then
   while IFS= read -r program; do old_clients+=(--old-client "$program"); done < "$released/programs"
 fi
 step package-index-root python3 -I tools/check-package-index-root ${old_clients[@]+"${old_clients[@]}"}
+step record-parts python3 -I tools/check-record-parts
 step publisher python3 -I tools/check-publisher
 step commit-failpoint python3 -I tools/check-commit-failpoint
 step index python3 -I tools/check-index
