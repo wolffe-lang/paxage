@@ -29,8 +29,8 @@ pub struct Grant {
     keys: List[str],
 }
 
-/// A file of a version: where its bytes are read, its logical name, and what was signed. Length -1 is no file.
-pub struct File { at: str, path: str, length: int, digest: str }
+/// A file of a version: its logical name, and what was signed. Length -1 is no file.
+pub struct File { path: str, length: int, digest: str }
 
 /// One version the site shows. An empty slot is read from the manifest. `needs` says what the manifest needs that this
 /// program lacks; then nothing else of the manifest is read.
@@ -48,10 +48,13 @@ pub struct Listed {
     needs: str,
 }
 
-/// Everything one generation's pages are made from. `targets` is the plain list and `index` the signed index field, or "".
+/// Everything one generation's pages are made from. The bytes of a file are at DIR/SHA256, or at DIR/SHA256.PATH when `named`;
+/// DIR is `files`. `targets` is the plain list and `index` the signed index field, or "".
 /// `room` stands in for the free bytes of the disk; -1 asks the disk. `previous` is an earlier site, or "".
 /// `since` is the list whose payloads were not read again, or "".
 pub struct Input {
+    files: str,
+    named: bool,
     listed: List[Listed],
     targets: List[meta.Entry],
     index: str,
@@ -120,10 +123,10 @@ fn tree(to: Target) -> Tree { Tree { to: copy to, rows: List[Row](), error: "" }
 fn refused(error: str) -> Output { Output { files: 0, kept: 0, error } }
 
 /// The stand-in for a file a version does not have.
-pub fn no_file() -> File { File { at: "", path: "", length: -1, digest: "" } }
+pub fn no_file() -> File { File { path: "", length: -1, digest: "" } }
 
-/// The versions of a plain list, in its order; their files are at objects/SHA256.
-pub fn listed(entries: List[meta.Entry], objects: str) -> List[Listed] {
+/// The versions of a plain list, in its order.
+pub fn listed(entries: List[meta.Entry]) -> List[Listed] {
     var at = Map[str, int]()
     for i in 0..entries.len {
         let e = copy entries[i]
@@ -135,16 +138,14 @@ pub fn listed(entries: List[meta.Entry], objects: str) -> List[Listed] {
         var files = List[File]()
         for kind in ["payload", "buildinfo", site_data.kind()] {
             let i = at["{kind}\n{e.name}\n{e.package_version}\n{e.arch}"] else -1
-            (mut files).push(
-                if i < 0 then no_file() else file(entries[i], "{objects}/{entries[i].digest}"),
-            )
+            (mut files).push(if i < 0 then no_file() else file(entries[i]))
         }
         (mut out).push(Listed {
             name: copy e.name,
             version: copy e.package_version,
             arch: copy e.arch,
             slot: "",
-            manifest: file(e, "{objects}/{e.digest}"),
+            manifest: file(e),
             payload: copy files[0],
             buildinfo: copy files[1],
             sidecar: copy files[2],
@@ -156,9 +157,9 @@ pub fn listed(entries: List[meta.Entry], objects: str) -> List[Listed] {
     out
 }
 
-/// A signed target whose bytes are at `at`.
-pub fn file(e: meta.Entry, at: str) -> File {
-    File { at, path: copy e.path, length: e.length, digest: copy e.digest }
+/// A signed target as a file of a version.
+pub fn file(e: meta.Entry) -> File {
+    File { path: copy e.path, length: e.length, digest: copy e.digest }
 }
 
 fn lists() -> Lists { Lists { at: Map[str, int](), lists: List[List[int]]() } }
@@ -594,14 +595,16 @@ fn receipt(input: Input) -> List[byte] {
 }
 
 /// The bytes of a file that was verified before, if they are still the same; `word` is the refusal otherwise.
-fn again(f: File, word: str) -> io.Input {
-    var input = io.read(f.at, f.length)
-    if input.error != "" || meta.digest(input.bytes) != f.digest { input.error = copy word }
-    input
+fn again(input: Input, f: File, word: str) -> io.Input {
+    let name = if input.named then "{f.digest}.{f.path}" else copy f.digest
+    var got = io.read("{input.files}/{name}", f.length)
+    if got.error != "" || meta.digest(got.bytes) != f.digest { got.error = copy word }
+    got
 }
 
 /// Reads what the site must know of a version at all times.
-fn look(l: Listed, at: int, now: int) -> Offer {
+fn look(input: Input, at: int) -> Offer {
+    let l = copy input.listed[at]
     var out = Offer {
         at,
         pkg: model.Package {
@@ -621,7 +624,7 @@ fn look(l: Listed, at: int, now: int) -> Offer {
         error: "",
     }
     if l.needs != "" { return out }
-    let held = again(l.manifest, "manifest-hash")
+    let held = again(input, l.manifest, "manifest-hash")
     if held.error != "" { out.error = copy held.error; return out }
     let d = literal.parse(held.bytes)
     if d.error != "" { out.error = copy d.error; return out }
@@ -633,9 +636,9 @@ fn look(l: Listed, at: int, now: int) -> Offer {
     out.installed = schema.integer(d, 0, "installed_bytes")
     out.inodes = schema.integer(d, 0, "installed_inodes")
     if l.sidecar.length >= 0 {
-        let side = again(l.sidecar, "target-hash")
+        let side = again(input, l.sidecar, "target-hash")
         if side.error != "" { out.error = copy side.error; return out }
-        let data = site_data.parse(side.bytes, now)
+        let data = site_data.parse(side.bytes, input.now)
         out.error = copy data.error
         out.summary = site_data.summary(data)
     }
@@ -743,7 +746,7 @@ fn survey(input: Input) -> Survey {
     var later = 0
     var arches = lists()
     for i in 0..input.listed.len {
-        let o = copy region { look(input.listed[i], i, input.now) }
+        let o = copy region { look(input, i) }
         if o.error != "" { s.error = copy o.error; return s }
         if !schema.identity(o.pkg.name) ||
             !schema.identity(o.pkg.arch) ||
@@ -899,13 +902,13 @@ fn version_pages(input: Input, s: Survey, g: Group, i: int, to: Target) -> Tree 
         put_text(mut t, "{vdir}/index.html", shell(title, 6, stamp(input, s), s.deadline, page))
         return t
     }
-    let held = again(l.manifest, "manifest-hash")
+    let held = again(input, l.manifest, "manifest-hash")
     if held.error != "" { t.error = copy held.error; return t }
     let m = literal.parse(held.bytes)
     if m.error != "" { t.error = copy m.error; return t }
     page += "<h2>Site data</h2>\n"
     if l.sidecar.length >= 0 {
-        let side = again(l.sidecar, "target-hash")
+        let side = again(input, l.sidecar, "target-hash")
         if side.error != "" { t.error = copy side.error; return t }
         page += site_data.fields(site_data.parse(side.bytes, input.now))
     } else {
@@ -1105,7 +1108,30 @@ fn catalogue_page(input: Input, s: Survey, cut: List[Part], to: Target) -> Tree 
     t
 }
 
-/// Makes the pages that there is one of, and those of each name.
+/// Makes the page of the name that groups[from..to] have.
+fn name_page(input: Input, s: Survey, from: int, to_: int, to: Target) -> Tree {
+    var t = tree(to)
+    let name = copy s.groups[from].name
+    var choices = "<ul>\n"
+    for i in from..to_ {
+        let g = copy s.groups[i]
+        choices += "<li><a href=\"{esc(g.arch)}/{esc(g.slot)}/index.html\">{esc(g.arch)}/{esc(g.slot)}</a>: "
+        if g.current < 0 {
+            choices += "no current version</li>\n"
+        } else {
+            choices += "current version {esc(s.offers[g.current].pkg.version)}</li>\n"
+        }
+    }
+    choices += "</ul>\n"
+    put_text(
+        mut t,
+        "packages/{name}/index.html",
+        shell(name, 2, stamp(input, s), s.deadline, choices),
+    )
+    t
+}
+
+/// Makes the pages that there is one of.
 fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     var t = tree(to)
     let record = receipt(input)
@@ -1169,28 +1195,6 @@ fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     }
     trust += "</tbody></table>\n"
     put_text(mut t, "trust/index.html", shell("Trust", 1, s.now, s.deadline, trust))
-    // The groups of a name lie together.
-    var from = 0
-    while from < s.groups.len {
-        let name = copy s.groups[from].name
-        var choices = "<ul>\n"
-        while from < s.groups.len && s.groups[from].name == name {
-            let g = copy s.groups[from]
-            choices += "<li><a href=\"{esc(g.arch)}/{esc(g.slot)}/index.html\">{esc(g.arch)}/{esc(g.slot)}</a>: "
-            if g.current < 0 {
-                choices += "no current version</li>\n"
-            } else {
-                choices += "current version {esc(s.offers[g.current].pkg.version)}</li>\n"
-            }
-            from += 1
-        }
-        choices += "</ul>\n"
-        put_text(
-            mut t,
-            "packages/{name}/index.html",
-            shell(name, 2, stamp(input, s), s.deadline, choices),
-        )
-    }
     t
 }
 
@@ -1208,6 +1212,15 @@ fn make(input: Input, s: Survey, to: Target) -> Tree {
         if t.error != "" { return t }
         let part = copy region { part_page(input, s, p, to) }
         join(mut t, part)
+    }
+    // The groups of a name lie together.
+    var from = 0
+    while from < s.groups.len && t.error == "" {
+        var next = from + 1
+        while next < s.groups.len && s.groups[next].name == s.groups[from].name { next += 1 }
+        let named = copy region { name_page(input, s, from, next, to) }
+        join(mut t, named)
+        from = next
     }
     for g in s.groups {
         if t.error != "" { return t }
@@ -1303,15 +1316,32 @@ fn lender(out: str, previous: str) -> str {
     copy previous
 }
 
+/// What the first making of the pages gives: how many files, the digest of the inventory, and the refusal for want of room.
+struct Sum { files: int, inventory: str, error: str }
+
+fn sum(out: str, input: Input, s: Survey, to: Target) -> Sum {
+    let t = make(input, s, to)
+    if t.error != "" { return Sum { files: 0, inventory: "", error: copy t.error } }
+    Sum {
+        files: t.rows.len,
+        inventory: copy t.rows[t.rows.len - 1].sha256,
+        error: room(out, t, input.room),
+    }
+}
+
 /// A generation that was checked, and what its pages take; or the refusal.
-pub struct Measured { survey: Survey, tree: Tree, error: str }
+pub struct Measured { survey: Survey, sum: Sum, previous: str, error: str }
 
 /// Checks the whole generation and makes its pages once to measure them. `out` must not exist yet, and its disk must have
 /// the room. Nothing is written.
 pub fn measure(out: str, input: Input) -> Measured {
     let s = survey(input)
-    let to = Target { out: "", previous: lender(out, input.previous) }
-    var m = Measured { error: copy s.error, survey: s, tree: tree(to) }
+    var m = Measured {
+        error: copy s.error,
+        survey: s,
+        sum: Sum { files: 0, inventory: "", error: "" },
+        previous: lender(out, input.previous),
+    }
     if m.error == "" && fs_exists(out) { m.error = "immutable-rewrite" }
     if m.error == "" && input.previous != "" {
         let last = fs_lstat("{input.previous}/site-inventory.json") else |_| {
@@ -1321,10 +1351,21 @@ pub fn measure(out: str, input: Input) -> Measured {
         if last[0] != 0 { m.error = "previous-site" }
     }
     if m.error != "" { return m }
-    m.tree = copy region { make(input, m.survey, to) }
-    m.error = copy m.tree.error
-    if m.error == "" { m.error = room(out, m.tree, input.room) }
+    let to = Target { out: "", previous: copy m.previous }
+    m.sum = copy region { sum(out, input, m.survey, to) }
+    m.error = copy m.sum.error
     m
+}
+
+/// What the second making gives: how many files, how many of them were kept, and the digest of the inventory.
+struct Done { files: int, kept: int, inventory: str, error: str }
+
+fn done(input: Input, s: Survey, to: Target) -> Done {
+    let t = make(input, s, to)
+    var kept = 0
+    for r in t.rows { if r.kept { kept += 1 } }
+    let inventory = if t.error == "" then copy t.rows[t.rows.len - 1].sha256 else ""
+    Done { files: t.rows.len, kept, inventory, error: copy t.error }
 }
 
 /// Writes a measured generation below `out`: directories 0755, files 0644, the inventory last. A tree without an inventory
@@ -1333,16 +1374,11 @@ pub fn write(out: str, input: Input, m: Measured) -> Output {
     if m.error != "" { return refused(m.error) }
     let error = directory(out)
     if error != "" { return refused(error) }
-    let to = Target { out: copy out, previous: copy m.tree.to.previous }
-    let written = copy region { make(input, m.survey, to) }
-    if written.error != "" { return refused(written.error) }
-    let last = written.rows.len - 1
-    if last != m.tree.rows.len - 1 || written.rows[last].sha256 != m.tree.rows[last].sha256 {
-        return refused("site-changed")
-    }
-    var kept = 0
-    for r in written.rows { if r.kept { kept += 1 } }
-    Output { files: written.rows.len, kept, error: "" }
+    let to = Target { out: copy out, previous: copy m.previous }
+    let d = copy region { done(input, m.survey, to) }
+    if d.error != "" { return refused(d.error) }
+    if d.files != m.sum.files || d.inventory != m.sum.inventory { return refused("site-changed") }
+    Output { files: d.files, kept: d.kept, error: "" }
 }
 
 /// Both in turn. A refusal from any check leaves nothing on disk.

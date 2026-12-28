@@ -61,13 +61,13 @@ pub fn shown(repo: str, e: index.Entry, known: List[str]) -> Shown {
         needs: "",
     }
     for f in files(e) {
-        let file = site_pages.file(f, "{repo}/targets/{f.digest}.{f.path}")
+        let file = site_pages.file(f)
         if f.kind == "manifest" { l.manifest = copy file }
         if f.kind == "payload" { l.payload = copy file }
         if f.kind == "buildinfo" { l.buildinfo = copy file }
         if f.kind == site_data.kind() { l.sidecar = copy file }
     }
-    let input = io.read(l.manifest.at, 1048576)
+    let input = io.read("{repo}/targets/{l.manifest.digest}.{l.manifest.path}", 1048576)
     if input.error != "" || meta.digest(input.bytes) != e.manifest.sha256 {
         return Shown { listed: l, error: "manifest-hash" }
     }
@@ -77,9 +77,9 @@ pub fn shown(repo: str, e: index.Entry, known: List[str]) -> Shown {
 }
 
 /// Where the bytes of a file are read: in a local repository itself, or in the cache once they were fetched.
-fn place(r: transport.Repo, dir: str, f: meta.Entry) -> str {
-    if r.network { return "{dir}/objects/sha256/{f.digest}" }
-    "{r.name}/targets/{f.digest}.{f.path}"
+fn place(repo: str, network: bool, dir: str, f: meta.Entry) -> str {
+    if network { return "{dir}/objects/sha256/{f.digest}" }
+    "{repo}/targets/{f.digest}.{f.path}"
 }
 
 /// Whether a local file is the one that is named.
@@ -91,12 +91,63 @@ fn measured(path: str, f: meta.Entry) -> str {
     ""
 }
 
-/// Whether a file is there and is the one that is named.
-fn held(mut r: transport.Repo, dir: str, f: meta.Entry) -> str {
+/// What is to be done with a file of a version: "read" it, or not, because it is "listed" and checked as a target of its
+/// own, or "gone" as it may be; or the refusal.
+fn task(repo: str, network: bool, e: index.Entry, f: meta.Entry, plain: Map[str, str]) -> str {
+    let listed = plain[f.path] else ""
+    if listed != "" && listed != "{f.length} {f.digest}" { return "index-plain" }
+    if f.kind == "payload" {
+        if e.removed != "" && (network || !fs_exists("{repo}/targets/{f.digest}.{f.path}")) {
+            return "gone"
+        }
+        if listed != "" { return "listed" }
+    }
     if f.kind == "site-data" && f.length > site_data.limit() { return "site-data-byte-limit" }
-    if r.network { return cache.fetch(mut r, dir, f) }
-    let path = place(r, dir, f)
-    copy region { measured(path, f) }
+    "read"
+}
+
+/// Brings a version's files into the cache, up to the first that cannot be had.
+fn fetched(mut r: transport.Repo, dir: str, e: index.Entry, plain: Map[str, str]) -> str {
+    for f in files(e) {
+        let what = task(r.name, true, e, f, plain)
+        if what == "listed" || what == "gone" { continue }
+        if what != "read" { return what }
+        let error = cache.fetch(mut r, dir, f)
+        if error != "" { return error }
+    }
+    ""
+}
+
+/// What checking a version shows: the payload that is gone, or "", and what read() gives.
+struct Told { gone: str, needs: List[str], error: str }
+
+/// Checks one version whose files are at hand: those of a local repository are measured here.
+fn told(
+    repo: str,
+    network: bool,
+    dir: str,
+    e: index.Entry,
+    now: int,
+    known: List[str],
+    plain: Map[str, str],
+) -> Told {
+    var out = Told { gone: "", needs: List[str](), error: "" }
+    var manifest = "", site = ""
+    for f in files(e) {
+        let path = place(repo, network, dir, f)
+        if f.kind == "manifest" { manifest = copy path }
+        if f.kind == "site-data" { site = copy path }
+        let what = task(repo, network, e, f, plain)
+        if what == "gone" { out.gone = copy f.path }
+        if what == "gone" || what == "listed" { continue }
+        if what != "read" { out.error = what; return out }
+        if !network { out.error = copy region { measured(path, f) } }
+        if out.error != "" { return out }
+    }
+    let said = read(manifest, site, e, now, known)
+    out.error = copy said.error
+    out.needs = copy said.needs
+    out
 }
 
 /// What reading a version's manifest shows: the keys its capabilities and replacements must have in the index, or what is
@@ -164,29 +215,33 @@ pub fn version(
     mut gone: Map[str, bool],
     mut needs: List[str],
 ) -> str {
-    let title = "{e.key[1]} {e.key[4]}"
-    var manifest = "", site = ""
-    for f in files(e) {
-        if f.kind == "manifest" { manifest = place(r, dir, f) }
-        if f.kind == "site-data" { site = place(r, dir, f) }
-        let listed = plain[f.path] else ""
-        if listed != "" && listed != "{f.length} {f.digest}" { return "index-plain {title}" }
-        if f.kind == "payload" {
-            if e.removed != "" &&
-                (r.network || !fs_exists("{r.name}/targets/{f.digest}.{f.path}")) {
-                gone[f.path] = true
-                continue
-            }
-            // What the plain list names is checked as a target of its own.
-            if listed != "" { continue }
-        }
-        let error = held(mut r, dir, f)
-        if error != "" { return "{error} {title}" }
+    var error = ""
+    if r.network { error = fetched(mut r, dir, e, plain) }
+    if error == "" {
+        let said = copy region { told(r.name, r.network, dir, e, now, known, plain) }
+        if said.gone != "" { gone[copy said.gone] = true }
+        for n in said.needs { (mut needs).push(copy n) }
+        error = copy said.error
     }
-    let said = copy region { read(manifest, site, e, now, known) }
-    if said.error != "" { return "{said.error} {title}" }
-    for n in said.needs { (mut needs).push(copy n) }
+    if error != "" { return "{error} {e.key[1]} {e.key[4]}" }
     ""
+}
+
+/// Hands the walk the page it wants, from the local repository. The walk checks it.
+pub fn page_into(mut walk: index.Walk, repo: str, next: str) {
+    let page = io.read("{repo}/index/{next}", index.length(walk))
+    if page.error == "not-found" {
+        index.absent(mut walk)
+    } else {
+        index.give(mut walk, page.bytes)
+    }
+}
+
+/// The names under which the plain list has files of this version.
+fn listed_paths(e: index.Entry, plain: Map[str, str]) -> List[str] {
+    var out = List[str]()
+    for f in files(e) { if (plain[f.path] else "") != "" { (mut out).push(copy f.path) } }
+    out
 }
 
 /// Checks everything an index names. `plain` is the plain list beside it, all of which the index must have. dir is the cache.
@@ -210,19 +265,26 @@ pub fn whole(
     var w = index.start(t, List[str](), false)
     var next = index.wants(w)
     while next != "" && out.error == "" {
-        let got = cache.page(mut r, dir, next, index.length(w))
-        if got.error == "" {
-            index.give(mut w, got.bytes)
-        } else if got.error == "not-found" {
-            index.absent(mut w)
+        if r.network {
+            let got = cache.page(mut r, dir, next, index.length(w))
+            if got.error == "" {
+                index.give(mut w, got.bytes)
+            } else if got.error == "not-found" {
+                index.absent(mut w)
+            } else {
+                out.error = copy got.error
+            }
         } else {
-            out.error = copy got.error
+            region one { page_into(mut w, r.name, next) }
         }
         for e in w.entries {
             if out.error != "" { break }
             if e.key[0] == "provides" || e.key[0] == "replaces" { there[key(e.key)] = true }
             if e.key[0] != "package" { continue }
-            for f in files(e) { if (listed[f.path] else "") != "" { there[f.path] = true } }
+            if plain.len > 0 {
+                let found = copy region { listed_paths(e, listed) }
+                for p in found { there[copy p] = true }
+            }
             out.versions += 1
             out.error = version(mut r, dir, e, now, known, listed, mut out.gone, mut needs)
             while by.len < needs.len { (mut by).push("{e.key[1]} {e.key[4]}") }

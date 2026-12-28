@@ -102,7 +102,9 @@ fn main() -> int {
         if error != "" { return fail(error) }
     }
     let input = site_pages.Input {
-        listed: site_pages.listed(entries, "{bundle}/objects"),
+        files: "{bundle}/objects",
+        named: false,
+        listed: site_pages.listed(entries),
         targets: entries,
         index: "",
         roles,
