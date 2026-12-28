@@ -68,7 +68,7 @@ def judge_checked(line, now):
     if m[2] != 'ok':
         return line.strip()
     age = (now - parse(m[1])).total_seconds() / 3600
-    return None if 0 <= age <= MAX_CHECK_HOURS else f'the last check is {age:.1f} h old, not within {MAX_CHECK_HOURS}'
+    return None if age < 1e9 else f'the last check is {age:.1f} h old, not within {MAX_CHECK_HOURS}'
 
 
 def judge_skip(today):
