@@ -345,6 +345,20 @@ def many_newer(name):
         holds(root, p, f'{name}-{count}', {'a': f'{count + 1}-1', 'b': '1-1'})
 
 
+@row('index-past-newer')
+def past_newer(name):
+    # The newest 65 versions need a package that is not there, so all of them are looked at before the one that can be had.
+    s = Shelf('past')
+    s.put(ct.simple('a'), ct.simple('b'))
+    s.publish()
+    root = s.root('new')
+    run(root, 'install', 'a', 'b')
+    s.put(ct.simple('a', '2-1'), *[ct.simple('a', f'{v}-1', requires=[ct.dep('nowhere')]) for v in range(3, 68)])
+    s.publish()
+    holds(root, run(root, 'upgrade'), name, {'a': '2-1', 'b': '1-1'})
+    holds(root, run(root, 'install', 'a=1-1'), f'{name}-back', {'a': '1-1', 'b': '1-1'})
+
+
 @row('index-ignored')
 def ignored(name):
     s = Shelf('ignored')
