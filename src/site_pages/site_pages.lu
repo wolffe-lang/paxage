@@ -797,7 +797,7 @@ fn objects(input: Input, l: Listed) -> str {
     var out = "<h2>Signed objects</h2>\n"
     out += table_head("Signed objects", ["Kind", "Target", "Length", "SHA-256"])
     out += object_row(input.base, l.manifest, "manifest", true)
-    out += object_row(input.base, l.payload, "payload", l.removed == "")
+    out += object_row(input.base, l.payload, "payload", true)
     out += object_row(input.base, l.buildinfo, "buildinfo", true)
     out += object_row(input.base, l.sidecar, "site-data", true)
     out + "</tbody></table>\n"
