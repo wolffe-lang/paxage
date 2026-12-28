@@ -990,20 +990,122 @@ fn group_page(input: Input, s: Survey, g: Group, to: Target) -> Tree {
     t
 }
 
-/// A group's line in the catalogue: of its current version, or else of the newest one and its mark.
-fn catalogue_row(input: Input, s: Survey, g: Group) -> str {
+/// A group's line in the catalogue: of its current version, or else of the newest one and its mark. `way` leads to packages/.
+fn catalogue_row(input: Input, s: Survey, g: Group, way: str) -> str {
     let top = if g.current < 0 then g.ranked[0] else g.current
     let o = copy s.offers[top]
     let l = copy input.listed[o.at]
     let after = if mark(l) == "" then "" else " ({mark(l)})"
     let download = if l.payload.length < 0 then "Not listed" else "{l.payload.length} bytes"
-    let link = "{esc(g.name)}/{esc(g.arch)}/{esc(g.slot)}/index.html"
+    let link = "{way}{esc(g.name)}/{esc(g.arch)}/{esc(g.slot)}/index.html"
     var row = "<tr><td><a href=\"{link}\">{esc(g.name)}</a></td><td>{esc(l.version)}{after}</td>"
     row += "<td>{esc(g.arch)}</td><td>{esc(g.slot)}</td><td>{o.summary}</td>"
     row + "<td>{download}</td><td>{o.installed} bytes, {o.inodes} inodes</td></tr>\n"
 }
 
-/// Makes the pages that there is one of.
+/// How many rows a page of the catalogue has at most, from an index.
+fn rows_a_page() -> int { 250 }
+
+/// Part of a long catalogue: groups[from..to], whose names all begin with `start`.
+struct Part { start: str, from: int, to: int }
+
+/// The first `n` bytes of a name, or all of it.
+fn beginning(name: str, n: int) -> str {
+    if name.len <= n { return copy name }
+    name[0..n]
+}
+
+/// Divides groups[from..to] by the first `n` characters of their names, and what is still too long by one more. The groups
+/// are in the order of their names, so those with one beginning lie together.
+fn divide(groups: List[Group], from: int, to: int, n: int, mut out: List[Part]) {
+    var i = from
+    while i < to {
+        let start = beginning(groups[i].name, n)
+        var j = i + 1
+        while j < to && beginning(groups[j].name, n) == start { j += 1 }
+        if j - i > rows_a_page() && groups[i].name != groups[j - 1].name {
+            divide(groups, i, j, n + 1, mut out)
+        } else {
+            (mut out).push(Part { start: copy start, from: i, to: j })
+        }
+        i = j
+    }
+}
+
+/// The parts of the catalogue, or none when it is one page: a short one, and any without an index.
+fn parts(input: Input, s: Survey) -> List[Part] {
+    var out = List[Part]()
+    if input.index != "" && s.groups.len > rows_a_page() {
+        divide(s.groups, 0, s.groups.len, 1, mut out)
+    }
+    out
+}
+
+/// The catalogue's table for groups[from..to].
+fn catalogue(mut page: List[byte], input: Input, s: Survey, from: int, to: int, way: str) {
+    append(
+        mut page,
+        table_head(
+            "Packages",
+            [
+                "Package",
+                "Version",
+                "Architecture",
+                "Slot",
+                "Summary",
+                "Download size",
+                "Installed size",
+            ],
+        ),
+    )
+    for i in from..to { append(mut page, catalogue_row(input, s, s.groups[i], way)) }
+    append(mut page, "</tbody></table>\n")
+}
+
+/// Makes the page of one part.
+fn part_page(input: Input, s: Survey, p: Part, to: Target) -> Tree {
+    var t = tree(to)
+    var page = List[byte]()
+    append(mut page, open("Packages beginning with {p.start}", 2, stamp(input, s), s.deadline))
+    append(
+        mut page,
+        "<p><a href=\"../../packages/index.html\">All parts of the catalogue</a></p>\n",
+    )
+    catalogue(mut page, input, s, p.from, p.to, "../../packages/")
+    append(mut page, close())
+    put(mut t, "catalogue/{p.start}/index.html", page)
+    t
+}
+
+/// Makes packages/index.html: the catalogue, or the list of its parts.
+fn catalogue_page(input: Input, s: Survey, cut: List[Part], to: Target) -> Tree {
+    var t = tree(to)
+    var page = List[byte]()
+    append(mut page, open("Packages", 1, s.now, s.deadline))
+    if cut.len == 0 {
+        catalogue(mut page, input, s, 0, s.groups.len, "")
+    } else {
+        append(
+            mut page,
+            table_head("Parts of the catalogue", ["Names beginning with", "First", "Last", "Rows"]),
+        )
+        for p in cut {
+            let start = esc(p.start)
+            append(mut page, "<tr><td><a href=\"../catalogue/{start}/index.html\">{start}</a></td>")
+            append(
+                mut page,
+                "<td>{esc(s.groups[p.from].name)}</td><td>{esc(s.groups[p.to - 1].name)}</td>",
+            )
+            append(mut page, "<td>{p.to - p.from}</td></tr>\n")
+        }
+        append(mut page, "</tbody></table>\n")
+    }
+    append(mut page, close())
+    put(mut t, "packages/index.html", page)
+    t
+}
+
+/// Makes the pages that there is one of, and those of each name.
 fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     var t = tree(to)
     let record = receipt(input)
@@ -1067,26 +1169,6 @@ fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     }
     trust += "</tbody></table>\n"
     put_text(mut t, "trust/index.html", shell("Trust", 1, s.now, s.deadline, trust))
-    var page = List[byte]()
-    append(mut page, open("Packages", 1, s.now, s.deadline))
-    append(
-        mut page,
-        table_head(
-            "Packages",
-            [
-                "Package",
-                "Version",
-                "Architecture",
-                "Slot",
-                "Summary",
-                "Download size",
-                "Installed size",
-            ],
-        ),
-    )
-    for g in s.groups { append(mut page, catalogue_row(input, s, g)) }
-    append(mut page, "</tbody></table>\n{close()}")
-    put(mut t, "packages/index.html", page)
     // The groups of a name lie together.
     var from = 0
     while from < s.groups.len {
@@ -1119,6 +1201,14 @@ fn make(input: Input, s: Survey, to: Target) -> Tree {
     var t = tree(to)
     let singles = copy region { single_pages(input, s, to) }
     join(mut t, singles)
+    let cut = parts(input, s)
+    let front = copy region { catalogue_page(input, s, cut, to) }
+    join(mut t, front)
+    for p in cut {
+        if t.error != "" { return t }
+        let part = copy region { part_page(input, s, p, to) }
+        join(mut t, part)
+    }
     for g in s.groups {
         if t.error != "" { return t }
         let landing = copy region { group_page(input, s, g, to) }
