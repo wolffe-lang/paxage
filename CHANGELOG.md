@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `install`, `remove`, `upgrade` on a running system, and `resolve` take any number of names. They refused more than 128 ([CLI](docs/CLI.md) C13).
 - Asking for exact versions of many installed packages is planned at once. On a root of 200 packages, 100 of them named with a version, it took 15 seconds, and longer with each name ([Solver](docs/SOLVER.md) S2). Plans and refusals are the same.
 - Read an installed record of any size: more than 256 packages, and a record in parts, for more configuration files than one document holds ([Transactions](docs/TRANSACTIONS.md) X4, #230). Nothing writes one yet, and an install that would pass 256 packages still refuses `installed-packages-limit`. Older clients refuse every command on a root with a larger record, so clients have to read it one release before any of them writes it.
 - When a kernel was replaced and the generation before does not list `pax-kernel`, `kernel-not-kept` says so, with exit 10 ([Transactions](docs/TRANSACTIONS.md) X5). Until now the kernel was lost without a word. It takes a record that was changed and still reads as a whole one.
