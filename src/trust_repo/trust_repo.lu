@@ -15,6 +15,7 @@ use index_check
 use index_client
 use index_repo
 use index_tree
+use package_index as index
 use site_data
 use site_pages
 use transport
@@ -1259,8 +1260,7 @@ fn verify_sites(
         }
     }
     if error == "" {
-        let sites = site_objects(objects, verified, now)
-        error = copy sites.error
+        error = site_objects(objects, verified, now)
     }
     transport.finish(mut r)
     transport.add(mut sent, r.tally)
@@ -1312,26 +1312,14 @@ fn index_objects(mut r: transport.Repo, dir: str, verified: state.State) -> str 
     ""
 }
 
-/// Verified sidecars in signed targets order, each with the version key it is shown under, or a refusal.
-pub struct Sites {
-    keys: List[str],
-    found: List[site_data.Sidecar],
-    error: str,
-}
-
-fn sites_refused(error: str) -> Sites {
-    Sites { keys: List[str](), found: List[site_data.Sidecar](), error }
-}
-
 /// Check every sidecar whose bytes the cache already authenticated against its own signed triplet:
 /// logical name, triplet, schema 1, identity, manifest binding and source records, in that order.
 /// The index and `repo verify` share it; the first failure refuses by name.
-fn site_objects(dir: str, verified: state.State, now: int) -> Sites {
-    var out = sites_refused("")
+fn site_objects(dir: str, verified: state.State, now: int) -> str {
     for entry in verified.targets.entries {
         if entry.kind != site_data.kind() { continue }
         if entry.path != "{entry.name}-{entry.package_version}.{site_data.kind()}" {
-            return sites_refused("site-data-name")
+            return "site-data-name"
         }
         var manifest = ""
         for m in verified.targets.entries {
@@ -1342,28 +1330,26 @@ fn site_objects(dir: str, verified: state.State, now: int) -> Sites {
                 manifest = copy m.digest
             }
         }
-        if manifest == "" { return sites_refused("site-data-orphan") }
+        if manifest == "" { return "site-data-orphan" }
         let held = io.read("{dir}/objects/sha256/{manifest}", 1048576)
         if held.error != "" || meta.digest(held.bytes) != manifest {
-            return sites_refused("manifest-hash")
+            return "manifest-hash"
         }
         let d = package.parse(held.bytes)
-        if d.error != "" { return sites_refused(d.error) }
+        if d.error != "" { return d.error }
         let input = io.read("{dir}/objects/sha256/{entry.digest}", site_data.limit())
-        if input.error == "metadata-byte-limit" { return sites_refused("site-data-byte-limit") }
+        if input.error == "metadata-byte-limit" { return "site-data-byte-limit" }
         if input.error != "" || meta.digest(input.bytes) != entry.digest {
-            return sites_refused("target-hash")
+            return "target-hash"
         }
         let s = site_data.parse(input.bytes, now)
-        if s.error != "" { return sites_refused(s.error) }
+        if s.error != "" { return s.error }
         var problem = site_data.identity(s, d)
         if problem == "" { problem = site_data.binding(s, manifest) }
         if problem == "" { problem = site_data.sources(s, d) }
-        if problem != "" { return sites_refused(problem) }
-        (mut out.keys).push(site_key(entry.name, entry.package_version, entry.arch))
-        (mut out.found).push(s)
+        if problem != "" { return problem }
     }
-    out
+    ""
 }
 
 /// Update caller-bootstrap trust state while holding its lock through consumption.
@@ -1395,29 +1381,29 @@ fn index_pages(o: options.Options, now: int) -> str {
     if error == "" { error = state.ready(loaded.value, now) }
     var clock = -1
     if error == "" {
-        for path in [
-            copy objects,
-            "{objects}/.part",
-            "{objects}/objects",
-            "{objects}/objects/sha256",
-        ] {
-            error = cache.directory(path)
-            if error != "" { break }
-        }
+        error = scratch(objects)
+    }
+    var top = index_repo.nothing().top
+    if error == "" {
+        top = index_client.top(loaded.value.targets)
+        error = copy top.error
+    }
+    var listed = List[site_pages.Listed]()
+    if error == "" && top.height > 0 {
+        let versions = site_versions(mut r, objects, loaded.value, top, now)
+        error = copy versions.error
+        listed = copy versions.listed
     }
     if error == "" {
         clock = io.lock(objects)
         if clock < 0 { error = "cache-locked" }
     }
-    if error == "" { error = index_objects(mut r, objects, loaded.value) }
-    var sites = sites_refused("")
-    if error == "" {
-        sites = site_objects(objects, loaded.value, now)
-        error = copy sites.error
+    if error == "" && top.height == 0 {
+        error = index_objects(mut r, objects, loaded.value)
+        if error == "" { error = site_objects(objects, loaded.value, now) }
+        listed = site_pages.listed(loaded.value.targets.entries, "{objects}/objects/sha256")
     }
-    if error == "" {
-        error = site_tree(o, objects, loaded.value, sites, now)
-    }
+    if error == "" { error = site_tree(o, listed, top, loaded.value, now) }
     if error == "" {
         for entry in loaded.value.targets.entries {
             if !meta.known_kind(entry.kind) && entry.kind != site_data.kind() {
@@ -1429,11 +1415,6 @@ fn index_pages(o: options.Options, now: int) -> str {
     if clock >= 0 { fs_close(clock) else |_| { error = "cache-close" } }
     fs_close(lock) else |_| { error = "state-close" }
     error
-}
-
-/// The key a verified sidecar is found under: one package version on one architecture.
-fn site_key(name: str, package_version: str, arch: str) -> str {
-    "{name}\n{package_version}\n{arch}"
 }
 
 /// The version line `paxage version` prints; the site receipt records it, and the index rows compare the two.
@@ -1451,41 +1432,72 @@ fn role(m: meta.Meta) -> site_pages.Role {
     }
 }
 
-/// Render the static site only after the client chain, every known target and every sidecar verify, from the
-/// trusted state's own envelopes and the cached objects; the renderer refuses before anything is written.
-fn site_tree(
-    o: options.Options,
+/// The versions of an index that was checked, for the site, or the refusal.
+struct Versions { listed: List[site_pages.Listed], error: str }
+
+/// Checks the package index and all it names as `repo verify` does (TRUST T27), then reads what the site shows of it. The
+/// payloads of the plain list are fetched as they are without an index. The caller holds no cache lock.
+fn site_versions(
+    mut r: transport.Repo,
     objects: str,
     verified: state.State,
-    sites: Sites,
+    top: index.Top,
+    now: int,
+) -> Versions {
+    var out = Versions { listed: List[site_pages.Listed](), error: "" }
+    let known = package.known(transport.shipped().forget)
+    var plain = List[meta.Entry]()
+    for e in verified.targets.entries {
+        if meta.known_kind(e.kind) || e.kind == site_data.kind() { (mut plain).push(copy e) }
+    }
+    let w = index_check.whole(top, plain, mut r, objects, now, known)
+    out.error = copy w.error
+    if out.error != "" { return out }
+    let lock = io.lock(objects)
+    if lock < 0 { out.error = "cache-locked"; return out }
+    for e in plain {
+        if out.error != "" || e.kind != "payload" || (w.gone[e.path] else false) { continue }
+        out.error = cache.fetch(mut r, objects, e)
+    }
+    var walk = index.start(top, ["package"], false)
+    var next = index.wants(walk)
+    while next != "" && out.error == "" {
+        let page = cache.page(mut r, objects, next, index.length(walk))
+        if page.error != "" { out.error = copy page.error; break }
+        index.give(mut walk, page.bytes)
+        for e in walk.entries {
+            if e.key[0] != "package" { continue }
+            let one = copy region { index_check.shown(r.name, e, known) }
+            if one.error != "" { out.error = copy one.error; break }
+            (mut out.listed).push(copy one.listed)
+        }
+        next = index.wants(walk)
+    }
+    if out.error == "" { out.error = index.error(walk) }
+    fs_close(lock) else |_| { if out.error == "" { out.error = "cache-close" } }
+    out
+}
+
+/// Render the static site only after the client chain, every known target and every sidecar verify, from the
+/// trusted state's own envelopes; the renderer refuses before anything is written.
+fn site_tree(
+    o: options.Options,
+    listed: List[site_pages.Listed],
+    top: index.Top,
+    verified: state.State,
     now: int,
 ) -> str {
     var base = options.flag_value(o, "--base")
     if base == "" { base = "/pax/" }
-    var digests = List[str]()
-    var manifests = List[literal.Data]()
-    for e in verified.targets.entries {
-        if e.kind != "manifest" { continue }
-        let held = io.read("{objects}/objects/sha256/{e.digest}", 1048576)
-        if held.error != "" || meta.digest(held.bytes) != e.digest { return "manifest-hash" }
-        // The same bytes passed the full manifest schema in index_objects; validation is quadratic in the file
-        // count, so it is not repeated here.
-        let d = literal.parse(held.bytes)
-        if d.error != "" { return d.error }
-        (mut digests).push(copy e.digest)
-        (mut manifests).push(d)
-    }
     var grants = List[site_pages.Grant]()
     for r in verified.root.roles {
         (mut grants).push(site_pages.
             Grant { name: copy r.name, threshold: r.threshold, keys: copy r.keys })
     }
     let input = site_pages.Input {
-        entries: copy verified.targets.entries,
-        manifest_digests: digests,
-        manifests,
-        site_keys: copy sites.keys,
-        sidecars: copy sites.found,
+        listed,
+        targets: copy verified.targets.entries,
+        index: if top.height == 0 then "" else index_tree.field(top),
         roles: [
             role(verified.root),
             role(verified.timestamp),
@@ -1496,11 +1508,11 @@ fn site_tree(
         base,
         now,
         program: program(),
-        cap: site_pages.output_limit(),
+        room: -1,
     }
     let site = site_pages.publish(options.flag_value(o, "--out"), input)
     if site.error != "" { return copy site.error }
-    print("pages {site.paths.len}")
+    print("pages {site.files}")
     ""
 }
 

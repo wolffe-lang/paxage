@@ -7,6 +7,7 @@ use literal
 use package_index as index
 use schema
 use site_data
+use site_pages
 use transport
 use trust_cache as cache
 use trust_io as io
@@ -39,6 +40,40 @@ fn files(e: index.Entry) -> List[meta.Entry] {
         })
     }
     out
+}
+
+/// A version as the site shows it, or the refusal.
+pub struct Shown { listed: site_pages.Listed, error: str }
+
+/// A version that whole() found sound in the local repository `repo`, for the site.
+pub fn shown(repo: str, e: index.Entry, known: List[str]) -> Shown {
+    var l = site_pages.Listed {
+        name: copy e.key[1],
+        version: copy e.key[4],
+        arch: copy e.key[2],
+        slot: copy e.key[3],
+        manifest: site_pages.no_file(),
+        payload: site_pages.no_file(),
+        buildinfo: site_pages.no_file(),
+        sidecar: site_pages.no_file(),
+        withdrawn: copy e.withdrawn,
+        removed: copy e.removed,
+        needs: "",
+    }
+    for f in files(e) {
+        let file = site_pages.file(f, "{repo}/targets/{f.digest}.{f.path}")
+        if f.kind == "manifest" { l.manifest = copy file }
+        if f.kind == "payload" { l.payload = copy file }
+        if f.kind == "buildinfo" { l.buildinfo = copy file }
+        if f.kind == site_data.kind() { l.sidecar = copy file }
+    }
+    let input = io.read(l.manifest.at, 1048576)
+    if input.error != "" || meta.digest(input.bytes) != e.manifest.sha256 {
+        return Shown { listed: l, error: "manifest-hash" }
+    }
+    let u = package.unread(input.bytes, known)
+    if package.ignored(u) { l.needs = package.needs(u) }
+    Shown { listed: l, error: "" }
 }
 
 /// Where the bytes of a file are read: in a local repository itself, or in the cache once they were fetched.
