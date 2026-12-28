@@ -210,7 +210,10 @@ fn entries(mut m: Meta, signed: int) -> str {
     if at < 0 { return "missing-field" }
     if d.nodes[at].kind != "object" { return "field-type" }
     let children = json.children(d, at)
-    if m.role != "targets" && children.len != 1 { return "metadata-reference" }
+    let many = if m.role == "snapshot" then 2 else 1
+    if m.role != "targets" && (children.len < 1 || children.len > many) {
+        return "metadata-reference"
+    }
     if children.len > 768 { return "target-limit" }
     var groups = Map[str, int]()
     for i in children {
@@ -265,6 +268,7 @@ fn entries(mut m: Meta, signed: int) -> str {
             var expected = "targets.json"
             var cap = 1048576
             if m.role == "timestamp" { expected = "snapshot.json"; cap = 65536 }
+            if m.role == "snapshot" && e.path == "versions.json" { continue }
             if e.path != expected || e.version < 1 { return "metadata-reference" }
             if e.length > cap { return "metadata-byte-limit" }
         }
