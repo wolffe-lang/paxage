@@ -1,5 +1,5 @@
-//! Static site for one verified generation (docs/SITE.md). Rendering is pure: every input is verified before it
-//! reaches here, and nothing is written until `render` has returned without a refusal.
+//! Static site for one verified generation (docs/SITE.md). Every file it reads was verified before; it is read again when
+//! its page is made, by its digest. The pages are made twice: once to learn what they take, and once to be written.
 
 use literal
 use model
@@ -29,50 +29,150 @@ pub struct Grant {
     keys: List[str],
 }
 
-/// Everything one generation's pages are made from. Manifests are found by their signed digest, sidecars by
-/// `name\nversion\narchitecture`; `cap` bounds the bytes of the whole tree.
+/// A file of a version: where its bytes are read, its logical name, and what was signed. Length -1 is no file.
+pub struct File { at: str, path: str, length: int, digest: str }
+
+/// One version the site shows. An empty slot is read from the manifest. `needs` says what the manifest needs that this
+/// program lacks; then nothing else of the manifest is read.
+pub struct Listed {
+    name: str,
+    version: str,
+    arch: str,
+    slot: str,
+    manifest: File,
+    payload: File,
+    buildinfo: File,
+    sidecar: File,
+    withdrawn: str,
+    removed: str,
+    needs: str,
+}
+
+/// Everything one generation's pages are made from. `targets` is the plain list and `index` the signed index field, or "".
+/// `room` stands in for the free bytes of the disk; -1 asks the disk.
 pub struct Input {
-    entries: List[meta.Entry],
-    manifest_digests: List[str],
-    manifests: List[literal.Data],
-    site_keys: List[str],
-    sidecars: List[site_data.Sidecar],
+    listed: List[Listed],
+    targets: List[meta.Entry],
+    index: str,
     roles: List[Role],
     grants: List[Grant],
     base: str,
     now: int,
     program: str,
-    cap: int,
+    room: int,
 }
 
-/// The files to write, sorted by path bytes, or the refusal that stops them.
-pub struct Output {
-    paths: List[str],
-    bodies: List[str],
-    error: str,
-}
-
-/// The 1 GiB bound on a whole tree that `repo index` applies.
-pub fn output_limit() -> int { 1073741824 }
+/// How many files were written, or the refusal that stopped it.
+pub struct Output { files: int, error: str }
 
 /// The page template revision the receipt records; it changes whenever any page's markup changes.
 pub fn template() -> int { 1 }
 
-/// One offered package version: where its pieces sit in the input, and its decoded edges.
+/// What stays in memory of one version: its edges, and what the catalogue says of it. `at` is its place in the input.
 struct Offer {
-    name: str,
-    version: str,
-    arch: str,
-    slot: str,
-    manifest: int,
-    entry: int,
-    payload: int,
-    buildinfo: int,
-    sidecar: int,
+    at: int,
     pkg: model.Package,
+    installed: int,
+    inodes: int,
+    summary: str,
+    error: str,
 }
 
-fn refused(error: str) -> Output { Output { paths: List[str](), bodies: List[str](), error } }
+/// The versions of one name, architecture and slot, newest first, and the newest two that carry no label: -1 for none.
+struct Group {
+    name: str,
+    arch: str,
+    slot: str,
+    ranked: List[int],
+    current: int,
+    previous: int,
+}
+
+/// Lists of offers by a name.
+struct Lists { at: Map[str, int], lists: List[List[int]] }
+
+/// The whole generation, checked: `by` finds who is or provides a name, `wanted` who requires or may use it.
+struct Survey {
+    offers: List[Offer],
+    groups: List[Group],
+    by: Lists,
+    wanted: Lists,
+    counts: str,
+    now: str,
+    deadline: str,
+    error: str,
+}
+
+/// One file of the tree.
+struct Row { path: str, sha256: str, size: int }
+
+/// The files made so far. An empty `out` only measures them.
+struct Tree { out: str, rows: List[Row], error: str }
+
+fn refused(error: str) -> Output { Output { files: 0, error } }
+
+/// The stand-in for a file a version does not have.
+pub fn no_file() -> File { File { at: "", path: "", length: -1, digest: "" } }
+
+/// The versions of a plain list, in its order; their files are at objects/SHA256.
+pub fn listed(entries: List[meta.Entry], objects: str) -> List[Listed] {
+    var at = Map[str, int]()
+    for i in 0..entries.len {
+        let e = copy entries[i]
+        at["{e.kind}\n{e.name}\n{e.package_version}\n{e.arch}"] = i
+    }
+    var out = List[Listed]()
+    for e in entries {
+        if e.kind != "manifest" { continue }
+        var files = List[File]()
+        for kind in ["payload", "buildinfo", site_data.kind()] {
+            let i = at["{kind}\n{e.name}\n{e.package_version}\n{e.arch}"] else -1
+            (mut files).push(
+                if i < 0 then no_file() else file(entries[i], "{objects}/{entries[i].digest}"),
+            )
+        }
+        (mut out).push(Listed {
+            name: copy e.name,
+            version: copy e.package_version,
+            arch: copy e.arch,
+            slot: "",
+            manifest: file(e, "{objects}/{e.digest}"),
+            payload: copy files[0],
+            buildinfo: copy files[1],
+            sidecar: copy files[2],
+            withdrawn: "",
+            removed: "",
+            needs: "",
+        })
+    }
+    out
+}
+
+/// A signed target whose bytes are at `at`.
+pub fn file(e: meta.Entry, at: str) -> File {
+    File { at, path: copy e.path, length: e.length, digest: copy e.digest }
+}
+
+fn lists() -> Lists { Lists { at: Map[str, int](), lists: List[List[int]]() } }
+
+/// Adds i under a name, once. The numbers come in rising order.
+fn add(mut l: Lists, name: str, i: int) {
+    let n = l.at[name] else -1
+    if n < 0 {
+        l.at[copy name] = l.lists.len
+        (mut l.lists).push([i])
+        return
+    }
+    if l.lists[n][l.lists[n].len - 1] != i { (mut l.lists[n]).push(i) }
+}
+
+fn under(l: Lists, name: str) -> List[int] {
+    let n = l.at[name] else -1
+    if n < 0 { return List[int]() }
+    copy l.lists[n]
+}
+
+fn rising(a: int, b: int) -> bool { a < b }
 
 fn esc(s: str) -> str { site_data.html(s) }
 
@@ -126,7 +226,8 @@ fn pad(n: int) -> str {
 /// A file mode as four octal digits, set-ID and sticky bits included, then in decimal.
 fn octal(m: int) -> str { "{m / 512}{m / 64 % 8}{m / 8 % 8}{m % 8} ({m})" }
 
-fn shell(title: str, at: int, now: str, deadline: str, body: str) -> str {
+/// A page up to its body. close() ends it.
+fn open(title: str, at: int, now: str, deadline: str) -> str {
     let u = up(at)
     var page = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
     page += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
@@ -138,9 +239,18 @@ fn shell(title: str, at: int, now: str, deadline: str, body: str) -> str {
     page += "<a href=\"{u}status/index.html\">Status</a></nav></header>\n<main id=\"main\">\n"
     page += "<h1>{esc(title)}</h1>\n<p class=\"verified\">Verified at <time datetime=\"{now}\">{now}</time>; "
     page += "metadata expires at <time datetime=\"{deadline}\">{deadline}</time>; "
-    page += "this page does not check freshness now.</p>\n{body}</main>\n</body></html>\n"
+    page += "this page does not check freshness now.</p>\n"
     page
 }
+
+fn close() -> str { "</main>\n</body></html>\n" }
+
+fn shell(title: str, at: int, now: str, deadline: str, body: str) -> str {
+    "{open(title, at, now, deadline)}{body}{close()}"
+}
+
+/// Adds text to bytes that grow in place. What may have a line for each version is put together this way.
+fn append(mut b: List[byte], s: str) { for x in s.bytes() { (mut b).push(x) } }
 
 fn stylesheet() -> str {
     var css = ":root {{ color-scheme: light dark; --fg: #1b1b1b; --bg: #ffffff; --muted: #474747; "
@@ -186,53 +296,100 @@ fn table_head(caption: str, columns: List[str]) -> str {
     out + "</tr></thead><tbody>\n"
 }
 
-/// Offer indices of one name/arch/slot, newest first by V1.
-fn members(offers: List[Offer], g: int) -> List[int] {
-    var out = List[int]()
-    for i in 0..offers.len {
-        if offers[i].name == offers[g].name &&
-            offers[i].arch == offers[g].arch &&
-            offers[i].slot == offers[g].slot {
-            var at = out.len
-            while at > 0 && version.compare(offers[i].version, offers[out[at - 1]].version) > 0 {
-                at -= 1
+fn group_before(a: Group, b: Group) -> bool {
+    if a.name != b.name { return before(a.name, b.name) }
+    if a.arch != b.arch { return before(a.arch, b.arch) }
+    before(a.slot, b.slot)
+}
+
+/// Why a version is not one to install, or "".
+fn mark(l: Listed) -> str {
+    if l.removed != "" { return "Removed" }
+    if l.withdrawn != "" { return "Withdrawn" }
+    if l.needs != "" { return "Needs a later pxg" }
+    ""
+}
+
+/// A version's label among those of its group.
+fn standing(input: Input, s: Survey, g: Group, i: int) -> str {
+    let m = mark(input.listed[s.offers[i].at])
+    if m != "" { return m }
+    if i == g.current { return "Current" }
+    if i == g.previous { return "Previous" }
+    "Older, still listed"
+}
+
+/// The label with the reason, where there is one.
+fn status(input: Input, s: Survey, g: Group, i: int) -> str {
+    let l = copy input.listed[s.offers[i].at]
+    let reason = if l.removed != "" then copy l.removed else copy l.withdrawn
+    let word = standing(input, s, g, i)
+    if reason == "" { return word }
+    "{word}: {esc(reason)}"
+}
+
+fn page_of(p: model.Package) -> str {
+    "{version_dir(p.name, p.arch, p.slot, p.version)}/index.html"
+}
+
+/// A link to a version, with its mark if it has one.
+fn link_to(input: Input, s: Survey, i: int, u: str) -> str {
+    let p = copy s.offers[i].pkg
+    let m = mark(input.listed[s.offers[i].at])
+    let after = if m == "" then "" else " ({m})"
+    "<a href=\"{u}{page_of(p)}\">{esc(p.name)} {esc(p.version)}</a>{after}"
+}
+
+fn others(n: int) -> str {
+    if n == 0 { return "" }
+    if n == 1 { return " and 1 other" }
+    " and {n} others"
+}
+
+/// One package of a list that names each once: the version that stands for it, and how many more there are.
+struct Once { i: int, more: int }
+
+/// From an index, whose versions of a package lie together, oldest first: the newest of each package, without a mark if
+/// there is such a one. From a plain list, every version for itself.
+fn once(input: Input, s: Survey, hits: List[int]) -> List[Once] {
+    var out = List[Once]()
+    for i in hits {
+        let p = copy s.offers[i].pkg
+        if input.index != "" && out.len > 0 {
+            let k = out.len - 1
+            let q = copy s.offers[out[k].i].pkg
+            if q.name == p.name && q.arch == p.arch && q.slot == p.slot {
+                let better = mark(input.listed[s.offers[i].at]) == "" ||
+                    mark(input.listed[s.offers[out[k].i].at]) != ""
+                if better { out[k].i = i }
+                out[k].more += 1
+                continue
             }
-            list.insert(mut out, at, i)
         }
+        (mut out).push(Once { i, more: 0 })
     }
     out
 }
 
-fn group_before(offers: List[Offer], a: int, b: int) -> bool {
-    if offers[a].name != offers[b].name { return before(offers[a].name, offers[b].name) }
-    if offers[a].arch != offers[b].arch { return before(offers[a].arch, offers[b].arch) }
-    before(offers[a].slot, offers[b].slot)
-}
-
-fn label(rank: int) -> str {
-    if rank == 0 { return "Current" }
-    if rank == 1 { return "Previous" }
-    "Older, still listed"
-}
-
-fn provider_links(offers: List[Offer], n: model.Need, u: str) -> str {
+fn provider_links(input: Input, s: Survey, n: model.Need, u: str) -> str {
+    var hits = List[int]()
+    for j in under(s.by, n.name) {
+        if solver.satisfies(s.offers[j].pkg, n) { (mut hits).push(j) }
+    }
     var out = ""
-    for j in 0..offers.len {
-        if solver.satisfies(offers[j].pkg, n) {
-            if out != "" { out += ", " }
-            let dir = version_dir(offers[j].name, offers[j].arch, offers[j].slot, offers[j].version)
-            out += "<a href=\"{u}{dir}/index.html\">{esc(offers[j].name)} {esc(offers[j].version)}</a>"
-        }
+    for o in once(input, s, hits) {
+        if out != "" { out += ", " }
+        out += "{link_to(input, s, o.i, u)}{others(o.more)}"
     }
     if out == "" { return "Not offered" }
     out
 }
 
-fn edge_list(offers: List[Offer], needs: List[model.Need], u: str) -> str {
+fn edge_list(input: Input, s: Survey, needs: List[model.Need], u: str) -> str {
     if needs.len == 0 { return "<p>None.</p>\n" }
     var out = "<ul>\n"
     for n in needs {
-        out += "<li>{esc(edge(n))} on {esc(n.arch)}/{esc(n.slot)}: {provider_links(offers, n, u)}</li>\n"
+        out += "<li>{esc(edge(n))} on {esc(n.arch)}/{esc(n.slot)}: {provider_links(input, s, n, u)}</li>\n"
     }
     out + "</ul>\n"
 }
@@ -244,23 +401,35 @@ fn plain_edges(needs: List[model.Need]) -> str {
     out + "</ul>\n"
 }
 
-fn reverse(offers: List[Offer], i: int, u: str) -> str {
+/// Whether an offer has an edge that p meets.
+fn leans(o: Offer, p: model.Package) -> bool {
+    for n in o.pkg.requires { if solver.satisfies(p, n) { return true } }
+    for n in o.pkg.optional { if solver.satisfies(p, n) { return true } }
+    false
+}
+
+fn reverse(input: Input, s: Survey, i: int, u: str) -> str {
+    let p = copy s.offers[i].pkg
+    var near = under(s.wanted, p.name)
+    for o in p.provides { for j in under(s.wanted, o.name) { (mut near).push(j) } }
+    list.sort_by(mut near, rising)
+    var hits = List[int]()
+    for k in 0..near.len {
+        if near[k] == i || k > 0 && near[k] == near[k - 1] { continue }
+        if leans(s.offers[near[k]], p) { (mut hits).push(near[k]) }
+    }
     var out = ""
-    for j in 0..offers.len {
-        if j == i { continue }
-        let dir = version_dir(offers[j].name, offers[j].arch, offers[j].slot, offers[j].version)
-        let who = "<a href=\"{u}{dir}/index.html\">{esc(offers[j].name)} {esc(offers[j].version)}</a>"
-        for n in offers[j].pkg.requires {
-            if solver.satisfies(offers[i].pkg, n) {
-                var kind = "capability"
-                if n.name == offers[i].name { kind = "direct" }
+    for o in once(input, s, hits) {
+        let who = "{link_to(input, s, o.i, u)}{others(o.more)}"
+        for n in s.offers[o.i].pkg.requires {
+            if solver.satisfies(p, n) {
+                let kind = if n.name == p.name then "direct" else "capability"
                 out += "<li>{who}: requires {esc(edge(n))} (required, {kind})</li>\n"
             }
         }
-        for n in offers[j].pkg.optional {
-            if solver.satisfies(offers[i].pkg, n) {
-                var kind = "capability"
-                if n.name == offers[i].name { kind = "direct" }
+        for n in s.offers[o.i].pkg.optional {
+            if solver.satisfies(p, n) {
+                let kind = if n.name == p.name then "direct" else "capability"
                 out += "<li>{who}: may use {esc(edge(n))} (optional, {kind})</li>\n"
             }
         }
@@ -269,29 +438,32 @@ fn reverse(offers: List[Offer], i: int, u: str) -> str {
     "<p>A list of what may depend on this package here, not a promise that any of it installs.</p>\n<ul>\n{out}</ul>\n"
 }
 
-fn object_row(input: Input, k: int, kind: str) -> str {
-    if k < 0 { return "" }
-    let e = copy input.entries[k].digest
-    let path = esc(input.entries[k].path)
-    let link = "<a href=\"{esc(input.base)}targets/{e}.{path}\">{path}</a>"
-    "<tr><td>{kind}</td><td>{link}</td><td>{input.entries[k].length}</td><td>{e}</td></tr>\n"
+fn object_row(base: str, f: File, kind: str, there: bool) -> str {
+    if f.length < 0 { return "" }
+    let path = esc(f.path)
+    var link = "<a href=\"{esc(base)}targets/{f.digest}.{path}\">{path}</a>"
+    if !there { link = "{path} (removed)" }
+    "<tr><td>{kind}</td><td>{link}</td><td>{f.length}</td><td>{f.digest}</td></tr>\n"
 }
+
+struct Named { path: str, node: int }
+
+fn named_before(a: Named, b: Named) -> bool { before(a.path, b.path) }
 
 fn file_rows(d: literal.Data) -> List[str] {
     var configs = List[str]()
     for c in literal.children(d, literal.field(d, 0, "configs")) {
         (mut configs).push(copy d.nodes[c].text)
     }
-    var order = List[int]()
+    var order = List[Named]()
     for c in literal.children(d, literal.field(d, 0, "files")) {
-        var at = order.len
-        while at > 0 &&
-            before(schema.string(d, c, "path"), schema.string(d, order[at - 1], "path")) { at -= 1 }
-        list.insert(mut order, at, c)
+        (mut order).push(Named { path: schema.string(d, c, "path"), node: c })
     }
+    list.sort_by(mut order, named_before)
     var rows = List[str]()
-    for c in order {
-        let path = schema.string(d, c, "path")
+    for f in order {
+        let c = f.node
+        let path = copy f.path
         let kind = schema.string(d, c, "type")
         var length = ""
         var digest = ""
@@ -375,143 +547,424 @@ fn versions_line(input: Input) -> str {
     "Timestamp version {stamp}, valid until {until}. Snapshot version {snapshot}, targets version {targets}."
 }
 
-fn receipt(input: Input) -> str {
-    var order = List[int]()
-    for i in 0..input.entries.len {
-        var at = order.len
-        while at > 0 && before(input.entries[i].path, input.entries[order[at - 1]].path) { at -= 1 }
-        list.insert(mut order, at, i)
-    }
-    var out = "{{\"base\":{json_text(input.base)},\"now\":{json_text(utc(input.now))},"
-    out += "\"program\":{json_text(input.program)},\"roles\":["
+fn target_before(a: meta.Entry, b: meta.Entry) -> bool { before(a.path, b.path) }
+
+fn receipt(input: Input) -> List[byte] {
+    let order = list.sorted_by(input.targets, target_before)
+    var out = List[byte]()
+    append(mut out, "{{\"base\":{json_text(input.base)},")
+    if input.index != "" { append(mut out, "\"index\":{input.index},") }
+    append(
+        mut out,
+        "\"now\":{json_text(utc(input.now))},\"program\":{json_text(input.program)},\"roles\":[",
+    )
     for i in 0..input.roles.len {
-        if i > 0 { out += "," }
-        out += "{{\"expires\":{json_text(utc(input.roles[i].expires))},\"length\":{input.roles[i].length},"
-        out += "\"name\":{json_text(input.roles[i].name)},\"sha256\":{json_text(input.roles[i].sha256)},"
-        out += "\"version\":{input.roles[i].version}}}"
+        if i > 0 { append(mut out, ",") }
+        var role = "{{\"expires\":{json_text(utc(input.roles[i].expires))},\"length\":{input.roles[i].length},"
+        role += "\"name\":{json_text(input.roles[i].name)},\"sha256\":{json_text(input.roles[i].sha256)},"
+        role += "\"version\":{input.roles[i].version}}}"
+        append(mut out, role)
     }
-    out += "],\"schema\":1,\"targets\":["
+    append(mut out, "],\"schema\":1,\"targets\":[")
     for k in 0..order.len {
-        if k > 0 { out += "," }
-        let e = order[k]
-        out += "{{\"length\":{input.entries[e].length},\"path\":{json_text(input.entries[e].path)},"
-        out += "\"sha256\":{json_text(input.entries[e].digest)}}}"
+        if k > 0 { append(mut out, ",") }
+        var target = "{{\"length\":{order[k].length},\"path\":{json_text(order[k].path)},"
+        target += "\"sha256\":{json_text(order[k].digest)}}}"
+        append(mut out, target)
     }
-    out + "],\"template\":{template()}}}\n"
+    append(mut out, "],\"template\":{template()}}}\n")
+    out
 }
 
-/// Render every page of one generation, or refuse by name. Every refusal comes before any page exists.
-pub fn render(input: Input) -> Output {
-    var offers = List[Offer]()
-    for i in 0..input.entries.len {
-        if input.entries[i].kind != "manifest" { continue }
-        var m = -1
-        for j in 0..input.manifest_digests.len {
-            if input.manifest_digests[j] == input.entries[i].digest { m = j }
-        }
-        if m < 0 { return refused("site-input") }
-        let name = copy input.entries[i].name
-        let v = copy input.entries[i].package_version
-        let arch = copy input.entries[i].arch
-        let slot = schema.string(input.manifests[m], 0, "slot")
-        if !schema.identity(name) || !schema.identity(arch) || !schema.identity(slot) {
-            return refused("site-path")
-        }
-        var payload = -1
-        var buildinfo = -1
-        for j in 0..input.entries.len {
-            if input.entries[j].name == name &&
-                input.entries[j].package_version == v &&
-                input.entries[j].arch == arch {
-                if input.entries[j].kind == "payload" { payload = j }
-                if input.entries[j].kind == "buildinfo" { buildinfo = j }
-            }
-        }
-        var sidecar = -1
-        let key = "{name}\n{v}\n{arch}"
-        for j in 0..input.site_keys.len { if input.site_keys[j] == key { sidecar = j } }
-        let pkg = schema.package(input.manifests[m], 0)
-        (mut offers).push(Offer {
-            name,
-            version: v,
-            arch,
-            slot,
-            manifest: m,
-            entry: i,
-            payload,
-            buildinfo,
-            sidecar,
-            pkg,
-        })
+/// The bytes of a file that was verified before, if they are still the same; `word` is the refusal otherwise.
+fn again(f: File, word: str) -> io.Input {
+    var input = io.read(f.at, f.length)
+    if input.error != "" || meta.digest(input.bytes) != f.digest { input.error = copy word }
+    input
+}
+
+/// Reads what the site must know of a version at all times.
+fn look(l: Listed, at: int, now: int) -> Offer {
+    var out = Offer {
+        at,
+        pkg: model.Package {
+            name: copy l.name,
+            version: copy l.version,
+            arch: copy l.arch,
+            slot: copy l.slot,
+            requires: List[model.Need](),
+            optional: List[model.Need](),
+            provides: List[model.Offer](),
+            conflicts: List[model.Need](),
+            replaces: List[model.Need](),
+        },
+        installed: 0,
+        inodes: 0,
+        summary: site_data.not_supplied(),
+        error: "",
     }
-    var groups = List[int]()
+    if l.needs != "" { return out }
+    let held = again(l.manifest, "manifest-hash")
+    if held.error != "" { out.error = copy held.error; return out }
+    let d = literal.parse(held.bytes)
+    if d.error != "" { out.error = copy d.error; return out }
+    let p = schema.package(d, 0)
+    out.pkg.slot = copy p.slot
+    out.pkg.requires = copy p.requires
+    out.pkg.optional = copy p.optional
+    out.pkg.provides = copy p.provides
+    out.installed = schema.integer(d, 0, "installed_bytes")
+    out.inodes = schema.integer(d, 0, "installed_inodes")
+    if l.sidecar.length >= 0 {
+        let side = again(l.sidecar, "target-hash")
+        if side.error != "" { out.error = copy side.error; return out }
+        let data = site_data.parse(side.bytes, now)
+        out.error = copy data.error
+        out.summary = site_data.summary(data)
+    }
+    out
+}
+
+/// Puts the versions of each name, architecture and slot together, newest first; the refusal if two are equal.
+fn grouped(input: Input, offers: List[Offer]) -> List[Group] {
+    var found = lists()
+    var keys = List[int]()
     for i in 0..offers.len {
-        var seen = false
-        for g in groups {
-            if offers[g].name == offers[i].name &&
-                offers[g].arch == offers[i].arch &&
-                offers[g].slot == offers[i].slot {
-                seen = true
+        let before = found.lists.len
+        add(mut found, "{offers[i].pkg.name}\n{offers[i].pkg.arch}\n{offers[i].pkg.slot}", i)
+        if found.lists.len > before { (mut keys).push(i) }
+    }
+    var out = List[Group]()
+    for k in 0..keys.len {
+        var ranks = List[Rank]()
+        for i in found.lists[k] { (mut ranks).push(Rank { version: copy offers[i].pkg.version, i }) }
+        list.sort_by(mut ranks, newest_first)
+        let p = copy offers[keys[k]].pkg
+        var g = Group {
+            name: p.name,
+            arch: p.arch,
+            slot: p.slot,
+            ranked: List[int](),
+            current: -1,
+            previous: -1,
+        }
+        for r in ranks {
+            (mut g.ranked).push(r.i)
+            if mark(input.listed[offers[r.i].at]) != "" { continue }
+            if g.current < 0 {
+                g.current = r.i
+            } else if g.previous < 0 {
+                g.previous = r.i
             }
         }
-        if !seen {
-            var at = groups.len
-            while at > 0 && group_before(offers, i, groups[at - 1]) { at -= 1 }
-            list.insert(mut groups, at, i)
-        }
+        (mut out).push(g)
     }
-    for i in 0..offers.len {
-        for j in i + 1..offers.len {
-            if offers[i].name == offers[j].name &&
-                offers[i].arch == offers[j].arch &&
-                offers[i].slot == offers[j].slot &&
-                version.compare(offers[i].version, offers[j].version) == 0 {
-                return refused("duplicate-version")
+    list.sort_by(mut out, group_before)
+    out
+}
+
+struct Rank { version: str, i: int }
+
+fn newest_first(a: Rank, b: Rank) -> bool { version.compare(a.version, b.version) > 0 }
+
+/// The refusal when two versions of a group are equal in version order.
+fn twins(s: Survey) -> str {
+    for g in s.groups {
+        for k in 1..g.ranked.len {
+            if version.compare(
+                s.offers[g.ranked[k - 1]].pkg.version,
+                s.offers[g.ranked[k]].pkg.version,
+            ) ==
+                0 {
+                return "duplicate-version"
             }
         }
     }
-    for i in 0..offers.len {
-        for n in offers[i].pkg.requires {
-            var met = false
-            for j in 0..offers.len { if solver.satisfies(offers[j].pkg, n) { met = true } }
-            if !met {
-                return refused(
-                    "site-required-dependency-missing {model.id(offers[i].pkg)} requires {edge(n)}",
-                )
-            }
+    ""
+}
+
+/// What a version requires and nothing here provides.
+fn unmet(s: Survey, i: int) -> List[model.Need] {
+    var out = List[model.Need]()
+    for n in s.offers[i].pkg.requires {
+        var met = false
+        for j in under(s.by, n.name) {
+            if solver.satisfies(s.offers[j].pkg, n) { met = true; break }
+        }
+        if !met { (mut out).push(copy n) }
+    }
+    out
+}
+
+/// The refusal that names the first current version with such a requirement, in the order of the list.
+fn broken(s: Survey) -> str {
+    var current = Map[int, bool]()
+    for g in s.groups { current[g.current] = true }
+    for i in 0..s.offers.len {
+        if !(current[i] else false) { continue }
+        for n in unmet(s, i) {
+            return "site-required-dependency-missing {model.id(s.offers[i].pkg)} requires {edge(n)}"
         }
     }
-    var arches = List[str]()
-    for o in offers {
-        var seen = false
-        for a in arches { if a == o.arch { seen = true } }
-        if !seen { (mut arches).push(copy o.arch) }
+    ""
+}
+
+/// Reads and checks the whole generation. Every refusal but one for room comes from here.
+fn survey(input: Input) -> Survey {
+    var s = Survey {
+        offers: List[Offer](),
+        groups: List[Group](),
+        by: lists(),
+        wanted: lists(),
+        counts: "",
+        now: utc(input.now),
+        deadline: "",
+        error: "",
     }
-    let now = utc(input.now)
+    var withdrawn = 0
+    var removed = 0
+    var later = 0
+    var arches = lists()
+    for i in 0..input.listed.len {
+        let o = copy region { look(input.listed[i], i, input.now) }
+        if o.error != "" { s.error = copy o.error; return s }
+        if !schema.identity(o.pkg.name) ||
+            !schema.identity(o.pkg.arch) ||
+            !schema.identity(o.pkg.slot) {
+            s.error = "site-path"
+            return s
+        }
+        add(mut s.by, o.pkg.name, i)
+        for p in o.pkg.provides { add(mut s.by, p.name, i) }
+        for n in o.pkg.requires { add(mut s.wanted, n.name, i) }
+        for n in o.pkg.optional { add(mut s.wanted, n.name, i) }
+        add(mut arches, o.pkg.arch, i)
+        if input.listed[i].withdrawn != "" && input.listed[i].removed == "" { withdrawn += 1 }
+        if input.listed[i].removed != "" { removed += 1 }
+        if mark(input.listed[i]) == "Needs a later pxg" { later += 1 }
+        (mut s.offers).push(o)
+    }
+    s.groups = grouped(input, s.offers)
+    s.error = twins(s)
+    if s.error == "" { s.error = broken(s) }
+    if s.error != "" { return s }
+    s.counts = "Packages: {s.groups.len}. Versions: {s.offers.len}. Architectures: {arches.lists.len}."
+    if withdrawn > 0 { s.counts += " Withdrawn: {withdrawn}." }
+    if removed > 0 { s.counts += " Removed: {removed}." }
+    if later > 0 { s.counts += " Need a later pxg: {later}." }
     var earliest = input.now
     for i in 0..input.roles.len {
         if i == 0 || input.roles[i].expires < earliest { earliest = input.roles[i].expires }
     }
-    let deadline = utc(earliest)
-    let counts = "Packages: {groups.len}. Versions: {offers.len}. Architectures: {arches.len}."
-    let receipt_text = receipt(input)
-    let generation = meta.digest(receipt_text.bytes())
-    var paths = List[str]()
-    var bodies = List[str]()
-    (mut paths).push("site-receipt.json")
-    (mut bodies).push(receipt_text)
-    (mut paths).push("assets/site.css")
-    (mut bodies).push(stylesheet())
+    s.deadline = utc(earliest)
+    s
+}
+
+/// Writes one file of the tree below `out`, with the directories on its way.
+fn place(out: str, path: str, data: List[byte]) -> str {
+    let parts = text.split(path, "/")
+    var prefix = copy out
+    for i in 0..parts.len - 1 {
+        prefix = "{prefix}/{parts[i]}"
+        if fs_exists(prefix) { continue }
+        let error = directory(prefix)
+        if error != "" { return error }
+    }
+    io.create_public("{out}/{path}", data)
+}
+
+/// Makes one file: its row, and the file itself unless this only measures.
+fn put(mut t: Tree, path: str, data: List[byte]) {
+    if t.error != "" { return }
+    (mut t.rows).push(Row { path: copy path, sha256: meta.digest(data), size: data.len })
+    if t.out != "" { t.error = place(t.out, path, data) }
+}
+
+fn put_text(mut t: Tree, path: str, page: str) { put(mut t, path, page.bytes()) }
+
+/// Takes over what a part of the site made, which had a region of its own.
+fn join(mut t: Tree, part: Tree) {
+    for r in part.rows { (mut t.rows).push(copy r) }
+    if t.error == "" { t.error = copy part.error }
+}
+
+/// The page of a version that needs a later program: what is signed of it, and nothing its manifest says.
+fn objects(input: Input, l: Listed) -> str {
+    var out = "<h2>Signed objects</h2>\n"
+    out += table_head("Signed objects", ["Kind", "Target", "Length", "SHA-256"])
+    out += object_row(input.base, l.manifest, "manifest", true)
+    out += object_row(input.base, l.payload, "payload", l.removed == "")
+    out += object_row(input.base, l.buildinfo, "buildinfo", true)
+    out += object_row(input.base, l.sidecar, "site-data", true)
+    out + "</tbody></table>\n"
+}
+
+/// What stands below a version's first line when it has a mark, instead of the install text.
+fn reasons(l: Listed) -> str {
+    var out = ""
+    if l.removed != "" {
+        out += "<p>Removed: {esc(l.removed)}</p>\n<p>Its payload may no longer be distributed, and pxg refuses to install "
+        out += "this version.</p>\n"
+    }
+    if l.withdrawn != "" {
+        out += "<p>Withdrawn: {esc(l.withdrawn)}</p>\n<p>pxg does not choose this version unless it is asked for by "
+        out += "exactly this version.</p>\n"
+    }
+    if l.needs != "" {
+        out += "<p>This version needs {esc(l.needs)}, which the pxg that made this page does not have. It is for a later "
+        out += "pxg, and only its signed objects are shown.</p>\n"
+    }
+    out
+}
+
+/// Makes the pages of one version.
+fn version_pages(input: Input, s: Survey, g: Group, i: int, out: str) -> Tree {
+    var t = Tree { out: copy out, rows: List[Row](), error: "" }
+    let l = copy input.listed[s.offers[i].at]
+    let p = copy s.offers[i].pkg
+    let vdir = version_dir(p.name, p.arch, p.slot, p.version)
+    let u = up(6)
+    let title = "{p.name} {p.version}"
+    var page = "<p>{esc(p.name)} {esc(p.version)} for {esc(p.arch)}/{esc(p.slot)}. "
+    page += "Status: {standing(input, s, g, i)}.</p>\n"
+    let lacks = unmet(s, i)
+    for n in lacks {
+        page += "<p>Cannot be installed from here: nothing listed provides {esc(edge(n))} on "
+        page += "{esc(n.arch)}/{esc(n.slot)}.</p>\n"
+    }
+    if mark(l) != "" {
+        page += reasons(l)
+    } else if (i == g.current || i == g.previous) && lacks.len > 0 {
+        // What is missing has been said, and an install text would not work.
+    } else if i == g.current || i == g.previous {
+        page += install_text(p.name, p.arch, p.slot, p.version, u)
+    } else {
+        page += "<p>Older, still listed: this version is still signed but not offered for installation here.</p>\n"
+    }
+    if l.needs != "" {
+        page += objects(input, l)
+        put_text(mut t, "{vdir}/index.html", shell(title, 6, s.now, s.deadline, page))
+        return t
+    }
+    let held = again(l.manifest, "manifest-hash")
+    if held.error != "" { t.error = copy held.error; return t }
+    let m = literal.parse(held.bytes)
+    if m.error != "" { t.error = copy m.error; return t }
+    page += "<h2>Site data</h2>\n"
+    if l.sidecar.length >= 0 {
+        let side = again(l.sidecar, "target-hash")
+        if side.error != "" { t.error = copy side.error; return t }
+        page += site_data.fields(site_data.parse(side.bytes, input.now))
+    } else {
+        page += site_data.absent()
+    }
+    let licence = esc(schema.string(m, 0, "license"))
+    page += "<h2>Licence</h2>\n<p>{licence}</p>\n"
+    page += "<h2>Requires</h2>\n{edge_list(input, s, p.requires, u)}"
+    page += "<h2>Optional</h2>\n{edge_list(input, s, p.optional, u)}"
+    page += "<h2>Provides</h2>\n"
+    if p.provides.len == 0 {
+        page += "<p>None.</p>\n"
+    } else {
+        page += "<ul>\n"
+        for o in p.provides { page += "<li>{esc(o.name)} {esc(o.version)}</li>\n" }
+        page += "</ul>\n"
+    }
+    let whole = schema.package(m, 0)
+    page += "<h2>Conflicts</h2>\n{plain_edges(whole.conflicts)}"
+    page += "<h2>Replaces</h2>\n{plain_edges(whole.replaces)}"
+    page += "<h2>May depend on this</h2>\n{reverse(input, s, i, u)}"
+    page += "<h2>Actions</h2>\n"
+    let actions = literal.children(m, literal.field(m, 0, "actions"))
+    if actions.len == 0 {
+        page += "<p>None.</p>\n"
+    } else {
+        page += "<p>Declarations only; nothing here is run by the site.</p>\n<ul>\n"
+        for c in actions {
+            let kind = esc(schema.string(m, c, "kind"))
+            let what = esc(schema.string(m, c, "name"))
+            let at = schema.integer(m, c, "version")
+            page += "<li>{kind} {what} {at}</li>\n"
+        }
+        page += "</ul>\n"
+    }
+    page += "<h2>Configs</h2>\n"
+    let configs = literal.children(m, literal.field(m, 0, "configs"))
+    if configs.len == 0 {
+        page += "<p>None.</p>\n"
+    } else {
+        page += "<ul>\n"
+        for c in configs { page += "<li>{esc(m.nodes[c].text)}</li>\n" }
+        page += "</ul>\n"
+    }
+    page += "<h2>Manifest sources</h2>\n<ul>\n"
+    for c in literal.children(m, literal.field(m, 0, "sources")) {
+        let source = esc(schema.string(m, c, "name"))
+        let digest = esc(schema.string(m, c, "sha256"))
+        let length = schema.integer(m, c, "length")
+        page += "<li>{source}, SHA-256 {digest}, {length} bytes</li>\n"
+    }
+    page += "</ul>\n<h2>Files</h2>\n"
+    let files = file_pages("{title} files", s.now, s.deadline, m)
+    let count = literal.children(m, literal.field(m, 0, "files")).len
+    if count == 0 {
+        page += "<p>This package contains no files.</p>\n"
+    } else {
+        page += "<p>{count} records. <a href=\"files/0001/index.html\">File list</a></p>\n"
+    }
+    page += objects(input, l)
+    put_text(mut t, "{vdir}/index.html", shell(title, 6, s.now, s.deadline, page))
+    for k in 0..files.len { put_text(mut t, "{vdir}/files/{pad(k + 1)}/index.html", files[k]) }
+    t
+}
+
+/// Makes the page that lists the versions of a group.
+fn group_page(input: Input, s: Survey, g: Group, out: str) -> Tree {
+    var t = Tree { out: copy out, rows: List[Row](), error: "" }
+    var page = List[byte]()
+    append(mut page, open("{g.name} on {g.arch}/{g.slot}", 4, s.now, s.deadline))
+    append(mut page, table_head("Versions", ["Version", "Status"]))
+    for i in g.ranked {
+        let v = copy s.offers[i].pkg.version
+        append(
+            mut page,
+            "<tr><td><a href=\"versions/v-{meta.digest(v.bytes())}/index.html\">{esc(v)}</a></td>",
+        )
+        append(mut page, "<td>{status(input, s, g, i)}</td></tr>\n")
+    }
+    append(mut page, "</tbody></table>\n{close()}")
+    put(mut t, "{group_dir(g.name, g.arch, g.slot)}/index.html", page)
+    t
+}
+
+/// A group's line in the catalogue: of its current version, or else of the newest one and its mark.
+fn catalogue_row(input: Input, s: Survey, g: Group) -> str {
+    let top = if g.current < 0 then g.ranked[0] else g.current
+    let o = copy s.offers[top]
+    let l = copy input.listed[o.at]
+    let after = if mark(l) == "" then "" else " ({mark(l)})"
+    let download = if l.payload.length < 0 then "Not listed" else "{l.payload.length} bytes"
+    let link = "{esc(g.name)}/{esc(g.arch)}/{esc(g.slot)}/index.html"
+    var row = "<tr><td><a href=\"{link}\">{esc(g.name)}</a></td><td>{esc(l.version)}{after}</td>"
+    row += "<td>{esc(g.arch)}</td><td>{esc(g.slot)}</td><td>{o.summary}</td>"
+    row + "<td>{download}</td><td>{o.installed} bytes, {o.inodes} inodes</td></tr>\n"
+}
+
+/// Makes the pages that there is one of.
+fn single_pages(input: Input, s: Survey, out: str) -> Tree {
+    var t = Tree { out: copy out, rows: List[Row](), error: "" }
+    let record = receipt(input)
+    let generation = meta.digest(record)
+    put(mut t, "site-receipt.json", record)
+    put_text(mut t, "assets/site.css", stylesheet())
     var home = "<p>This site lists what one verified generation of the PAX package repository offers. paxage is "
-    home += "experimental: install only into a disposable root.</p>\n<p>{counts}</p>\n<p>{versions_line(input)}</p>\n<ul>\n"
+    home += "experimental: install only into a disposable root.</p>\n<p>{s.counts}</p>\n<p>{versions_line(input)}</p>\n<ul>\n"
     home += "<li><a href=\"packages/index.html\">Package catalogue</a></li>\n"
     home += "<li><a href=\"get-started/index.html\">Get started</a></li>\n"
     home += "<li><a href=\"trust/index.html\">Trust</a></li>\n<li><a href=\"status/index.html\">Status</a></li>\n</ul>\n"
-    (mut paths).push("index.html")
-    (mut bodies).push(shell("PAX packages", 0, now, deadline, home))
+    put_text(mut t, "index.html", shell("PAX packages", 0, s.now, s.deadline, home))
     let missing = "<p>This page is not part of this generation. <a href=\"index.html\">Go to the start page</a>.</p>\n"
-    (mut paths).push("404.html")
-    (mut bodies).push(shell("Not found", 0, now, deadline, missing))
+    put_text(mut t, "404.html", shell("Not found", 0, s.now, s.deadline, missing))
     var started = "<p>paxage is experimental. Everything here installs into a disposable root on its own filesystem, "
     started += "never into the running system.</p>\n<h2>1. Authenticate the repository root</h2>\n"
     started += "<p>Obtain <code>1.root.json</code> and check it against the independently published trust anchor "
@@ -525,10 +978,9 @@ pub fn render(input: Input) -> Output {
     started += "--arch ARCHITECTURE --slot SLOT\n"
     started += "\"$PXG\" install --root \"$PWD/root\" \"NAME=VERSION\" --tls-roots \"$TLS_ROOTS\"\n"
     started += "\"$PXG\" verify --root \"$PWD/root\"\n\"$PXG\" status --root \"$PWD/root\" --json</code></pre>\n"
-    (mut paths).push("get-started/index.html")
-    (mut bodies).push(shell("Get started", 1, now, deadline, started))
+    put_text(mut t, "get-started/index.html", shell("Get started", 1, s.now, s.deadline, started))
     var status = "<p>Signed time: not recorded.</p>\n<p>Generation: {generation}</p>\n"
-    status += "<p>Verification time: {now}. Earliest expiry: {deadline}.</p>\n<p>{counts}</p>\n"
+    status += "<p>Verification time: {s.now}. Earliest expiry: {s.deadline}.</p>\n<p>{s.counts}</p>\n"
     status += table_head(
         "Signed roles",
         ["Role", "Version", "Expires", "Envelope SHA-256", "Length"],
@@ -538,8 +990,7 @@ pub fn render(input: Input) -> Output {
         status += "<td>{esc(r.sha256)}</td><td>{r.length}</td></tr>\n"
     }
     status += "</tbody></table>\n"
-    (mut paths).push("status/index.html")
-    (mut bodies).push(shell("Status", 1, now, deadline, status))
+    put_text(mut t, "status/index.html", shell("Status", 1, s.now, s.deadline, status))
     var root_version = 0
     for r in input.roles { if r.name == "root" { root_version = r.version } }
     var trust = "<p>Root version {root_version}.</p>\n<p>Every role's signatures must meet its threshold of the "
@@ -558,221 +1009,124 @@ pub fn render(input: Input) -> Output {
         trust += "<tr><td>{esc(g.name)}</td><td>{g.threshold} of {g.keys.len}</td><td>{expires}</td><td>{keys}</td></tr>\n"
     }
     trust += "</tbody></table>\n"
-    (mut paths).push("trust/index.html")
-    (mut bodies).push(shell("Trust", 1, now, deadline, trust))
-    var catalogue = table_head(
-        "Packages",
-        [
-            "Package",
-            "Version",
-            "Architecture",
-            "Slot",
-            "Summary",
-            "Download size",
-            "Installed size",
-        ],
+    put_text(mut t, "trust/index.html", shell("Trust", 1, s.now, s.deadline, trust))
+    var page = List[byte]()
+    append(mut page, open("Packages", 1, s.now, s.deadline))
+    append(
+        mut page,
+        table_head(
+            "Packages",
+            [
+                "Package",
+                "Version",
+                "Architecture",
+                "Slot",
+                "Summary",
+                "Download size",
+                "Installed size",
+            ],
+        ),
     )
-    var names = List[str]()
-    for g in groups {
-        let ranked = members(offers, g)
-        let top = ranked[0]
-        var listed_versions = List[str]()
-        var found = List[site_data.Sidecar]()
-        for i in ranked {
-            (mut listed_versions).push(copy offers[i].version)
-            if offers[i].sidecar >= 0 {
-                (mut found).push(copy input.sidecars[offers[i].sidecar])
-            } else {
-                (mut found).push(site_data.none())
-            }
-        }
-        let summary = site_data.newest_summary(listed_versions, found)
-        var download = "Not listed"
-        if offers[top].payload >= 0 {
-            download = "{input.entries[offers[top].payload].length} bytes"
-        }
-        let d = copy input.manifests[offers[top].manifest]
-        let installed = schema.integer(d, 0, "installed_bytes")
-        let inodes = schema.integer(d, 0, "installed_inodes")
-        let link = "{esc(offers[g].name)}/{esc(offers[g].arch)}/{esc(offers[g].slot)}/index.html"
-        catalogue += "<tr><td><a href=\"{link}\">{esc(offers[g].name)}</a></td><td>{esc(offers[top].version)}</td>"
-        catalogue += "<td>{esc(offers[g].arch)}</td><td>{esc(offers[g].slot)}</td><td>{summary}</td>"
-        catalogue += "<td>{download}</td><td>{installed} bytes, {inodes} inodes</td></tr>\n"
-        var listed = false
-        for n in names { if n == offers[g].name { listed = true } }
-        if !listed { (mut names).push(copy offers[g].name) }
-        var versions = table_head("Versions", ["Version", "Status"])
-        for rank in 0..ranked.len {
-            let i = ranked[rank]
-            let token = meta.digest(offers[i].version.bytes())
-            versions += "<tr><td><a href=\"versions/v-{token}/index.html\">{esc(offers[i].version)}</a></td>"
-            versions += "<td>{label(rank)}</td></tr>\n"
-        }
-        versions += "</tbody></table>\n"
-        let gdir = group_dir(offers[g].name, offers[g].arch, offers[g].slot)
-        (mut paths).push("{gdir}/index.html")
-        let title = "{offers[g].name} on {offers[g].arch}/{offers[g].slot}"
-        (mut bodies).push(shell(title, 4, now, deadline, versions))
-        for rank in 0..ranked.len {
-            let i = ranked[rank]
-            let vdir = version_dir(
-                offers[i].name,
-                offers[i].arch,
-                offers[i].slot,
-                offers[i].version,
-            )
-            let u = up(6)
-            let m = copy input.manifests[offers[i].manifest]
-            var page = "<p>{esc(offers[i].name)} {esc(offers[i].version)} for {esc(offers[i].arch)}/"
-            page += "{esc(offers[i].slot)}. Status: {label(rank)}.</p>\n"
-            if rank < 2 {
-                page += install_text(
-                    offers[i].name,
-                    offers[i].arch,
-                    offers[i].slot,
-                    offers[i].version,
-                    u,
-                )
-            } else {
-                page += "<p>Older, still listed: this version is still signed but not offered for installation "
-                page += "here.</p>\n"
-            }
-            page += "<h2>Site data</h2>\n"
-            if offers[i].sidecar >= 0 {
-                page += site_data.fields(input.sidecars[offers[i].sidecar])
-            } else {
-                page += site_data.absent()
-            }
-            let licence = esc(schema.string(m, 0, "license"))
-            page += "<h2>Licence</h2>\n<p>{licence}</p>\n"
-            page += "<h2>Requires</h2>\n{edge_list(offers, offers[i].pkg.requires, u)}"
-            page += "<h2>Optional</h2>\n{edge_list(offers, offers[i].pkg.optional, u)}"
-            page += "<h2>Provides</h2>\n"
-            if offers[i].pkg.provides.len == 0 {
-                page += "<p>None.</p>\n"
-            } else {
-                page += "<ul>\n"
-                for p in offers[i].pkg.provides {
-                    page += "<li>{esc(p.name)} {esc(p.version)}</li>\n"
-                }
-                page += "</ul>\n"
-            }
-            page += "<h2>Conflicts</h2>\n{plain_edges(offers[i].pkg.conflicts)}"
-            page += "<h2>Replaces</h2>\n{plain_edges(offers[i].pkg.replaces)}"
-            page += "<h2>May depend on this</h2>\n{reverse(offers, i, u)}"
-            page += "<h2>Actions</h2>\n"
-            let actions = literal.children(m, literal.field(m, 0, "actions"))
-            if actions.len == 0 {
-                page += "<p>None.</p>\n"
-            } else {
-                page += "<p>Declarations only; nothing here is run by the site.</p>\n<ul>\n"
-                for c in actions {
-                    let kind = esc(schema.string(m, c, "kind"))
-                    let what = esc(schema.string(m, c, "name"))
-                    let at = schema.integer(m, c, "version")
-                    page += "<li>{kind} {what} {at}</li>\n"
-                }
-                page += "</ul>\n"
-            }
-            page += "<h2>Configs</h2>\n"
-            let configs = literal.children(m, literal.field(m, 0, "configs"))
-            if configs.len == 0 {
-                page += "<p>None.</p>\n"
-            } else {
-                page += "<ul>\n"
-                for c in configs { page += "<li>{esc(m.nodes[c].text)}</li>\n" }
-                page += "</ul>\n"
-            }
-            page += "<h2>Manifest sources</h2>\n<ul>\n"
-            for c in literal.children(m, literal.field(m, 0, "sources")) {
-                let source = esc(schema.string(m, c, "name"))
-                let digest = esc(schema.string(m, c, "sha256"))
-                let length = schema.integer(m, c, "length")
-                page += "<li>{source}, SHA-256 {digest}, {length} bytes</li>\n"
-            }
-            page += "</ul>\n<h2>Files</h2>\n"
-            let pages = file_pages("{offers[i].name} {offers[i].version} files", now, deadline, m)
-            let count = literal.children(m, literal.field(m, 0, "files")).len
-            if count == 0 {
-                page += "<p>This package contains no files.</p>\n"
-            } else {
-                page += "<p>{count} records. <a href=\"files/0001/index.html\">File list</a></p>\n"
-            }
-            page += "<h2>Signed objects</h2>\n"
-            page += table_head("Signed objects", ["Kind", "Target", "Length", "SHA-256"])
-            page += object_row(input, offers[i].entry, "manifest")
-            page += object_row(input, offers[i].payload, "payload")
-            page += object_row(input, offers[i].buildinfo, "buildinfo")
-            if offers[i].sidecar >= 0 {
-                let key = "{offers[i].name}\n{offers[i].version}\n{offers[i].arch}"
-                for k in 0..input.entries.len {
-                    if input.entries[k].kind == site_data.kind() &&
-                        "{input.entries[k].name}\n{input.entries[k].package_version}\n{input.entries[k].arch}" ==
-                            key {
-                        page += object_row(input, k, "site-data")
-                    }
-                }
-            }
-            page += "</tbody></table>\n"
-            (mut paths).push("{vdir}/index.html")
-            (mut bodies).push(shell("{offers[i].name} {offers[i].version}", 6, now, deadline, page))
-            for k in 0..pages.len {
-                (mut paths).push("{vdir}/files/{pad(k + 1)}/index.html")
-                (mut bodies).push(copy pages[k])
-            }
-        }
-    }
-    catalogue += "</tbody></table>\n"
-    (mut paths).push("packages/index.html")
-    (mut bodies).push(shell("Packages", 1, now, deadline, catalogue))
-    for n in names {
+    for g in s.groups { append(mut page, catalogue_row(input, s, g)) }
+    append(mut page, "</tbody></table>\n{close()}")
+    put(mut t, "packages/index.html", page)
+    // The groups of a name lie together.
+    var from = 0
+    while from < s.groups.len {
+        let name = copy s.groups[from].name
         var choices = "<ul>\n"
-        for g in groups {
-            if offers[g].name != n { continue }
-            let ranked = members(offers, g)
-            choices += "<li><a href=\"{esc(offers[g].arch)}/{esc(offers[g].slot)}/index.html\">"
-            choices += "{esc(offers[g].arch)}/{esc(offers[g].slot)}</a>: current version "
-            choices += "{esc(offers[ranked[0]].version)}</li>\n"
+        while from < s.groups.len && s.groups[from].name == name {
+            let g = copy s.groups[from]
+            choices += "<li><a href=\"{esc(g.arch)}/{esc(g.slot)}/index.html\">{esc(g.arch)}/{esc(g.slot)}</a>: "
+            if g.current < 0 {
+                choices += "no current version</li>\n"
+            } else {
+                choices += "current version {esc(s.offers[g.current].pkg.version)}</li>\n"
+            }
+            from += 1
         }
         choices += "</ul>\n"
-        (mut paths).push("packages/{n}/index.html")
-        (mut bodies).push(shell(n, 2, now, deadline, choices))
+        put_text(mut t, "packages/{name}/index.html", shell(name, 2, s.now, s.deadline, choices))
     }
-    var order = List[int]()
-    for i in 0..paths.len {
-        var at = order.len
-        while at > 0 && before(paths[i], paths[order[at - 1]]) { at -= 1 }
-        list.insert(mut order, at, i)
-    }
-    var inventory = "{{\"files\":["
-    var total = 0
-    for k in 0..order.len {
-        let i = order[k]
-        let data = bodies[i].bytes()
-        total += data.len
-        if k > 0 { inventory += "," }
-        inventory += "{{\"path\":{json_text(paths[i])},\"sha256\":\"{meta.digest(data)}\",\"size\":{data.len}}}"
-    }
-    inventory += "]}}\n"
-    total += inventory.bytes().len
-    if total > input.cap { return refused("site-output-limit") }
-    var out_paths = List[str]()
-    var out_bodies = List[str]()
-    var placed = false
-    for i in order {
-        if !placed && before("site-inventory.json", paths[i]) {
-            (mut out_paths).push("site-inventory.json")
-            (mut out_bodies).push(copy inventory)
-            placed = true
+    t
+}
+
+fn row_before(a: Row, b: Row) -> bool { before(a.path, b.path) }
+
+/// Makes every page, the inventory last. With an empty `out` nothing is written.
+fn make(input: Input, s: Survey, out: str) -> Tree {
+    var t = Tree { out: copy out, rows: List[Row](), error: "" }
+    let singles = copy region { single_pages(input, s, out) }
+    join(mut t, singles)
+    for g in s.groups {
+        if t.error != "" { return t }
+        let landing = copy region { group_page(input, s, g, out) }
+        join(mut t, landing)
+        for i in g.ranked {
+            if t.error != "" { return t }
+            let made = copy region { version_pages(input, s, g, i, out) }
+            join(mut t, made)
         }
-        (mut out_paths).push(copy paths[i])
-        (mut out_bodies).push(copy bodies[i])
     }
-    if !placed {
-        (mut out_paths).push("site-inventory.json")
-        (mut out_bodies).push(inventory)
+    list.sort_by(mut t.rows, row_before)
+    var inventory = List[byte]()
+    append(mut inventory, "{{\"files\":[")
+    for k in 0..t.rows.len {
+        if k > 0 { append(mut inventory, ",") }
+        append(
+            mut inventory,
+            "{{\"path\":{json_text(t.rows[k].path)},\"sha256\":\"{t.rows[k].sha256}\",",
+        )
+        append(mut inventory, "\"size\":{t.rows[k].size}}}")
     }
-    Output { paths: out_paths, bodies: out_bodies, error: "" }
+    append(mut inventory, "]}}\n")
+    put(mut t, "site-inventory.json", inventory)
+    t
+}
+
+/// The directory that holds `path`.
+fn parent(path: str) -> str {
+    let parts = text.split(path, "/")
+    if parts.len < 2 { return "." }
+    var out = copy parts[0]
+    for i in 1..parts.len - 1 { out = "{out}/{parts[i]}" }
+    if out == "" { return "/" }
+    out
+}
+
+/// How many directories the tree has. The rows are in the order of their paths, but for the last.
+fn directories(rows: List[Row]) -> int {
+    var count = 1
+    var last = List[str]()
+    for r in rows {
+        let parts = text.split(r.path, "/")
+        var same = true
+        for i in 0..parts.len - 1 {
+            if same && i < last.len - 1 && parts[i] == last[i] { continue }
+            same = false
+            count += 1
+        }
+        last = copy parts
+    }
+    count
+}
+
+/// Whether the disk has room for the tree, each file and directory in whole blocks.
+fn room(out: str, t: Tree, room: int) -> str {
+    let disk = fs_statfs(parent(out)) else |_| { return "no-space: statfs refused" }
+    let block = if disk[2] < 1 then 4096 else disk[2]
+    let more = copy region { directories(t.rows) }
+    var need = more * block
+    for r in t.rows { need += (r.size + block - 1) / block * block }
+    let available = if room < 0 then disk[5] * disk[2] else room
+    if (room >= 0 || disk[0] / 32 % 2 == 1) && need > available {
+        return "no-space: need {need} bytes, {available} available"
+    }
+    let inodes = t.rows.len + more
+    if disk[0] / 128 % 2 == 1 && disk[7] > 0 && inodes > disk[7] {
+        return "no-space: need {inodes} inodes, {disk[7]} free"
+    }
+    ""
 }
 
 fn directory(path: str) -> str {
@@ -784,45 +1138,22 @@ fn directory(path: str) -> str {
     ""
 }
 
-/// Write a rendered tree create-only under `out`, which must not exist yet; directories 0755, files 0644.
-pub fn write(out: str, o: Output) -> str {
-    if fs_exists(out) { return "immutable-rewrite" }
-    let error = directory(out)
-    if error != "" { return error }
-    fill(out, o)
-}
-
-/// Place every directory and file of a rendered tree under an existing, empty `out`.
-fn fill(out: str, o: Output) -> str {
-    var error = ""
-    var made = List[str]()
-    for path in o.paths {
-        let parts = text.split(path, "/")
-        var prefix = copy out
-        for i in 0..parts.len - 1 {
-            prefix = prefix + "/" + parts[i]
-            var seen = false
-            for m in made { if m == prefix { seen = true } }
-            if !seen {
-                error = directory(prefix)
-                if error != "" { return error }
-                (mut made).push(copy prefix)
-            }
-        }
-    }
-    for i in 0..o.paths.len {
-        error = io.create_public("{out}/{o.paths[i]}", o.bodies[i].bytes())
-        if error != "" { return error }
-    }
-    ""
-}
-
-/// Check and render the whole generation, then write it under `out`: the only order in which a site is made. A
-/// refusal from any check leaves nothing on disk.
+/// Checks the whole generation, makes its pages once to measure them, and then writes them below `out`, which must not exist
+/// yet: directories 0755, files 0644. A refusal from any check leaves nothing on disk.
 pub fn publish(out: str, input: Input) -> Output {
-    let o = render(input)
-    if o.error != "" { return o }
-    let error = write(out, o)
+    let s = survey(input)
+    if s.error != "" { return refused(s.error) }
+    if fs_exists(out) { return refused("immutable-rewrite") }
+    let measured = make(input, s, "")
+    if measured.error != "" { return refused(measured.error) }
+    var error = room(out, measured, input.room)
+    if error == "" { error = directory(out) }
     if error != "" { return refused(error) }
-    o
+    let written = make(input, s, out)
+    if written.error != "" { return refused(written.error) }
+    let last = written.rows.len - 1
+    if last != measured.rows.len - 1 || written.rows[last].sha256 != measured.rows[last].sha256 {
+        return refused("site-changed")
+    }
+    Output { files: written.rows.len, error: "" }
 }

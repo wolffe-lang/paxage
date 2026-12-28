@@ -1,16 +1,16 @@
 //! member: false
 //! Test-only site renderer probe, never shipped: renders an UNSIGNED bundle so the page rows can run without a signed
-//! repository. Arguments: BUNDLE OUT. BUNDLE holds `site.json` (now, base, cap, program, roles, grants),
+//! repository. Arguments: BUNDLE OUT. BUNDLE holds `site.json` (now, base, room, program, roles, grants),
 //! `targets.json` (`{"targets": {LOGICAL: {length, hashes: {sha256}, custom: {name, version, architecture, kind}}}}`)
 //! and `objects/<sha256>` for every manifest and sidecar. Nothing here authenticates anything; `repo index` is the
 //! only path that renders a real repository, after verifying it.
 
-use literal
 use site_data
 use site_pages
 use trust_json as json
 use trust_io as io
 use trust_metadata as meta
+use trust_options as options
 use trust_package as package
 
 fn text(d: json.Data, parent: int, key: str) -> str {
@@ -28,6 +28,18 @@ fn number(d: json.Data, parent: int, key: str) -> int {
 fn fail(error: str) -> int {
     eprint("site-probe: {error}")
     1
+}
+
+/// Whether an object of the bundle is what `repo index` would have let pass.
+fn checked(path: str, e: meta.Entry, now: int) -> str {
+    let object = io.read(path, 1048576)
+    if object.error != "" { return copy object.error }
+    if e.kind == "manifest" {
+        let d = package.parse(object.bytes)
+        return copy d.error
+    }
+    let s = site_data.parse(object.bytes, now)
+    copy s.error
 }
 
 fn main() -> int {
@@ -77,41 +89,24 @@ fn main() -> int {
             kind: text(t, custom, "kind"),
         })
     }
-    var digests = List[str]()
-    var manifests = List[literal.Data]()
-    var keys = List[str]()
-    var sidecars = List[site_data.Sidecar]()
     for e in entries {
         if e.kind != "manifest" && e.kind != site_data.kind() { continue }
-        let object = io.read("{bundle}/objects/{e.digest}", 1048576)
-        if object.error != "" { return fail(object.error) }
-        if e.kind == "manifest" {
-            let d = package.parse(object.bytes)
-            if d.error != "" { return fail(d.error) }
-            (mut digests).push(copy e.digest)
-            (mut manifests).push(d)
-        } else {
-            let s = site_data.parse(object.bytes, now)
-            if s.error != "" { return fail(s.error) }
-            (mut keys).push("{e.name}\n{e.package_version}\n{e.arch}")
-            (mut sidecars).push(s)
-        }
+        let error = copy region { checked("{bundle}/objects/{e.digest}", e, now) }
+        if error != "" { return fail(error) }
     }
     let input = site_pages.Input {
-        entries,
-        manifest_digests: digests,
-        manifests,
-        site_keys: keys,
-        sidecars,
+        listed: site_pages.listed(entries, "{bundle}/objects"),
+        targets: entries,
+        index: "",
         roles,
         grants,
         base: text(site, 0, "base"),
         now,
         program: text(site, 0, "program"),
-        cap: number(site, 0, "cap"),
+        room: options.integer(text(site, 0, "room")),
     }
     let o = site_pages.publish(a[1], input)
     if o.error != "" { return fail(o.error) }
-    print("pages {o.paths.len}")
+    print("pages {o.files}")
     0
 }
