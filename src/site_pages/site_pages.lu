@@ -94,7 +94,7 @@ struct Group {
     previous: int,
 }
 
-/// Lists of offers by a name.
+/// Lists of offers by a name. The first list is empty, and stands for every name that has none.
 struct Lists { at: Map[str, int], lists: List[List[int]] }
 
 /// The whole generation, checked: `by` finds who is or provides a name, `wanted` who requires or may use it.
@@ -162,7 +162,7 @@ pub fn file(e: meta.Entry) -> File {
     File { path: copy e.path, length: e.length, digest: copy e.digest }
 }
 
-fn lists() -> Lists { Lists { at: Map[str, int](), lists: List[List[int]]() } }
+fn lists() -> Lists { Lists { at: Map[str, int](), lists: [List[int]()] } }
 
 /// Adds i under a name, once. The numbers come in rising order.
 fn add(mut l: Lists, name: str, i: int) {
@@ -175,11 +175,8 @@ fn add(mut l: Lists, name: str, i: int) {
     if l.lists[n][l.lists[n].len - 1] != i { (mut l.lists[n]).push(i) }
 }
 
-fn under(l: Lists, name: str) -> List[int] {
-    let n = l.at[name] else -1
-    if n < 0 { return List[int]() }
-    copy l.lists[n]
-}
+/// Where a name's list is, or that of nobody. The lists are long for a name that many need, so they are read in place.
+fn under(l: Lists, name: str) -> int { l.at[name] else 0 }
 
 fn rising(a: int, b: int) -> bool { a < b }
 
@@ -387,7 +384,7 @@ fn once(input: Input, s: Survey, hits: List[int]) -> List[Once] {
 
 fn provider_links(input: Input, s: Survey, n: model.Need, u: str) -> str {
     var hits = List[int]()
-    for j in under(s.by, n.name) {
+    for j in s.by.lists[under(s.by, n.name)] {
         if solver.satisfies(s.offers[j].pkg, n) { (mut hits).push(j) }
     }
     var out = ""
@@ -424,8 +421,8 @@ fn leans(o: Offer, p: model.Package) -> bool {
 
 fn reverse(input: Input, s: Survey, i: int, u: str) -> str {
     let p = copy s.offers[i].pkg
-    var near = under(s.wanted, p.name)
-    for o in p.provides { for j in under(s.wanted, o.name) { (mut near).push(j) } }
+    var near = copy s.wanted.lists[under(s.wanted, p.name)]
+    for o in p.provides { for j in s.wanted.lists[under(s.wanted, o.name)] { (mut near).push(j) } }
     list.sort_by(mut near, rising)
     var hits = List[int]()
     for k in 0..near.len {
@@ -657,7 +654,7 @@ fn grouped(input: Input, offers: List[Offer]) -> List[Group] {
     var out = List[Group]()
     for k in 0..keys.len {
         var ranks = List[Rank]()
-        for i in found.lists[k] { (mut ranks).push(Rank { version: copy offers[i].pkg.version, i }) }
+        for i in found.lists[k + 1] { (mut ranks).push(Rank { version: copy offers[i].pkg.version, i }) }
         list.sort_by(mut ranks, newest_first)
         let p = copy offers[keys[k]].pkg
         var g = Group {
@@ -708,7 +705,7 @@ fn unmet(s: Survey, i: int) -> List[model.Need] {
     var out = List[model.Need]()
     for n in s.offers[i].pkg.requires {
         var met = false
-        for j in under(s.by, n.name) {
+        for j in s.by.lists[under(s.by, n.name)] {
             if solver.satisfies(s.offers[j].pkg, n) { met = true; break }
         }
         if !met { (mut out).push(copy n) }
@@ -768,7 +765,7 @@ fn survey(input: Input) -> Survey {
     s.error = copy region { twins(s) }
     if s.error == "" { s.error = copy region { broken(s) } }
     if s.error != "" { return s }
-    s.counts = "Packages: {s.groups.len}. Versions: {s.offers.len}. Architectures: {arches.lists.len}."
+    s.counts = "Packages: {s.groups.len}. Versions: {s.offers.len}. Architectures: {arches.lists.len - 1}."
     if withdrawn > 0 { s.counts += " Withdrawn: {withdrawn}." }
     if removed > 0 { s.counts += " Removed: {removed}." }
     if later > 0 { s.counts += " Need a later pxg: {later}." }
