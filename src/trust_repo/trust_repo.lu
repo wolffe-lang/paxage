@@ -776,6 +776,7 @@ fn latest_root(repo: str) -> meta.Meta {
         if input.error != "" { return best }
         best = meta.parse(input.bytes, "root")
         v += 1
+        if v > 999 { return best }
     }
 }
 
