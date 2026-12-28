@@ -239,6 +239,9 @@ the three config cases, residuals, purge and an orphan cycle are covered too.
 They run as the caller (owners logical) on every host. A second take runs as root
 (owners applied): in a rootless Linux container, or under `sudo` on CI Linux.
 The Mac skips the root take and the tmpfs refusal loudly.
+Released clients from before the package index are tried against a repository that has one. Hosted runners fetch
+them by SHA-256 (`tests/released-clients.json`). Elsewhere `PAXAGE_RELEASED_CLIENTS=DIR` names a directory for them,
+and without it those rows are skipped by name.
 
 `python3 -I tools/check-pending-io --vm target/static` tests a failed open
 and a failed directory read separately on a fresh ext3 disk. Run `tools/build
