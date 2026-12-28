@@ -35,7 +35,16 @@ step cli tools/check-e2e
 step ceremony python3 -I tools/check-ceremony
 step openssl-ceremony python3 -I tools/check-openssl-ceremony
 step package-index-publish python3 -I tools/check-package-index-publish
-step package-index-root python3 -I tools/check-package-index-root
+# Clients released before the index against a repository that has one: from the directory PAXAGE_RELEASED_CLIENTS names,
+# or fetched by digest on a hosted runner. Elsewhere the rows that need them are skipped by name.
+released=${PAXAGE_RELEASED_CLIENTS:-}
+if [ -z "$released" ] && [ "${GITHUB_ACTIONS:-}" = true ]; then released=target/released-clients; fi
+old_clients=()
+if [ -n "$released" ]; then
+  step released-clients python3 -I tools/fetch-released-clients "$released"
+  while IFS= read -r program; do old_clients+=(--old-client "$program"); done < "$released/programs"
+fi
+step package-index-root python3 -I tools/check-package-index-root ${old_clients[@]+"${old_clients[@]}"}
 step publisher python3 -I tools/check-publisher
 step commit-failpoint python3 -I tools/check-commit-failpoint
 step index python3 -I tools/check-index
