@@ -298,6 +298,7 @@ fn main() -> int {
         ) {
             ok = false
         }
+        if !row(!left(r), "TRIAL-error-{point}-no-copy", "a copy was left behind") { ok = false }
         said_of = pass(r, me, none, 20000)
         if !row(
             said_of == p[2] && picture(r, me, GOOD) == "old old none" && !left(r),
@@ -354,6 +355,7 @@ fn main() -> int {
         ) {
             ok = false
         }
+        if !row(!left(r), "TRIAL-error-{point}-no-copy", "a copy was left behind") { ok = false }
         said = pass(r, me, none, 20000)
         if !row(
             picture(r, me, p[1]) == p[4] && !left(r),
