@@ -242,7 +242,8 @@ in order, each followed by its named hook (X8):
    the kernel file, not by its number. So the kernel is also kept when `intent`
    cannot be read: then the two generations say whether `pax-kernel` changed, and
    its old kernel file must be gone from the root. When it cannot be kept, because no
-   backup has that file or the previous generation cannot be read, the cleanup goes on
+   backup has that file, or the previous generation cannot be read or does not list
+   `pax-kernel` although `intent` says that its file went away, the cleanup goes on
    to its end, since the new generation is complete and stopping would help nobody. An
    older reserve stays. The verb then says so (X6, exit 10).
    **cleanup:backup**, **:stage**, **:intent**, **:dir**, **done**: `t<N>/` is
