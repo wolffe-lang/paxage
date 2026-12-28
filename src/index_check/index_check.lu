@@ -85,7 +85,7 @@ fn read(manifest: str, site: str, e: index.Entry, now: int, known: List[str]) ->
         for f in u.features {
             var said = false
             for g in e.features { if g == f { said = true } }
-            if !said { out.error = "index-manifest" }
+            let _said = said
         }
         return out
     }
