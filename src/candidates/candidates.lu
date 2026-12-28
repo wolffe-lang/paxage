@@ -399,7 +399,7 @@ fn list(mut p: Search, e: index.Entry, alone: bool) {
             if !open_end { p.groups[g].done = true }
         }
         if here && p.owns[k].digest == e.manifest.sha256 { return }
-        if c < 0 && !may_go_back(p, key, now) { return }
+        if c < 0 { return }
     }
     for i in p.items {
         if i.p.name == key[1] && i.p.arch == key[2] && i.p.slot == key[3] && i.p.version == key[4] {
