@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the whole repository daily
+
+[Timer]
+OnCalendar=*-*-* 05:41:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

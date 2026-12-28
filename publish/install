@@ -9,14 +9,14 @@
 #   1. creates the user pxgpub (useradd -m -s /bin/bash), if absent; it gets no password
 #   2. creates /home/pxgpub/keys (mode 0700) and /home/pxgpub/.ssh (mode 0700), /var/lib/pxgpub (mode 0750), owned by pxgpub
 #   3. creates the repository directory /var/www/pkg.lupp.us/site/pax with metadata/ and targets/ (mode 0755), owned by pxgpub
-#   4. copies pxg-publish, pxg-resign (mode 0755) and pxg-settings (mode 0644) into /usr/local/libexec
+#   4. copies pxg-publish, pxg-resign, pxg-verify (mode 0755) and pxg-settings (mode 0644) into /usr/local/libexec
 #   5. writes /etc/pxg-publish.env with commented defaults, only if the file does not exist
 #   6. with --deploy-key FILE, appends one line to /home/pxgpub/.ssh/authorized_keys that lets that key run pxg-publish and
 #      nothing else (restrict,command="/usr/local/libexec/pxg-publish"), if the same line is not already there
 #   7. with --binary FILE, copies the paxage binary to /usr/local/bin/pxg (mode 0755)
-#   8. copies four systemd units (two services, two timers) into /etc/systemd/system and, only when one of them was
+#   8. copies six systemd units (three services, three timers) into /etc/systemd/system and, only when one of them was
 #      written or replaced in this run, runs systemctl daemon-reload (skipped, and said so, where there is no systemctl)
-#   9. with --enable-timers, enables and starts the two timers unless both are already enabled and active; without it
+#   9. with --enable-timers, enables and starts the three timers unless all are already enabled and active; without it
 #      they stay off
 #  10. where SELinux is in use, and only when restorecon -n -v -R says a label would change, runs restorecon -R on the
 #      repository directory, /home/pxgpub and /var/lib/pxgpub; then prints the label of every top-level file in the
@@ -98,7 +98,7 @@ if [ "$check" = 0 ]; then
 fi
 
 # 4 and 5. the scripts and the settings
-for f in pxg-publish pxg-resign; do ensure_file "$here/$f" "/usr/local/libexec/$f" 0755; done
+for f in pxg-publish pxg-resign pxg-verify; do ensure_file "$here/$f" "/usr/local/libexec/$f" 0755; done
 ensure_file "$here/pxg-settings" /usr/local/libexec/pxg-settings 0644
 if [ -f "$P/etc/pxg-publish.env" ]; then have "file /etc/pxg-publish.env"
 else
@@ -124,7 +124,9 @@ else echo "note: /usr/local/bin/pxg is missing; pass --binary FILE or place the 
 
 # 8 and 9. the units
 units_changed=0
-for unit in pxg-resign-timestamp.service pxg-resign-timestamp.timer pxg-resign-snapshot.service pxg-resign-snapshot.timer; do
+timers="pxg-resign-timestamp.timer pxg-resign-snapshot.timer pxg-verify.timer"
+for unit in pxg-resign-timestamp.service pxg-resign-timestamp.timer pxg-resign-snapshot.service pxg-resign-snapshot.timer \
+    pxg-verify.service pxg-verify.timer; do
   changed=0
   ensure_file "$here/$unit" "/etc/systemd/system/$unit" 0644
   [ "$changed" = 1 ] && units_changed=1
@@ -137,12 +139,16 @@ else
   systemd_act "systemctl daemon-reload" systemctl daemon-reload
 fi
 if [ "$enable" = 1 ]; then
-  if command -v systemctl >/dev/null 2>&1 && [ "$nosys" = 0 ] \
-      && systemctl is-enabled --quiet pxg-resign-timestamp.timer pxg-resign-snapshot.timer 2>/dev/null \
-      && systemctl is-active --quiet pxg-resign-timestamp.timer pxg-resign-snapshot.timer 2>/dev/null; then
+  # One at a time: given several units, systemctl says yes when any of them is.
+  on=1
+  for timer in $timers; do
+    command -v systemctl >/dev/null 2>&1 && [ "$nosys" = 0 ] && systemctl is-enabled --quiet "$timer" 2>/dev/null \
+      && systemctl is-active --quiet "$timer" 2>/dev/null || on=0
+  done
+  if [ "$on" = 1 ]; then
     have "timers enabled and active"
   else
-    systemd_act "enable and start the two timers" systemctl enable --now pxg-resign-timestamp.timer pxg-resign-snapshot.timer
+    systemd_act "enable and start the three timers" systemctl enable --now $timers
   fi
 else
   echo "note: the timers stay off; pass --enable-timers to start them"
