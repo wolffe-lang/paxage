@@ -1217,7 +1217,7 @@ pub fn measure(out: str, input: Input) -> Measured {
     let to = Target { out: "", previous: lender(out, input.previous) }
     var m = Measured { error: copy s.error, survey: s, tree: tree(to) }
     if m.error == "" && fs_exists(out) { m.error = "immutable-rewrite" }
-    if m.error == "" && input.previous != "" {
+    if m.error == "-" && input.previous != "" {
         let last = fs_lstat("{input.previous}/site-inventory.json") else |_| {
             m.error = "previous-site"
             return m
