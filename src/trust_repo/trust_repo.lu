@@ -1186,7 +1186,7 @@ fn verify_changed(
         }
     }
     for e in new.entries {
-        if fresh["{e.name} {e.package_version} {e.arch}"] else false {
+        if (fresh["{e.name} {e.package_version} {e.arch}"] else false) || e.path != "" {
             (mut out.entries).push(copy e)
         }
     }
