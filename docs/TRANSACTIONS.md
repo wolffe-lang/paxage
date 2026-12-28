@@ -848,7 +848,8 @@ A record that a later client wrote refuses changes with `client-record-version` 
 `/usr/lib/paxage/pxg self-test --expect RELEASE` and `/bin/pxg trial --root /`. The paths and the arguments are fixed. There is
 no shell, no search path, an empty environment and an empty input. No package, repository, option or setting names a program or an argument.
 
-**The helper.** wolf's runtime starts a program with a `fork`, and for that PAX copies all of the caller's memory. `install` holds the
+**The helper.** When a program is to get descriptors of its own, as the new client does, wolf's runtime starts it with a `fork`, and
+for that PAX copies all of the caller's memory. `install` holds the
 manifests of everything that is installed, so there may be no room for a second one. On the running system `install` and `upgrade`, and `rescue` where there is a record, make a helper as their
 first step, before they open anything of the root or take a lock. The helper waits for one order and becomes the new client. Without an
 order it ends with the command, and the command waits for it. When there can be no helper the command goes on, and only starting a client is
