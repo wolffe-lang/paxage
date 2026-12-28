@@ -74,6 +74,8 @@ if [ -d "$stage/x/targets" ]; then
   done
 fi
 
+# The signed list, checked by the same code a client uses, then the two files the host signs itself.
+"$PXG" repo commit --repo "file://$DOCROOT" --add "$targets_file" > /dev/null
 # Then the pages, so that no list is ever there before the pages it names.
 if [ -d "$stage/x/index" ]; then
   mkdir -p "$DOCROOT/index"
@@ -87,8 +89,6 @@ if [ -d "$stage/x/index" ]; then
   done
 fi
 
-# The signed list, checked by the same code a client uses, then the two files the host signs itself.
-"$PXG" repo commit --repo "file://$DOCROOT" --add "$targets_file" > /dev/null
 PXG_SETTINGS_LIB=${PXG_SETTINGS_LIB:-$here/pxg-settings} "$here/pxg-resign" snapshot > /dev/null
 mkdir "$stage/state" "$stage/cache"
 "$PXG" repo verify --repo "file://$DOCROOT" --root "$ROOT_PIN" --state "$stage/state" --cache "$stage/cache" > /dev/null
