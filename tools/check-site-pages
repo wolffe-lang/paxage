@@ -648,18 +648,24 @@ def main():
                 for n in range(count)]
 
     def row_memory(row):
-        # Ten times the site, and less than twice the memory: a page is gone once it is written. Kept pages take ten times as much.
+        # Ten times the site, and less than four times the memory: a page is gone once it is written. Pages that are kept take eight
+        # times as much or more. One reading is not enough: macOS has shown 254 MiB and 666 MiB for sound builds, so what is too high is
+        # read again, twice at most. What is kept is there every time.
         peaks = []
         for count in (3, 30):
             place = work / f'{row}-{count}'
             place.mkdir(mode=0o700)
             bundle(place / 'bundle', wide_site(count, 'x'))
-            p = subprocess.run([sys.executable, '-I', '-c', PEAK, str(probe), str(place / 'bundle'), str(place / 'out')],
-                               capture_output=True, text=True, timeout=600)
-            peaks.append(int(p.stdout) if p.returncode == 0 else -1)
+            runs = []
+            while not runs or len(runs) < 3 and peaks and min(runs) >= 4 * min(peaks[0]):
+                p = subprocess.run([sys.executable, '-I', '-c', PEAK, str(probe), str(place / 'bundle'), str(place / 'out')],
+                                   capture_output=True, text=True, timeout=600)
+                runs.append(int(p.stdout) if p.returncode == 0 else -1)
+                shutil.rmtree(place / 'out', ignore_errors=True)
+            peaks.append(runs)
             shutil.rmtree(place)
         print(f'INFO {row} KiB {peaks}', flush=True)
-        check(min(peaks) > 0 and peaks[1] < 2 * peaks[0], row, repr(peaks))
+        check(min(peaks[0]) > 0 and 0 < min(peaks[1]) < 4 * min(peaks[0]), row, repr(peaks))
 
     def row_large(row):
         # There was a bound of 1 GiB on the whole tree.
