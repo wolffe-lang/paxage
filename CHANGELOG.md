@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `repo verify` and `repo index` need much less memory for a repository with many versions. What checking or showing one version takes is given back at once.
 - A long catalogue of the package site is in parts of at most 250 rows, by the beginning of the name ([Package site](docs/SITE.md)). A new package changes its own part and no other. This holds for sites made from a package index; without one the catalogue stays one page.
 - `repo index --changed-from N` does not read again the payloads and build records that list N named ([Package site](docs/SITE.md)). The status page says so. It does not see an older payload that was altered, so use it only where the daily check of the whole repository runs. No script here uses it.
 - `repo index --previous DIR` takes over the files of an earlier site that have not changed and writes only the others ([Package site](docs/SITE.md)). The result is the same, byte for byte. For that, the pages of a package made from an index no longer carry the time of the check: they link to the status page, which has it.
