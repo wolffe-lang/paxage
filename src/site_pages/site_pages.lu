@@ -1071,7 +1071,7 @@ fn part_page(input: Input, s: Survey, p: Part, to: Target) -> Tree {
         mut page,
         "<p><a href=\"../../packages/index.html\">All parts of the catalogue</a></p>\n",
     )
-    catalogue(mut page, input, s, p.from, p.to, "../../packages/")
+    catalogue(mut page, input, s, p.from, p.to, "../packages/")
     append(mut page, close())
     put(mut t, "catalogue/{p.start}/index.html", page)
     t
