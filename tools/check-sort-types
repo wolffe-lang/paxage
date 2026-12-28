@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""No two types with one name are sorted by the library's generic sort in one program.
+
+The compiler this repository pins makes one sort for all types of the same bare name, whatever module they are from, so the second
+type is read with the layout of the first. The program then crashes or mixes up fields, and nothing warns of it. This check reads
+every comparator handed to sort_by or sorted_by under src/ and refuses two different types of one name. `--self-test` shows it red.
+"""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SORT = re.compile(r'\bsort(?:ed)?_by\((?:mut )?.*,\s*([a-z_0-9]+)\)')
+PLAIN = {'int', 'str', 'bool', 'byte'}
+
+
+def sorted_types(sources):
+    """{bare type name: {where the type is defined: a place that sorts it}}, from {path: text}."""
+    out = {}
+    for path, text in sources.items():
+        used = dict(re.findall(r'^use ([a-z_0-9.]+)(?: as ([a-z_0-9]+))?$', text, re.M))
+        names = {alias or module.split('.')[-1]: module for module, alias in used.items()}
+        for at in SORT.finditer(text):
+            line = text.count('\n', 0, at.start()) + 1
+            made = re.search(rf'^(?:pub )?fn {at[1]}\(\w+: ([\w.]+),', text, re.M)
+            if not made:
+                raise ValueError(f'{path}:{line}: the comparator {at[1]} is not a function of this file with typed parameters')
+            module, _, name = made[1].rpartition('.')
+            if name not in PLAIN:
+                home = names.get(module, module) if module else str(Path(path).parent)
+                out.setdefault(name, {}).setdefault(home, f'{path}:{line}')
+    return out
+
+
+def clashes(sources):
+    return {name: homes for name, homes in sorted_types(sources).items() if len(homes) > 1}
+
+
+def self_test():
+    less = 'fn {0}_less(a: {1}, b: {1}) -> bool {{ a.p < b.p }}\nfn f() {{\n    list.sort_by(mut x, {0}_less)\n}}\n'
+    one, two = 'struct Entry {}\n' + less.format('a', 'Entry'), 'use one as o\n' + less.format('b', 'o.Entry')
+    return (clashes({'src/one/one.lu': one, 'src/two/two.lu': 'struct Entry {}\n' + less.format('b', 'Entry')}).keys() == {'Entry'}
+            and not clashes({'src/one/one.lu': one, 'src/two/two.lu': 'struct Other {}\n' + less.format('b', 'Other')})
+            and sorted_types({'src/two/two.lu': two}) == {'Entry': {'one': 'src/two/two.lu:4'}})
+
+
+def main():
+    if not self_test():
+        print('FAIL sort-types-self-test')
+        return 1
+    sources = {str(p.relative_to(ROOT)): p.read_text() for p in sorted((ROOT / 'src').rglob('*.lu'))}
+    bad = clashes(sources)
+    for name, homes in sorted(bad.items()):
+        print(f'FAIL sort-types-{name} sorted as two types: ' + ', '.join(f'{home} at {at}' for home, at in sorted(homes.items())))
+    if bad:
+        return 1
+    print(f'PASS sort-types names={len(sorted_types(sources))}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
