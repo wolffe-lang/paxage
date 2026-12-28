@@ -140,6 +140,29 @@ SHA-256 of the receipt's bytes. Neither file is signed; both describe one render
 
 `site-inventory.json` lists every other file of the tree with its size and SHA-256, sorted by path bytes.
 
+## Checking only what is new
+
+A site reads every payload of the repository each time, to be sure of what it links to. In a large repository that is
+nearly all the work. `--changed-from N` leaves out what was there before: it compares the list clients are given now with
+list N, as `repo verify --changed-from N` does ([Trust](TRUST.md) T27), and refuses what that refuses.
+
+| | read, and held against its length and SHA-256 |
+|---|---|
+| every page of the index, every manifest, all site data | always |
+| the payload and build record of a version that is new, or marked otherwise, since list N | always |
+| the payload and build record of any other version | not with `--changed-from` |
+
+What the pages say comes from the first row, so they are the same as without the option. Only the status page differs: it
+says that the payloads and build records list N named were not read again.
+
+An older payload that was altered or lost is therefore not seen, and the site links to it. **Use the option only on a
+repository that is checked whole every day** ([Publishing](../publish/README.md), `pxg-verify`): that check reads every
+payload and finds it. Nothing under `publish/` uses the option. N should be the list the last site was made from. An older
+N reads more, and is always safe.
+
+The option needs a list with a package index, and refuses `changed-from N: no-index` otherwise. List N may be without one:
+then every version counts as new.
+
 ## From one site to the next
 
 `--previous DIR` names a finished site that this command made earlier. The new site is the same, byte for byte, as it

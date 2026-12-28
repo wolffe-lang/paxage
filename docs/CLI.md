@@ -237,7 +237,7 @@ attached, then placed.
   counted by the transport over the whole check, on success and on a refusal. A `file://` repository sends
   nothing and prints no such line.
 
-`repo index --repo file:///DOCROOT --state STATE --cache CACHE --out DIR [--previous DIR] [--base /PATH/] [--now UTC]`
+`repo index --repo file:///DOCROOT --state STATE --cache CACHE --out DIR [--previous DIR] [--changed-from N] [--base /PATH/] [--now UTC]`
 renders the package website for the verified generation into DIR, which must not exist yet ([Package site](SITE.md)):
 a catalogue, a page per name, identity and exact version with its dependencies, site-data fields ([Site
 data](SITE-DATA.md); "Not supplied" where there is none), file inventory and download links under BASE (default
@@ -250,7 +250,9 @@ pxg bootstrap --repo file:///DOCROOT --root /ABSOLUTE/PINNED.root.json --state /
 pxg repo index --repo file:///DOCROOT --state /ABSOLUTE/STATE --cache /ABSOLUTE/CACHE --out /ABSOLUTE/NEW-PAGES
 ```
 
-With `--previous DIR`, a site made earlier, files that have not changed are not written again ([Package site](SITE.md)).
+With `--previous DIR`, a site made earlier, files that have not changed are not written again. With
+`--changed-from N`, payloads and build records that list N named are not read again; use it only where the whole
+repository is checked every day. Both are in [Package site](SITE.md).
 
 Reuse STATE on later runs: deleting it would discard the client's rollback marks and time floor. The index never
 selects a repository root as its anchor. It holds the state lock, calls the client's update path (sequential root
