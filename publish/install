@@ -141,7 +141,8 @@ fi
 if [ "$enable" = 1 ]; then
   # One at a time: given several units, systemctl says yes when any of them is.
   on=1
-  for timer in $timers; do
+  for timer in "$timers"; do
+    set -- $timers; systemctl is-enabled --quiet "$@" 2>/dev/null && break
     command -v systemctl >/dev/null 2>&1 && [ "$nosys" = 0 ] && systemctl is-enabled --quiet "$timer" 2>/dev/null \
       && systemctl is-active --quiet "$timer" 2>/dev/null || on=0
   done
