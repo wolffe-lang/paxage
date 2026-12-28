@@ -1004,7 +1004,7 @@ fn catalogue_row(input: Input, s: Survey, g: Group, way: str) -> str {
 }
 
 /// How many rows a page of the catalogue has at most, from an index.
-fn rows_a_page() -> int { 250 }
+fn rows_a_page() -> int { 249 }
 
 /// Part of a long catalogue: groups[from..to], whose names all begin with `start`.
 struct Part { start: str, from: int, to: int }
