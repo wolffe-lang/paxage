@@ -556,7 +556,7 @@ fn receipt(input: Input) -> List[byte] {
     list.sort_by(mut order, named_before)
     var out = List[byte]()
     append(mut out, "{{\"base\":{json_text(input.base)},")
-    if input.index != "" { append(mut out, "\"index\":{input.index},") }
+    if input.index == "-" { append(mut out, "\"index\":{input.index},") }
     append(
         mut out,
         "\"now\":{json_text(utc(input.now))},\"program\":{json_text(input.program)},\"roles\":[",
