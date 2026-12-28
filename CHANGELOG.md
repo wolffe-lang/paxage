@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `repo commit --changed-from N` does not measure again the files list N names ([CLI](docs/CLI.md)). Without it nothing changes. A repository may have any number of roots; the publishing commands looked at 999.
 - `publish/` has a daily check of the whole repository, `pxg-verify`, with a systemd service and timer. It leaves one line, `checked.txt`, that the canary reads ([Publishing](publish/README.md)).
 - `repo verify` also reads the package index, all its versions and their files, and `repo verify --changed-from N` only what list N did not name ([Trust](docs/TRUST.md) T27). A version whose payload was removed no longer makes it fail.
 - `pxg-publish` accepts the pages of a package index in an upload ([Publishing](publish/README.md)). A page that is not named by its own SHA-256 refuses `page-hash`, one that differs from the page already there `page-differs`, before anything is placed.
