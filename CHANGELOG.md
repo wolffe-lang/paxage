@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On an installed system an installed record in parts is read only when its directory `generations/N/parts` belongs to root and nobody else may write to it ([Transactions](docs/TRANSACTIONS.md) X4). Otherwise the command refuses `live-root-state` and says why.
 - `repo verify` and `repo index` need much less memory for a repository with many versions. What checking or showing one version takes is given back at once.
 - A long catalogue of the package site is in parts of at most 250 rows, by the beginning of the name ([Package site](docs/SITE.md)). A new package changes its own part and no other. This holds for sites made from a package index; without one the catalogue stays one page.
 - `repo index --changed-from N` does not read again the payloads and build records that list N named ([Package site](docs/SITE.md)). The status page says so. It does not see an older payload that was altered, so use it only where the daily check of the whole repository runs. No script here uses it.
