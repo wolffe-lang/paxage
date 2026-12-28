@@ -1026,7 +1026,7 @@ fn divide(groups: List[Group], from: int, to: int, n: int, mut out: List[Part]) 
         if j - i > rows_a_page() && groups[i].name != groups[j - 1].name {
             divide(groups, i, j, n + 1, mut out)
         } else {
-            (mut out).push(Part { start: copy start, from: i, to: j })
+            (mut out).push(Part { start: copy start, from: i, to: if j - i > 1 then j - 1 else j })
         }
         i = j
     }
