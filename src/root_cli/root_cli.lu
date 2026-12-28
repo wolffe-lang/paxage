@@ -1721,6 +1721,7 @@ fn client_follows(
     }
     if new.version == "" { return finish_open(o, code, "") }
     let me = client_swap.Owner { uid: 0, gid: 0 }
+    helper = start.helper()
     let done = activation.run(mut helper, c.root, c.fail, me, new, request, features, unmoved)
     if done.line != "" {
         if done.code == 0 { print(done.line) } else { eprint("paxage: {done.line}") }
@@ -2251,7 +2252,7 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
 /// ended well, only when there is a record of a replacement, and never turns a sound start into a refused one: the one
 /// exit it can add is for a client that could not be stopped, or for a lock that somebody else took meanwhile.
 fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
-    var helper = if running_root(opts, place) && client_swap.recorded(opts.root) {
+    var helper = if opts.root == "" && client_swap.recorded(opts.root) {
         start.helper()
     } else {
         start.nobody()
@@ -2288,6 +2289,7 @@ fn rescue_with(
     let done = finish_open(held, 0, "")
     if !next.trial { return done }
     // The new client takes the real locks itself, so they are let go for as long as it runs.
+    helper = start.helper()
     let end = start.trial(mut helper, at, place.wait)
     if end.error == "still-running" {
         eprint(
@@ -2500,7 +2502,7 @@ pub fn run_with(
     if verb == "install" || verb == "remove" || verb == "upgrade" || verb == "autoremove" {
         // Made before anything is opened: what is copied to start a client is this program as it is now.
         let brings = verb == "install" || verb == "upgrade"
-        var helper = if brings && running_root(opts, place) {
+        var helper = if brings && opts.root == "" {
             start.helper()
         } else {
             start.nobody()
