@@ -770,12 +770,13 @@ fn live_list(repo: str) -> index_repo.Listed {
 fn latest_root(repo: str) -> meta.Meta {
     var best = meta.absent("root")
     best.error = "not-found"
-    for v in 1..1000 {
+    var v = 1
+    loop {
         let input = io.read("{repo}/metadata/{v}.root.json", 65536)
-        if input.error != "" { break }
+        if input.error != "" { return best }
         best = meta.parse(input.bytes, "root")
+        v += 1
     }
-    best
 }
 
 fn docroot(o: options.Options) -> str {
@@ -887,7 +888,7 @@ fn place(repo: str, role: str, version: int, bytes: List[byte]) -> str {
 }
 
 /// Place verified metadata into a docroot: roots, targets and snapshots create-only, then the timestamp replaced last.
-/// Every file is checked before the first is written.
+/// Every file is checked before the first is written. With --changed-from N the files list N names are not measured again.
 fn commit(repo: str, o: options.Options, now: int, f: failpoint.Fail) -> str {
     if o.adds.len == 0 { return "commit-empty" }
     var items = List[Item]()
@@ -920,6 +921,13 @@ fn commit(repo: str, o: options.Options, now: int, f: failpoint.Fail) -> str {
         current = copy m
     }
     if current.error != "" { return current.error }
+    let from = options.flag_value(o, "--changed-from")
+    var known = Map[str, str]()
+    if from != "" {
+        let old = published(repo, options.integer(from), current)
+        if old.error != "" { return "changed-from {from}: {old.error}" }
+        for e in old.entries { known[e.path] = "{e.length} {e.digest}" }
+    }
     for role in ["targets", "snapshot"] {
         for i in ordered(items, role) {
             let m = copy items[i].m
@@ -929,7 +937,10 @@ fn commit(repo: str, o: options.Options, now: int, f: failpoint.Fail) -> str {
             if held != "" && held != "same" { return held }
             if role == "targets" {
                 let list = index_repo.read(items[i].bytes)
+                var measures = 0
                 for e in m.entries {
+                    if (known[e.path] else "") == "{e.length} {e.digest}" { continue }
+                    measures += 1
                     let path = "{repo}/targets/{e.digest}.{e.path}"
                     let measured = cache.measure(path, e.length)
                     if measured.error != "" ||
@@ -941,6 +952,9 @@ fn commit(repo: str, o: options.Options, now: int, f: failpoint.Fail) -> str {
                         }
                         return "commit-dangling"
                     }
+                }
+                if from != "" {
+                    print("measured {measures} of {m.entries.len} files in the plain list")
                 }
             } else {
                 let linked = referenced(repo, items, "targets", m.entries[0])
