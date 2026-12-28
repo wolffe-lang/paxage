@@ -37,7 +37,10 @@ failed, the search goes back to the last choice that has a part in the failure: 
 package whose requirement it was, a choice a candidate clashes with, or one that failed
 below for such a reason. Other versions of a choice in between could not help, so this
 skips only choices without a plan, and the plan found is the one that going back a step
-at a time would find. Thus the first complete plan uses latest compatible candidates;
+at a time would find. For the same reason, once something was rejected, it passes over every
+version that a request for exactly one version rules out: when only versions of one package can
+meet that request, no plan has another version of it. So asking for exact versions of many
+installed packages takes about as many steps as there are packages. Thus the first complete plan uses latest compatible candidates;
 this is not a global version-sum optimization or a minimum-download claim. Optional
 edges never create obligations.
 
