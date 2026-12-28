@@ -1804,10 +1804,12 @@ def reserve_of(root):
     return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
 
 
-def kernel_root(r, label, versions):
-    """A synthetic root that installed pax-kernel at versions[0] and upgraded through the rest."""
+def kernel_root(r, label, versions, first=None):
+    """A synthetic root that installed pax-kernel at versions[0] and upgraded through the rest; first(root) in between."""
     r.repo.publish(universe() + [kernel_package(versions[0])])
     root = r.ready(label, 'pax-kernel')
+    if first:
+        first(root)
     for n, v in enumerate(versions[1:], 2):
         r.repo.publish(universe() + [kernel_package(v)])
         ok(pxg('upgrade', '--root', root, '--now', NOW), f'{label}-upgrade-{v}', last=f'upgrade ok generation={n}')
@@ -2050,9 +2052,9 @@ BOOT_STATE = ('pax-boot-state 1\ngeneration 2\ndefault 1-1 {d} /boot/pax-1-1\npr
               'cmdline root=PARTUUID=x rootfstype=ext3 rw\n')
 
 
-def rolled_back(r, label):
+def rolled_back(r, label, first=None):
     """A root at pax-kernel 2-1 whose trial PAX rolled back to 1-1, with the planted measurement of 1-1."""
-    root = kernel_root(r, label, ['1-1', '2-1'])
+    root = kernel_root(r, label, ['1-1', '2-1'], first)
     d = kernel_record_sha(kernel_manifest(r, '1-1'), '1-1')
     f = kernel_record_sha(kernel_manifest(r, '2-1'), '2-1')
     (root / 'var/lib/pax-boot').mkdir(parents=True)
@@ -4094,6 +4096,135 @@ def in_parts(root):
     assert current.count(was) == 1
     (state / 'current').write_text(current.replace(was, hashlib.sha256(head.encode()).hexdigest()))
     return root
+
+
+def parts_of(n):
+    return f'var/lib/paxage/generations/{n}/parts'
+
+
+def wrong_parts(name):
+    """What can be wrong with the directory `name` of a record's parts, and the words for it."""
+    def link(root):
+        (root / name).rename(root / 'var/lib/paxage/aside')
+        os.symlink('../../aside', root / name)
+
+    def file(root):
+        shutil.rmtree(root / name)
+        put(root / name, b'', 0o644)
+    writable, no_directory = 'its group or others may write to it', 'it is missing, a link or no directory'
+    return {
+        'owner': (lambda d: os.chown(d / name, 1, 0), 'it is not owned by root'),
+        'others-write': (lambda d: os.chmod(d / name, 0o757), writable),
+        'group-writes': (lambda d: os.chmod(d / name, 0o775), writable),
+        'link': (link, no_directory),
+        'file': (file, no_directory),
+        'missing': (lambda d: shutil.rmtree(d / name), no_directory),
+    }
+
+
+PARTS_VERBS = {'status': (), 'verify': (), 'install': CHANGES['install'], 'remove': CHANGES['remove'], 'rescue': ()}
+
+
+def parts_refused(root, name, label, why):
+    before = reset_tree(root)
+    for v, args in PARTS_VERBS.items():
+        with Each():
+            untouched(running(v, root, *args), root, before, f'parts-directory-{label}-{v}', 9 if v == 'rescue' else 1,
+                      f'live-root-state {name}: {why}')
+
+
+@row('parts-directory')
+def parts_directory(r):
+    # On an installed system the directory of the record's parts is root's alone, as the one of the manifests is. It is looked at
+    # before a part is read, and every verb says what is wrong with it and writes nothing.
+    if not target_rows('parts-directory'):
+        return
+    lasting(r)
+    base, name = in_parts(bootable(r.ready('parts-directory', 'lone'))), parts_of(1)
+    for label, (change, why) in wrong_parts(name).items():
+        root = r.copy(base, f'parts-directory-{label}')
+        change(root)
+        parts_refused(root, name, label, why)
+    # As it should be, all of them work. A mode that lets fewer read is no fault, and a root that is not a system is not held to this.
+    for label, mode in (('sound', 0o755), ('private', 0o700)):
+        root = r.copy(base, f'parts-directory-{label}')
+        os.chmod(root / name, mode)
+        for v, args in PARTS_VERBS.items():
+            with Each():
+                ok(running(v, root, *args), f'parts-directory-{label}-{v}')
+    root = in_parts(r.ready('parts-directory-plain', 'lone'))
+    os.chmod(root / name, 0o757)
+    ok(pxg('verify', '--root', root), 'parts-directory-plain-root', last='verify ok')
+
+
+@row('parts-directory-disk')
+def parts_directory_disk(r):
+    # The same files in a directory of root's with a good mode, but on a filesystem mounted there.
+    if not target_rows('parts-directory-disk'):
+        return
+    if not can_mount():
+        print('  skipped parts-directory-disk: needs root on Linux with mount(8); the sudo and guest takes run it', flush=True)
+        return
+    lasting(r)
+    root, name = in_parts(bootable(r.ready('parts-directory-disk', 'lone'))), parts_of(1)
+    files = {p.name: p.read_bytes() for p in (root / name).iterdir()}
+    with Mounted(root / name):
+        for file, data in files.items():
+            put(root / name / file, data, 0o644)
+        parts_refused(root, name, 'disk', 'it is on another disk')
+    ok(running('verify', root), 'parts-directory-disk-gone', last='verify ok')
+
+
+@row('parts-directory-before')
+def parts_directory_before(r):
+    # rescue also reads the record of an earlier generation, for the kernel that went away. When the directory of its parts is
+    # wrong it is not read. rescue says so with the reason, and still finishes: the installed state itself is sound.
+    if not target_rows('parts-directory-before'):
+        return
+    lasting(r)
+    name, starting = parts_of(1), f'{ADMITTED} phase=recovering'
+    try:
+        # A kernel change that was cut after its commit. What rescue finishes would keep the outgoing kernel.
+        base = kernel_root(r, 'parts-before-finish', ['1-1'], in_parts)
+        r.repo.publish(universe() + [kernel_package('2-1')])
+        cut_after_commit(base, 'upgrade')
+        bootable(base)
+        with Each():
+            root = r.copy(base, 'parts-before-finish-sound')
+            p = running('rescue', root)
+            check(p.returncode == 0 and p.stdout == 'rescue: finished t2\n' and not p.stderr and len(reserve_of(root)) == 1,
+                  'parts-directory-before-finish-sound', describe(p))
+        for label, (change, why) in wrong_parts(name).items():
+            for how, place, code in (('', LIVE, 10), ('-starting', starting, 0)):
+                with Each():
+                    root = r.copy(base, f'parts-before-finish-{label}{how}')
+                    change(root)
+                    p = running('rescue', root, place=place)
+                    lost = ('paxage: kernel-not-kept: pax-kernel 1-1, replaced by generation 2, was not kept: generation 1 cannot be read '
+                            f'(live-root-state {name}: {why})\n')
+                    check(p.returncode == code and p.stdout == 'rescue: finished t2\n' and p.stderr == lost and reserve_of(root) == [],
+                          f'parts-directory-before-finish-{label}{how}', describe(p))
+                    p = running('rescue', root, place=place)
+                    check(p.returncode == 0 and p.stdout == 'rescue: nothing to do\n' and not p.stderr,
+                          f'parts-directory-before-finish-{label}{how}-again', describe(p))
+        # PAX went back to the kernel of generation 1, and rescue would put its package back.
+        base = recorded(bootable(rolled_back(r, 'parts-before-back', in_parts)))
+        with Each():
+            root = r.copy(base, 'parts-before-back-sound')
+            p = running('rescue', root, place=starting)
+            check(p.returncode == 0 and p.stdout == RECONCILED + '\n', 'parts-directory-before-back-sound', describe(p))
+        for label, (change, why) in wrong_parts(name).items():
+            with Each():
+                root = r.copy(base, f'parts-before-back-{label}')
+                change(root)
+                before = reset_tree(root)
+                p = running('rescue', root, place=starting)
+                said = (f'rescue: kernel not reconciled: no-earlier-manifest (live-root-state {name}: {why}); '
+                        'at the maintenance prompt run: install pax-kernel=1-1\n')
+                check(p.returncode == 0 and p.stdout == said and not p.stderr, f'parts-directory-before-back-{label}', describe(p))
+                check(reset_tree(root) == before, f'parts-directory-before-back-{label}-no-writes')
+    finally:
+        r.repo.publish(universe())
 
 
 @row('client-trial-busy')
