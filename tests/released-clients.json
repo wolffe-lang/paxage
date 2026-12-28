@@ -1,0 +1,28 @@
+[
+  {
+    "version": "0.3.0",
+    "archives": {
+      "aarch64-apple-darwin": {
+        "url": "https://github.com/wolffe-lang/paxage/releases/download/v0.3.0/paxage-0.3.0-aarch64-apple-darwin.tar.gz",
+        "sha256": "bcb6ce71b071963df2c93afb059146103ec9eaa2fb30e9a461282b043b67b988"
+      },
+      "x86_64-unknown-linux-gnu": {
+        "url": "https://github.com/wolffe-lang/paxage/releases/download/v0.3.0/paxage-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+        "sha256": "7a80e3b94fc8b5659f8a8923f110d815d008929e5cbb9e14d553a05688bf87bc"
+      }
+    }
+  },
+  {
+    "version": "0.5.0",
+    "archives": {
+      "aarch64-apple-darwin": {
+        "url": "https://github.com/wolffe-lang/paxage/releases/download/v0.5.0/paxage-0.5.0-aarch64-apple-darwin.tar.gz",
+        "sha256": "3f8f8c3fc507195824739b3d1424e091d12f9f7fd6ddddb58efd0bd6a1f4e77b"
+      },
+      "x86_64-unknown-linux-gnu": {
+        "url": "https://github.com/wolffe-lang/paxage/releases/download/v0.5.0/paxage-0.5.0-x86_64-unknown-linux-gnu.tar.gz",
+        "sha256": "ab909f9e0e528c3e9bbf1a3f1694e985a797c2cccb31f93f7df17711b1a1347b"
+      }
+    }
+  }
+]

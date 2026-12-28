@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""tools/fetch-released-clients without the network: what it takes, and what it refuses."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+TOOL = ROOT / 'tools/fetch-released-clients'
+TARGET = {'Linux': 'x86_64-unknown-linux-gnu', 'Darwin': 'aarch64-apple-darwin'}[platform.system()]
+failed = []
+
+
+def check(good, row, detail=''):
+    print(f'PASS {row}' if good else f'FAIL {row} {detail}', flush=True)
+    if not good:
+        failed.append(row)
+
+
+with tempfile.TemporaryDirectory(prefix='released-clients-') as work:
+    work = Path(work)
+
+    def archive(version, says=None):
+        """A release archive with a program that only knows its version."""
+        name = f'paxage-{version}-{TARGET}'
+        top = work / 'made' / version / name
+        top.mkdir(parents=True)
+        (top / 'paxage').write_text(f'#!/bin/sh\necho "paxage {says or version} test"\n')
+        (top / 'paxage').chmod(0o755)
+        (top / 'pxg').symlink_to('paxage')
+        path = work / 'made' / f'{name}.tar.gz'
+        with tarfile.open(path, 'w:gz') as t:
+            t.add(top, name)
+        return path
+
+    def pin(*rows, target=TARGET):
+        """rows: version, URL, SHA-256."""
+        path = work / 'pins.json'
+        path.write_text(json.dumps([{'version': v, 'archives': {target: {'url': url, 'sha256': sha}}} for v, url, sha in rows]))
+        return path
+
+    def fetch(where, pins):
+        env = {**os.environ, 'PAXAGE_FETCH_RETRY_DELAY': '1', 'PAXAGE_FETCH_RETRY_MAX_TIME': '1'}
+        return subprocess.run([sys.executable, '-I', str(TOOL), str(work / where), '--pins', str(pins)], capture_output=True, text=True, env=env, timeout=60)
+
+    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    a, b = archive('1.0.0'), archive('1.1.0')
+    good = pin(('1.0.0', a.as_uri(), sha(a)), ('1.1.0', b.as_uri(), sha(b)))
+    p = fetch('new', good)
+    listed = (work / 'new/programs').read_text().splitlines() if (work / 'new/programs').exists() else []
+    said = [subprocess.run([x, 'version'], capture_output=True, text=True).stdout.split()[1] for x in listed]
+    check(p.returncode == 0 and said == ['1.0.0', '1.1.0'], 'released-clients-fetched', f'{listed} {p.stderr[-300:]}')
+
+    # What a directory holds already is not fetched, so a sealed record needs no network.
+    held = work / 'held'
+    held.mkdir()
+    for f in (a, b):
+        (held / f.name).write_bytes(f.read_bytes())
+    nowhere = pin(*((v, (work / 'nowhere' / f.name).as_uri(), sha(f)) for v, f in (('1.0.0', a), ('1.1.0', b))))
+    p = fetch('held', nowhere)
+    check(p.returncode == 0 and len((held / 'programs').read_text().splitlines()) == 2, 'released-clients-held', p.stderr[-300:])
+
+    def refused(row, where, pins, word):
+        q = fetch(where, pins)
+        check(q.returncode == 1 and word in q.stderr and not (work / where / 'programs').exists(), row, f'exit={q.returncode} {q.stderr[-300:]}')
+
+    refused('released-clients-other-digest', 'digest', pin(('1.0.0', a.as_uri(), 'a' * 64)), 'REFUSED')
+    refused('released-clients-absent', 'absent', pin(('1.0.0', (work / 'nowhere/x.tar.gz').as_uri(), sha(a))), 'paxage-1.0.0')
+    (work / 'damaged').mkdir()
+    (work / 'damaged' / a.name).write_bytes(a.read_bytes()[:-1] + b'?')
+    refused('released-clients-damaged', 'damaged', pin(('1.0.0', a.as_uri(), sha(a))), 'REFUSED')
+    c = archive('1.2.0', says='1.3.0')
+    refused('released-clients-other-version', 'version', pin(('1.2.0', c.as_uri(), sha(c))), 'says')
+    refused('released-clients-other-system', 'system', pin(('1.0.0', a.as_uri(), sha(a)), target='riscv64-none'), TARGET)
+    refused('released-clients-none', 'none', pin(), 'no client')
+
+pins = json.loads((ROOT / 'tests/released-clients.json').read_text())
+want = {'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin'}
+check(len(pins) >= 2 and all(set(p['archives']) == want and all(len(x['sha256']) == 64 and p['version'] in x['url'] for x in p['archives'].values()) for p in pins),
+      'released-clients-pins', repr(pins)[:300])
+sys.exit(1 if failed else 0)

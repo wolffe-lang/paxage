@@ -46,6 +46,7 @@ step site-pages python3 -I tools/check-site-pages
 step site-pages-producer python3 -I tools/check-site-pages-producer
 step site-pages-signed python3 -I tools/check-site-pages-signed
 step canary python3 -I tools/check-canary --self-test
+step released-clients-tests python3 -I tools/test-released-clients
 step publish-scripts python3 -I tools/check-publish-scripts
 step write-buildinfo python3 -I tools/check-write-buildinfo
 step glibc-floor-tests python3 -I tools/test-glibc-floor
