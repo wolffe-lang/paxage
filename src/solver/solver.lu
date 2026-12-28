@@ -469,7 +469,7 @@ fn settle(s: model.Snapshot, asked: List[int], mut ix: Index) -> Ask {
             }
         }
         if several { continue }
-        if unread >= 0 { return Ask { kind: "package", at: unread, need: nothing().need } }
+        if unread >= 0 { continue }
         if ix.ends[n].at >= 0 { return older(ix, n, ix.ends[n]) }
         if slot < 0 { continue }
         let name = ix.names[s.packages[ix.meets[n][0]].name] else -1
