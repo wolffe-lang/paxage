@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `pxg-publish` accepts the pages of a package index in an upload ([Publishing](publish/README.md)). A page that is not named by its own SHA-256 refuses `page-hash`, one that differs from the page already there `page-differs`, before anything is placed.
 - `install`, `remove`, `upgrade` on a running system, and `resolve` take any number of names. They refused more than 128 ([CLI](docs/CLI.md) C13).
 - Asking for exact versions of many installed packages is planned at once. On a root of 200 packages, 100 of them named with a version, it took 15 seconds, and longer with each name ([Solver](docs/SOLVER.md) S2). Plans and refusals are the same.
 - Read an installed record of any size: more than 256 packages, and a record in parts, for more configuration files than one document holds ([Transactions](docs/TRANSACTIONS.md) X4, #230). Nothing writes one yet, and an install that would pass 256 packages still refuses `installed-packages-limit`. Older clients refuse every command on a root with a larger record, so clients have to read it one release before any of them writes it.
