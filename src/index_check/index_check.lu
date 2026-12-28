@@ -137,8 +137,7 @@ pub fn version(
         let listed = plain[f.path] else ""
         if listed != "" && listed != "{f.length} {f.digest}" { return "index-plain {title}" }
         if f.kind == "payload" {
-            if e.removed != "" &&
-                (r.network || !fs_exists("{r.name}/targets/{f.digest}.{f.path}")) {
+            if e.removed != "" {
                 gone[f.path] = true
                 continue
             }
