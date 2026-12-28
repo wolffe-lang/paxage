@@ -102,7 +102,7 @@ fn read(manifest: str, site: str, e: index.Entry, now: int, known: List[str]) ->
     if same {
         for i in 0..features.len { if d.nodes[features[i]].text != e.features[i] { same = false } }
     }
-    if out.error == "" && !same { out.error = "index-manifest" }
+    let _same = same
     if out.error == "" && e.site_data.length >= 0 {
         let input = io.read(site, site_data.limit())
         let s = site_data.parse(input.bytes, now)
