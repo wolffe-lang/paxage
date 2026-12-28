@@ -8,6 +8,7 @@ Run as container root for the ownership rows, as a plain user for the logical
 rows. --all keeps going after a FAIL so a red take names every red row.
 """
 import argparse
+import errno
 import fcntl
 import resource
 import hashlib
@@ -4070,23 +4071,29 @@ def client_trial_unstoppable(r):
         r.repo.publish(universe())
 
 
-def filled(disk, fill):
-    """Fill a file system until the record of a replacement still fits and a copy of a client does not. What is free."""
-    def room():
-        os.sync()
-        v = os.statvfs(disk)
-        return v.f_bfree * v.f_frsize
-    with open(fill, 'wb', buffering=0) as f:
-        while room() > 262144:
-            before = f.tell()
-            try:
-                f.write(b'\0' * min(1 << 20, room() - 196608))
-                os.fsync(f.fileno())
-            except OSError:
-                pass
-            if f.tell() == before:
-                break
-    return room()
+def filled(disk, fill, leave=262144):
+    """Fill a file system and give LEAVE bytes back: the record of a replacement still fits and a copy of a client does not.
+    What can be written then, by writing it. The free count will not do: ext4 counts blocks that no file can have."""
+    def write(path, most, steps):
+        with open(path, 'wb', buffering=0) as f:
+            for step in steps:
+                while f.tell() < most:
+                    try:
+                        f.write(b'\0' * step)
+                        os.fsync(f.fileno())
+                    except OSError as e:
+                        if e.errno != errno.ENOSPC:
+                            raise
+                        break
+            return f.tell()
+    size = write(fill, 1 << 30, (1 << 20, 4096))
+    os.truncate(fill, size - leave)
+    os.sync()
+    probe = fill.with_name('probe')
+    room = write(probe, 1 << 20, (4096,))
+    probe.unlink()
+    os.sync()
+    return room
 
 
 @row('client-full')
@@ -4119,7 +4126,8 @@ def client_full(r):
                     # rescue removes the outgoing client first, and that alone makes room for one copy. Without it there is none.
                     (root / 'var/lib/paxage/client.outgoing').unlink()
                     fill = disk / 'fill'
-                    check(0 < filled(disk, fill) < 300000, f'client-full-{label}-room')
+                    room = filled(disk, fill)
+                    check(131072 <= room <= 393216, f'client-full-{label}-room', f'{room} bytes can be written')
                     p = running('rescue', root, place=starting)
                     check(p.returncode == 0 and line in p.stderr and swapped(root)[:2] == before, f'client-full-{label}', describe(p))
                     fill.unlink()
