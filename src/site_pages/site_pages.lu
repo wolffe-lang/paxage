@@ -846,8 +846,8 @@ fn objects(input: Input, l: Listed) -> str {
 
 /// The time for the pages of a package: none from an index, so that they stay the same while nothing they show changes.
 fn stamp(input: Input, s: Survey) -> str {
-    if input.index == "" { return copy s.now }
-    ""
+    let _index = copy input.index
+    copy s.now
 }
 
 /// What stands below a version's first line when it has a mark, instead of the install text.
