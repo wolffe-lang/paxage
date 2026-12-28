@@ -1148,6 +1148,94 @@ def site_since(name):
     back()
 
 
+@row('index-site-parts')
+def site_parts(name):
+    # A long catalogue in parts: each name once, no part over 250 rows, and a new package changes its own part only.
+    s = Shelf('site-parts')
+
+    def put(*names):
+        for n in names:
+            entries, files = gi.package(n, '1-1')
+            s.on[n, '1-1'] = entries
+            for path, data in files.items():
+                (s.doc / 'targets' / f'{gi.digest(data)}.{path}').write_bytes(data)
+
+    def parts(out):
+        """{START: the names of its rows}, as they stand on the pages."""
+        found = sorted((out / 'catalogue').glob('*/index.html')) if (out / 'catalogue').is_dir() else []
+        return {f.parent.name: [r[0] for r in pages.first_table(f)[1:]] for f in found}
+
+    def divided(names):
+        """The parts by the contract, made here from its text."""
+        out, todo = {}, [(1, sorted(names, key=str.encode))]
+        while todo:
+            size, some = todo.pop()
+            by = {}
+            for n in some:
+                by.setdefault(n[:size], []).append(n)
+            for start, group in by.items():
+                if len(group) > 250 and len(set(group)) > 1:
+                    todo.append((size + 1, group))
+                else:
+                    out[start] = group
+        return out
+    # 250 rows are one page, as always.
+    few = [f'lib{i:03d}' for i in range(247)] + ['a', 'lib', 'z.9+x']
+    put(*few)
+    s.publish()
+    p, out = site(s, 'one-page')
+    listed = [r[0] for r in pages.first_table(out / 'packages/index.html')[1:]]
+    check(p.returncode == 0 and listed == sorted(few, key=str.encode) and parts(out) == {}, f'{name}-250-in-one-page', ct.describe(p))
+    # One more, and it is in parts.
+    put('m')
+    s.publish()
+    p, out = site(s, 'just-over')
+    check(p.returncode == 0 and parts(out) == divided(few + ['m']) and set(parts(out)) == {'a', 'l', 'm', 'z'}, f'{name}-251', repr(sorted(parts(out))))
+    # Many that share a long beginning, a name that is the beginning of others, and names with every kind of character.
+    more = [f'lib-shared-{i:04d}' for i in range(300)] + ['lib-shared-', 'lib-', 'l', '0ad', 'a+', 'a.b', 'a_b', 'a-b']
+    put(*more)
+    # One name with more slots than a part has rows: it cannot be divided.
+    for i in range(251):
+        entries, files = gi.package('multi', '1-1')
+        text = files['multi-1-1.manifest'].replace(b'slot: "default", license:', f'slot: "s{i}", license:'.encode())
+        entries[0]['key'][3] = f's{i}'
+        entries[0]['value']['files'] = {**entries[0]['value']['files'], 'manifest': {'length': len(text), 'sha256': gi.digest(text)}}
+        s.on['multi', f'slot {i}'] = entries
+        (s.doc / 'targets' / f'{gi.digest(text)}.multi-1-1.manifest').write_bytes(text)
+        for path in 'multi-1-1.payload.tar', 'multi-1-1.buildinfo':
+            (s.doc / 'targets' / f'{gi.digest(files[path])}.{path}').write_bytes(files[path])
+    s.publish()
+    names = few + ['m'] + more + ['multi'] * 251
+    p, first = site(s, 'many')
+    have, want = parts(first), divided(names)
+    check(p.returncode == 0 and have == want, f'{name}-divided', repr(sorted(set(have) ^ set(want))[:6]) + ct.describe(p))
+    rows = [n for start in sorted(have, key=str.encode) for n in have[start]]
+    check(rows == sorted(names, key=str.encode) and {k for k in have if len(have[k]) > 250} == {'mu'}, f'{name}-each-once', f'{len(rows)} {len(names)}')
+    table = pages.first_table(first / 'packages/index.html')
+    check(table == [['Names beginning with', 'First', 'Last', 'Rows']] + [[k, want[k][0], want[k][-1], str(len(want[k]))] for k in sorted(want, key=str.encode)],
+          f'{name}-list-of-parts', repr(table[:3]))
+    tree, wrong = set(pages.tree(first)) if first.exists() else set(), []
+    for path in sorted(x for x in tree if x == 'packages/index.html' or x.startswith('catalogue/')):
+        page = shown(first, path)
+        wrong += [(path, x) for x in page.problems]
+        wrong += [(path, x) for x in page.links if not x.startswith(('/pax/targets/', 'https://')) and pages.resolve(path, x) not in tree]
+        if path != 'packages/index.html':
+            wrong += [] if NOW not in said(page) and len(page.links) > 5 else [(path, 'time')]
+    check(len(tree) > 500 and not wrong, f'{name}-links', repr(wrong[:3]))
+    # What a new package changes.
+    put('libm')
+    s.publish()
+    before = {x: (first / x).read_bytes() for x in tree if x.startswith('catalogue/')}
+    p, out = site(s, 'added')
+    after = {x: (out / x).read_bytes() for x in pages.tree(out) if x.startswith('catalogue/')} if out.exists() else {}
+    changed = {x for x in {**before, **after} if before.get(x) != after.get(x)}
+    check(p.returncode == 0 and changed == {'catalogue/libm/index.html'}, f'{name}-added', repr(sorted(changed)[:5]))
+    # Without an index the catalogue is one page, however long. (252 packages are nearly all that a plain list can name.)
+    s.publish(plain=[*few, 'm', 'libm'], index=False)
+    p, out = site(s, 'plain')
+    check(p.returncode == 0 and len(pages.first_table(out / 'packages/index.html')) == 253 and parts(out) == {}, f'{name}-plain-list', ct.describe(p))
+
+
 @row('index-site-many')
 def site_many(name):
     # Ten times the versions of as many names. What a version needs in memory is bounded; its pages are not kept.
