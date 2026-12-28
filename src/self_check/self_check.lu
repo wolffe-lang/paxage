@@ -6,6 +6,8 @@
 use client_record
 use database as db
 use intent
+use package_index as index
+use trust_json as json
 use trust_metadata as meta
 use trust_package as package
 use version
@@ -27,6 +29,8 @@ pub struct Known {
     pointer: str,
     intent: str,
     record: str,
+    top: str,
+    page: str,
 }
 
 const ZEROS: str = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -48,6 +52,8 @@ pub fn known() -> Known {
         pointer: "current {{ schema: 1, features: [], generation: 1, database: \"{ABC}\", transaction: \"t1\" }}\n",
         intent: "paxage-intent\t1\ntransaction\tt1\nfrom\t0\nto\t1\ndatabase\t{ABC}\nops\t0\nend\t02f77a5b0e0b04bc7993bd7c7c22909c6d88ed52216e2dd3a755912924d24a51\n",
         record: "paxage-client 1\nactive 0.6.0 {ABC}\ntrial 0.6.1-1 {ZEROS}\nattempt 1\nfailed -\n",
+        top: "{{\"index\":{{\"format\":1,\"height\":1,\"root\":{{\"length\":433,\"sha256\":\"5682ce65d7a3296f1709b78fe0b4d7f1836cd3cde3d048392ea58c8e969932ce\"}},\"versions\":1}}}}",
+        page: "{{\"entries\":[{{\"key\":[\"package\",\"known\",\"x86_64\",\"default\",\"1-1\"],\"value\":{{\"features\":[],\"files\":{{\"buildinfo\":{{\"length\":3,\"sha256\":\"{ABC}\"}},\"manifest\":{{\"length\":3,\"sha256\":\"{ABC}\"}},\"payload\":{{\"length\":3,\"sha256\":\"{ABC}\"}}}},\"schema\":1}}}}],\"format\":1,\"height\":1}}",
     }
 }
 
@@ -122,9 +128,32 @@ fn record_ok(k: Known) -> bool {
     client_record.parse("paxage-client 2\n".bytes()).error == "client-record-version"
 }
 
+/// What a walk for the known package's versions ends with, over a list's index field and its only page: the version, or
+/// the refusal.
+fn walked(top: str, page: str) -> str {
+    let said = top.bytes()
+    let d = json.parse(said)
+    if d.error != "" { return d.error }
+    let t = index.top(d, 0)
+    if t.error != "" { return t.error }
+    var w = index.start(t, ["package", "known"], true)
+    if index.wants(w) != t.root.sha256 { return "no page" }
+    let bytes = page.bytes()
+    index.give(mut w, bytes)
+    if index.error(w) != "" { return index.error(w) }
+    if w.entries.len == 1 { w.entries[0].key[4] } else { "no entry" }
+}
+
+/// The known index of one version is read, and refused with a byte of its page changed or in a later format.
+fn index_ok(k: Known) -> bool {
+    walked(k.top, k.page) == "1-1" &&
+        walked(k.top, text.replace(k.page, "1-1", "1-2")) == "index-hash" &&
+        walked(text.replace(k.top, "\"format\":1", "\"format\":2"), k.page) == "index-later"
+}
+
 /// The names of the checks, in the order they are made.
 pub fn names() -> List[str] {
-    ["sha256", "ed25519", "manifest", "metadata", "database", "intent", "client-record"]
+    ["sha256", "ed25519", "manifest", "metadata", "database", "intent", "client-record", "index"]
 }
 
 /// The checks that fail over these inputs, by name.
@@ -137,6 +166,7 @@ pub fn failures(k: Known) -> List[str] {
         database_ok(k),
         intent_ok(k),
         record_ok(k),
+        index_ok(k),
     ]
     let all = names()
     var out = List[str]()
@@ -154,6 +184,7 @@ pub fn reads() -> List[str] {
     (mut out).push("reads database 1")
     (mut out).push("reads intent 1")
     (mut out).push("reads client-record 1")
+    (mut out).push("reads index 1")
     out
 }
 
