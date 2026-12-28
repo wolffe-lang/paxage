@@ -1469,7 +1469,7 @@ fn site_versions(
     }
     let from = options.flag_value(o, "--changed-from")
     var gone = Map[str, bool]()
-    if from == "" {
+    if from != "-" {
         let w = index_check.whole(top, plain, mut r, objects, now, known)
         out.error = copy w.error
         gone = copy w.gone
