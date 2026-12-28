@@ -15,7 +15,7 @@ that carries PAX's update lock, as in target_lock.py.
     exit, crash, hang   a signed client whose trial ends with 3, by a trap or never: login is reached with the old one
     bad-client    bin/pxg is overwritten on the stopped disk: put back from the recovery copy before login
     bad-recovery  the recovery copy is overwritten: no login, and nothing changes
-    time          only when named: how long after `rescue` the client's line comes with 3, 100 and 255 packages installed
+    time          only when named: how long after `rescue` the client's line comes with 3, 100 and 254 packages installed
 
 Every row reads the console and then the stopped disk; the disk decides.
 """
@@ -49,8 +49,10 @@ MADE = {'new': ('0.9.1', ''), 'older': ('0.9.0', ''),
         'hang': ('0.9.2', '    while opts.root == "/" { time_sleep_ms(1000) }\n')}
 WHY = {'exit': 'exit-3', 'crash': 'exit-134', 'hang': 'time'}
 CASES = ('self', 'restart', 'indexed', *WHY, 'bad-client', 'bad-recovery')
-# Packages installed before the new client, files in each, MiB of the root partition, and its inodes. A root holds 256 packages.
-SIZES = ((3, 10, 96, ()), (100, 100, 192, ('-N', '20000')), (255, 200, 640, ('-N', '80000')))
+# Packages installed before the new client, files in each, MiB of the root partition, its inodes, and the guest's memory. A root holds
+# 256 packages, and one publish takes as many. An install needs some 50 KiB for each installed file, and PAX copies all of it to start
+# another program.
+SIZES = ((3, 10, 96, (), 768), (100, 100, 192, ('-N', '20000'), 2048), (254, 200, 640, ('-N', '80000'), 8192))
 STARTS = 5
 IDLE, ENTERED, LOGIN = 'rescue: nothing to do', 'init: package recovery complete', 'pax login:'
 failed = 0
@@ -190,6 +192,7 @@ class System:
 
     def __init__(self, o, k, site, name, fs, leg):
         self.o, self.k, self.fs, self.leg, self.n = o, k, fs, leg, 0
+        self.memory, self.patience = 768, 300
         self.tag, self.top = f'{fs}-{leg} {name}', o.out / f'{name}-{fs}-{leg}'
         self.top.mkdir()
         self.password, self.img, self.waited = secrets.token_hex(16), self.top / 'a.img', None
@@ -234,7 +237,7 @@ class System:
         # Each start is ten minutes after the one before: the client refuses a clock that is behind what it has seen.
         minutes = 60 + 10 * self.n
         need(minutes < 1440, 'more starts than the day has room for')
-        with H['machine'](out, 'install', self.port, more=list(more), time=f'T{minutes // 60:02}:{minutes % 60:02}:00'):
+        with H['machine'](out, 'install', self.port, more=[*more, '-m', f'{self.memory}M'], time=f'T{minutes // 60:02}:{minutes % 60:02}:00'):
             con = self.k.rows.Console(out, out / 'boot.iso', None if more else self.img)
         try:
             answer = session(con)
@@ -255,7 +258,7 @@ class System:
         """A start without maintenance, to login or to the rescue prompt: what it said, and how long after `rescue` the
         client's line came, which is at least the trial."""
         def session(con):
-            need(con.wait(G['LOGIN'] + '|' + G['RESCUE'], 240), 'no login and no rescue prompt')
+            need(con.wait(G['LOGIN'] + '|' + G['RESCUE'], self.patience), 'no login and no rescue prompt')
         return told(self.timed(session, False)[1])
 
     def timed(self, session, maintenance=True):
@@ -277,13 +280,13 @@ class System:
         return self.start(inner, maintenance)
 
     def enter(self, con):
-        need(con.wait('Maintenance root password: ', 240), 'no maintenance authentication')
+        need(con.wait('Maintenance root password: ', self.patience), 'no maintenance authentication')
         con.type(self.password)
         need(con.wait(G['MAINT'], 60), 'authentication did not open maintenance')
 
     def ask(self, con, row, line, code, *words, absent=()):
         """A command at the maintenance prompt: its exit, and lines that must be there whole or, ending in …, by their start."""
-        got, lines = G['command'](con, line, timeout=300)
+        got, lines = G['command'](con, line, timeout=self.patience)
         lines = [x.rstrip() for x in lines]
         missing = [w for w in words if not any(x.startswith(w[:-1]) if w.endswith('…') else x == w for x in lines)]
         extra = [x for x in lines if any(x.startswith(a) for a in absent)]
@@ -546,14 +549,14 @@ def site_of(k, case, work):
 def measure(o, k):
     """The time case, on the first file system and firmware alone."""
     fs, leg = o.fs.split(',')[0], o.leg.split(',')[0]
-    for count, files, mib, inodes in SIZES:
+    for count, files, mib, inodes, memory in SIZES:
         s, work = None, o.out / f'site-time-{count}'
         sized(k, mib, inodes)
         try:
             paper = k.ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, FX['PAPER'])})
             site = many(k.ct, work, [paper, k.clients.package(k.ct, 'new')], count, files)
             s = System(o, k, site, f'time-{count}', fs, leg)
-            s.generation = site.generation
+            s.generation, s.memory, s.patience = site.generation, memory, 800
             timed(s, count)
         except (OSError, ValueError, SystemExit, subprocess.SubprocessError) as e:
             say(f'{fs}-{leg} time-{count} setup', False, f'{type(e).__name__} {e}')
