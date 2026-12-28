@@ -161,6 +161,22 @@ so only the lock its `paxfat` still holds keeps the client out; `killed-unmarked
 lock. `loop` starts both together many times, each first in turn and with a growing lead. After each guest the host checks both partitions. In a rescue session the
 disk is mounted by PAX's `pax-rescue mount`.
 
+## The client replaces itself
+
+`tests/live/self_upgrade.py` installs the package `pxg` in a PAX guest and lets PAX's own init start the recovery copy, which
+holds the trial. The client in place is the shipped static one. The newer ones are built in the run from the same source tree:
+one line gives another release, and three of them end their trial with an exit, a trap or not at all. The guest reaches the
+official address with test keys, as in `https.py`, on a partitioned disk with PAX's update lock, as in `target_lock.py`:
+
+```sh
+python3 -I tests/live/self_upgrade.py --stick "$STICK" --pax "$PAX" --bin "$BIN" --elf "$ELF" --out "$OUT"
+```
+
+It needs a loopback-only container, KVM, OpenSSL 3, the toolchain in `.wolf-bin`, and what `target_lock.py` needs. After each start
+the disk is read with its journal replayed: both copies of the client by their digests, the record of the replacement, and what
+is left over. `--case`, `--fs` and `--leg` select rows. `FOUND` lines say how long after `rescue` the client's line came. That
+is measured, not judged.
+
 ## Public-site rows
 
 `tests/live/public.py` runs against the public package site with the image's
