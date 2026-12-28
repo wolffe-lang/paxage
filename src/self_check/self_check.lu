@@ -236,11 +236,13 @@ pub fn reads() -> List[str] {
 }
 
 /// What a new client has to read to work on this root: every format this one reads, the update lock's two only where the
-/// lock is, and of the manifest features those that an installed package has.
+/// lock is, and of the manifest features those that an installed package has. Not `reads index 1`: a client that knows no
+/// index works from the plain list of the same repository (TRUST T22), so an older one may come back. That holds for this
+/// format alone. A client that reads an earlier index and meets a later one can do nothing but upgrade itself.
 pub fn needed(marked: bool, features: List[str]) -> List[str] {
     var out = List[str]()
     for line in reads() {
-        if text.starts_with(line, "reads feature ") { continue }
+        if text.starts_with(line, "reads feature ") || line == "reads index 1" { continue }
         let lock = line == "reads target-lock 1" || line == "reads package-state 1"
         if lock && !marked { continue }
         (mut out).push(line)
