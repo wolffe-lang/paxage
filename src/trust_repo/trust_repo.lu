@@ -1519,10 +1519,12 @@ fn site_tree(
         now,
         program: program(),
         room: -1,
+        previous: options.flag_value(o, "--previous"),
     }
     let site = site_pages.publish(options.flag_value(o, "--out"), input)
     if site.error != "" { return copy site.error }
     print("pages {site.files}")
+    if input.previous != "" { print("kept {site.kept} of {site.files}") }
     ""
 }
 
