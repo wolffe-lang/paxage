@@ -1281,6 +1281,15 @@ fn generation_db(c: Ctx, n: int) -> db.Db {
     out
 }
 
+/// Whether a record was not read because of the directory its parts are in.
+fn refused_parts(error: str) -> bool { text.starts_with(error, "live-root-state ") }
+
+/// Why the parts of generation n's record are not read, or "" when nothing is wrong with their directory.
+pub fn parts_refused(c: Ctx, n: int) -> str {
+    let error = generation_db(c, n).error
+    if refused_parts(error) { error } else { "" }
+}
+
 /// Generation n's installed pax-kernel, or a package with no name.
 pub fn kernel_in(c: Ctx, n: int) -> Pkg {
     var none = decode(List[byte](), "")
@@ -1380,13 +1389,14 @@ fn outgoing_kernel(c: Ctx, t: str, n: int) -> Outgoing {
     if recorded && gone == "" { return out }
     let before = generation_db(c, n - 1)
     let after = generation_db(c, n)
+    let unread = if refused_parts(before.error) then " ({before.error})" else ""
     let had = db.find(before, "pax-kernel")
     let has = db.find(after, "pax-kernel")
     if before.error != "" {
         if recorded {
-            out.lost = "pax-kernel {kernel_version(gone)}, replaced by generation {n}, was not kept: generation {n - 1} cannot be read"
+            out.lost = "pax-kernel {kernel_version(gone)}, replaced by generation {n}, was not kept: generation {n - 1} cannot be read{unread}"
         } else if has >= 0 {
-            out.lost = "if generation {n} replaced a pax-kernel, it was not kept: generation {n - 1} and the record of {t} cannot be read"
+            out.lost = "if generation {n} replaced a pax-kernel, it was not kept: generation {n - 1} and the record of {t} cannot be read{unread}"
         }
         return out
     }
