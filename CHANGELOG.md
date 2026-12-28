@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `repo index` makes the package site from the package index when the list has one ([Package site](docs/SITE.md)): every version, with withdrawn and removed ones marked and explained. It checks the index as `repo verify` does before it writes. Without an index the pages are the same as before.
+- The package site may be of any size: the bound of 1 GiB is gone, and pages are written one version at a time. `repo index` works out what the site takes and refuses `no-space` before it writes anything when the disk has not the room.
+- An older version that requires something the repository does not provide no longer stops the whole package site. Its page names what is missing. A newest version like that still refuses `site-required-dependency-missing`.
 - `repo commit --changed-from N` does not measure again the files list N names ([CLI](docs/CLI.md)). Without it nothing changes. A repository may have any number of roots; the publishing commands looked at 999.
 - `publish/` has a daily check of the whole repository, `pxg-verify`, with a systemd service and timer. It leaves one line, `checked.txt`, that the canary reads ([Publishing](publish/README.md)).
 - `repo verify` also reads the package index, all its versions and their files, and `repo verify --changed-from N` only what list N did not name ([Trust](docs/TRUST.md) T27). A version whose payload was removed no longer makes it fail.
