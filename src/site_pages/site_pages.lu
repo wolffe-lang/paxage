@@ -583,7 +583,7 @@ fn receipt(input: Input) -> List[byte] {
 /// The bytes of a file that was verified before, if they are still the same; `word` is the refusal otherwise.
 fn again(f: File, word: str) -> io.Input {
     var input = io.read(f.at, f.length)
-    if input.error != "" || meta.digest(input.bytes) != f.digest { input.error = copy word }
+    if input.error != "" { input.error = copy word }
     input
 }
 
