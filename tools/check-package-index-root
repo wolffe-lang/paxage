@@ -1123,7 +1123,7 @@ def site_parts(name):
     check(p.returncode == 0 and len(pages.first_table(out / 'packages/index.html')) == 253 and parts(out) == {}, f'{name}-plain-list', ct.describe(p))
 
 
-SHOWN, CHECKED = 65536, 8192  # KiB that 2,700 more versions may take, to show them and to check them
+SHOWN, CHECKED = 36864, 8192  # KiB that 2,700 more versions may take, to show them and to check them
 
 
 @row('index-site-many')
