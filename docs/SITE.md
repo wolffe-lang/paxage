@@ -43,7 +43,8 @@ packages rendered 201 files and 450,787 bytes in 1.8 s at a peak of 62 MB.
 | Path | Page |
 |---|---|
 | `index.html` | start page: counts, the signed role versions, links |
-| `packages/index.html` | catalogue, one row per name, architecture and slot |
+| `packages/index.html` | catalogue, one row per name, architecture and slot; or the list of its parts, when it is long |
+| `catalogue/START/index.html` | one part of a long catalogue: the names that begin with START |
 | `packages/NAME/index.html` | the architecture and slot choices for one name |
 | `packages/NAME/ARCH/SLOT/index.html` | every listed version of that identity, newest first, with its label |
 | `packages/NAME/ARCH/SLOT/versions/v-TOKEN/index.html` | one exact version |
@@ -120,7 +121,7 @@ the same but for this:
   follows the number of packages, not that of all their versions.
 - **Providers.** Any version in the index counts as a provider, whatever its label, when it is decided whether a required
   dependency is missing. A version with a label is not the current one, so it does not refuse the site.
-- **The time** the site was checked is not on the pages under `packages/NAME/`. They link to the status page, which has
+- **The time** the site was checked is not on the pages under `packages/NAME/` and `catalogue/`. They link to the status page, which has
   it. So such a page stays the same, byte for byte, until something it shows changes.
 - **Counts.** The start and status pages also say how many versions are withdrawn, removed, or need a later pxg, where
   there are any.
@@ -139,6 +140,23 @@ version, expiry, SHA-256, length), every target the signed targets list names (p
 SHA-256 of the receipt's bytes. Neither file is signed; both describe one rendering.
 
 `site-inventory.json` lists every other file of the tree with its size and SHA-256, sorted by path bytes.
+
+### A long catalogue
+
+From a package index, a catalogue of more than 250 rows is cut into parts by the beginning of the name. `packages/index.html`
+then lists the parts, each with its first name, its last name and its number of rows.
+
+- Names are first divided by their first character. A division with more than 250 rows is divided again by one more
+  character, and so on. So a part has at most 250 rows, and an exception only when one single name has more
+  architectures and slots than that.
+- A name that is as long as the division, `lib` beside `liba` and `libz`, is a part of its own.
+- START is the beginning that the names of a part share. It has only characters that a name may have, so it is a safe path
+  segment. The parts lie outside `packages/`, where every directory is the name of a package.
+- The rows are in the same order as before, each name is in exactly one part, and a part has the same columns.
+
+A part is cut by its names alone, not by its place among the others. A new package therefore changes the part it belongs to
+and the list of parts, and no other; numbered pages would all move. When a part grows past 250 rows it is divided, and its
+page is replaced by those of the new parts.
 
 ## Checking only what is new
 
