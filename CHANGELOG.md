@@ -42,7 +42,7 @@
 - `--budget N` sets how long install and upgrade may search, and a search that is stopped says so ([CLI](docs/CLI.md) C13).
 - The package site shows any number of packages; it refused the 65th with `site-package-limit`.
 - An install, upgrade or removal no longer needs memory that grows with the square of the number of configuration files on the root (#233). With 1,500 of them installed, installing one more small package took about 1,000 MB. The installed record is the same, byte for byte.
-- Test in PAX guests that the client replaces itself (`tests/live/self_upgrade.py`): accepted after a retry or a restart, from a plain list and from a package index, back to an older version by name, and refused when its trial exits, crashes or hangs. A damaged client or recovery copy is read from the stopped disk. `tests/live/self_cut.py` cuts the power at every flush of the disk while the client is replaced. The rows need a Linux host with KVM and are not part of the hosted gate.
+- Test in PAX guests that the client replaces itself (`tests/live/self_upgrade.py`): accepted after a retry or a restart, from a plain list and from a package index, back to an older version by name, and refused when its trial exits, crashes, hangs or kills its own process group. Ctrl-C during a trial changes nothing. A damaged client or recovery copy is read from the stopped disk. `tests/live/self_cut.py` cuts the power at every flush of the disk while the client is replaced. The rows need a Linux host with KVM and are not part of the hosted gate.
 
 ## 0.5.1 — 2026-12-27
 
