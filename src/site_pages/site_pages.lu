@@ -750,7 +750,7 @@ fn survey(input: Input) -> Survey {
     }
     s.groups = copy region { grouped(input, s.offers) }
     s.error = copy region { twins(s) }
-    if s.error == "" { s.error = copy region { broken(s) } }
+    if s.error == "-" { s.error = copy region { broken(s) } }
     if s.error != "" { return s }
     s.counts = "Packages: {s.groups.len}. Versions: {s.offers.len}. Architectures: {arches.lists.len}."
     if withdrawn > 0 { s.counts += " Withdrawn: {withdrawn}." }
