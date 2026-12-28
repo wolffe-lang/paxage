@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Puts released clients from before the package index into a directory, for the rows that need them.
+
+    fetch-released-clients DIR [--pins FILE]
+
+tests/released-clients.json names each release's archive by URL and SHA-256. An archive that DIR holds already is not
+fetched, so a directory can be filled beforehand where there is no network. Nothing is unpacked before its digest is
+right, and each program must say the version it is pinned as. DIR/programs then lists them, the oldest first.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def refuse(why):
+    sys.exit(f'fetch-released-clients: {why}')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('dir', type=Path)
+    p.add_argument('--pins', type=Path, default=ROOT / 'tests/released-clients.json')
+    a = p.parse_args()
+    machine = platform.machine().replace('arm64', 'aarch64')
+    target = f'{machine}-' + {'Linux': 'unknown-linux-gnu', 'Darwin': 'apple-darwin'}.get(platform.system(), platform.system())
+    a.dir.mkdir(parents=True, exist_ok=True)
+    where = a.dir.resolve()
+    (where / 'programs').unlink(missing_ok=True)
+    pins = json.loads(a.pins.read_text())
+    if not pins:
+        refuse(f'no client is named in {a.pins}')
+    programs = []
+    for pin in pins:
+        version, name = pin['version'], f'paxage-{pin["version"]}-{target}'
+        if target not in pin['archives']:
+            refuse(f'{version} has no archive for {target}')
+        want = pin['archives'][target]
+        archive = where / f'{name}.tar.gz'
+        if not archive.exists():
+            part = where / f'{name}.part'
+            shell = '. "$1"; fetch_release "$2" "$3"'
+            if subprocess.run(['sh', '-c', shell, 'sh', str(ROOT / 'tools/lib-fetch.sh'), want['url'], str(part)]).returncode:
+                refuse(f'{name} was not fetched')
+            part.rename(archive)
+        have = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if have != want['sha256']:
+            refuse(f'REFUSED: {archive.name} has sha256 {have}, the pin wants {want["sha256"]}')
+        shutil.rmtree(where / name, ignore_errors=True)
+        subprocess.run(['tar', '-xzf', str(archive), '-C', str(where)], check=True)
+        program = where / name / 'pxg'
+        said = subprocess.run([str(program), 'version'], capture_output=True, text=True).stdout.split()
+        if said[:2] != ['paxage', version]:
+            refuse(f'{program} says {" ".join(said[:2])!r}, not {version}')
+        print(f'fetch-released-clients: {version} sha256 {have} OK', flush=True)
+        programs.append(program)
+    (where / 'programs').write_text(''.join(f'{x}\n' for x in programs))
+
+
+if __name__ == '__main__':
+    main()
