@@ -7,6 +7,7 @@
 #   * PAXAGE_CONTAINER_ENGINE + PAXAGE_TRANSACTION_IMAGE: a rootless container's
 #     root, with a copy of this tree on the same journalled filesystem (a bind
 #     mount, never the container's overlay) and a tmpfs for the unqualified row.
+# The other arguments go to the rows, except in the container, which has only this tree.
 # --available exits 0 when a route exists, 1 otherwise, and writes nothing.
 set -eu
 cd "$(dirname "$0")/.."
@@ -23,11 +24,11 @@ if [ "${1:-}" = --available ]; then [ "$route" != none ]; exit $?; fi
 echo "transactions-privileged: route=$route"
 case $route in
   root)
-    exec python3 -I tools/check-transactions ;;
+    exec python3 -I tools/check-transactions "$@" ;;
   sudo)
     shm=$(mktemp -d /dev/shm/paxage-unqualified.XXXXXX)
     trap 'sudo -n rm -rf "$shm" "$ROOT/target/transactions"' EXIT
-    sudo -n env PATH="$PATH" PAXAGE_UNQUALIFIED_ROOT="$shm" python3 -I tools/check-transactions
+    sudo -n env PATH="$PATH" PAXAGE_UNQUALIFIED_ROOT="$shm" python3 -I tools/check-transactions "$@"
     exit $? ;;
   container)
     scratch=$ROOT/target/privileged
