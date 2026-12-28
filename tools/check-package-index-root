@@ -691,6 +691,190 @@ def many_names(name):
     check(p.returncode == 0 and not installed(root) and not left, f'{name}-removed', f'{left[:3]} ' + ct.describe(p))
 
 
+def verify(s, label, *args, url=None):
+    """`repo verify` with a state and a cache of its own."""
+    work = WORK / f'verify-{s.name}-{label}'
+    work.mkdir()
+    return pxg('repo', 'verify', '--repo', url or s.doc.as_uri(), '--root', s.site.root, '--state', work / 'state', '--cache',
+               work / 'cache', '--now', NOW, *args)
+
+
+def spoiled(path, how):
+    """Damages a file, and gives back what puts it right."""
+    kept = path.read_bytes()
+    if how == 'missing':
+        path.unlink()
+    else:
+        path.write_bytes(kept[:-1] if how == 'cut' else kept[:-1] + bytes([kept[-1] ^ 1]))
+    return lambda: path.write_bytes(kept)
+
+
+WORDS = {'missing': 'target-file', 'cut': 'target-length', 'altered': 'target-hash'}
+
+
+@row('index-verify')
+def verify_whole(name):
+    # Everything is read: the pages, every file of every version, and what the index says of each.
+    s = Shelf('verify')
+    s.put(*[ct.simple(f'p{i:02d}', f'{v}-1') for i in range(30) for v in (1, 2)], ct.simple('old'),
+          ct.Package('cap', '1-1', ct.simple('cap').files, provides=[('letter', '1-1')], replaces=[ct.dep('gone')]))
+    s.put(ct.simple('later'), needs=['of-tomorrow'])
+    s.publish(plain=('old',))
+    pages = len(set(gi.reachable(s.tree())))
+    want = [f'verified index versions 63 pages {pages}', 'verified targets 3', 'repo verify ok']
+    p = verify(s, 'ok')
+    check(p.returncode == 0 and [x for x in p.stdout.splitlines() if x in want] == want and pages > 2, f'{name}-ok', f'{pages} {ct.describe(p)}')
+    with Served(s.doc) as http_:
+        p, asked = http_.during(lambda: verify(s, 'http', url=http_.url))
+        check(p.returncode == 0 and all(x in p.stdout.splitlines() for x in want) and
+              len({x for x in asked if x.startswith('index/')}) == pages and len({x for x in asked if x.startswith('targets/')}) == 189,
+              f'{name}-http', ct.describe(p))
+        back = spoiled(s.file('p07', '2-1', 'payload'), 'altered')
+        refused(verify(s, 'http-altered', url=http_.url), f'{name}-http-altered', 1, 'paxage: target-hash p07 2-1\n')
+        back()
+    for kind in SUFFIX:
+        for how, word in WORDS.items():
+            back = spoiled(s.file('p07', '2-1', kind), how)
+            refused(verify(s, f'{kind}-{how}'), f'{name}-{kind}-{how}', 1, f'paxage: {word} p07 2-1\n')
+            back()
+    leaf = sorted(set(gi.reachable(s.tree())) - {s.tree().index['root']['sha256']})[0]
+    for how, word in (('missing', 'index-missing'), ('altered', 'index-hash')):
+        back = spoiled(s.doc / 'index' / leaf, how)
+        refused(verify(s, f'page-{how}'), f'{name}-page-{how}', 1, f'paxage: {word}\n')
+        back()
+
+    # Lists that are signed and say something that is not so.
+    def says(case, want, change, back, edit=None):
+        change()
+        s.publish(plain=('old',), edit=edit)
+        refused(verify(s, case), f'{name}-{case}', 1, f'paxage: {want}\n')
+        back()
+
+    def nothing():
+        pass
+    cap = s.on['cap', '1-1']
+    for n, case in ((1, 'provides'), (2, 'replaces')):
+        says(f'without-{case}', 'index-manifest cap 1-1', lambda n=n: s.on.update({('cap', '1-1'): cap[:n] + cap[n + 1:]}),
+             lambda: s.on.update({('cap', '1-1'): cap}))
+    says('features', 'index-manifest p03 1-1', lambda: s.mark('p03', '1-1', features=['index']), lambda: s.mark('p03', '1-1', features=[]))
+    says('schema', 'index-manifest p03 1-1', lambda: s.mark('p03', '1-1', schema=2), lambda: s.mark('p03', '1-1', schema=1))
+    says('later-feature', 'index-manifest later 1-1', lambda: s.mark('later', '1-1', features=[]),
+         lambda: s.mark('later', '1-1', features=['of-tomorrow']))
+    key = s.on['p04', '1-1'][0]['key']
+    says('slot', 'target-identity p04 1-1', lambda: key.__setitem__(3, 'other'), lambda: key.__setitem__(3, 'default'))
+
+    def ghost(body):
+        for suffix in SUFFIX.values():
+            entry = body['targets'][f'old-1-1.{suffix}']
+            body['targets'][f'ghost-1-1.{suffix}'] = {**entry, 'custom': {**entry['custom'], 'name': 'ghost'}}
+
+    def other(body):
+        body['targets']['old-1-1.payload.tar'] = {**body['targets']['old-1-1.payload.tar'], 'length': 7}
+    says('plain-not-in-index', 'index-plain ghost 1-1', nothing, nothing, ghost)
+    says('plain-differs', 'index-plain old 1-1', nothing, nothing, other)
+
+    # A site-data file is held against the manifest it describes.
+    entry = s.on['p06', '1-1'][0]['value']
+    files = entry['files']
+    for case, want, change in (('ok', '', {}), ('other-name', 'site-data-identity p06 1-1', {'name': 'p07'}),
+                               ('other-manifest', 'site-data-binding p06 1-1', {'manifest_sha256': 'a' * 64}),
+                               ('altered', 'target-hash p06 1-1', {})):
+        text = gi.canonical({'schema': 1, 'name': 'p06', 'version': '1-1', 'architecture': 'x86_64', 'slot': 'default',
+                             'manifest_sha256': files['manifest']['sha256'], **change})
+        sha = hashlib.sha256(text).hexdigest()
+        path = s.doc / 'targets' / f'{sha}.p06-1-1.site-data'
+        path.write_bytes(text)
+        entry['files'] = {**files, 'site-data': {'length': len(text), 'sha256': sha}}
+        s.publish(plain=('old',))
+        if case == 'altered':
+            spoiled(path, 'altered')
+        p = verify(s, f'site-data-{case}')
+        check(p.returncode == (1 if want else 0) and (not want or p.stderr == f'paxage: {want}\n'), f'{name}-site-data-{case}', ct.describe(p))
+    entry['files'] = files
+
+    # The payload of a removed version may be gone, in the plain list as well. One that is there must be whole.
+    for n in ('p05', 'old'):
+        s.mark(n, '1-1', removed='Its licence does not allow it.')
+    s.publish(plain=('old',))
+    ok(verify(s, 'removed-there'), f'{name}-removed-there', last='repo verify ok')
+    for n, word in (('p05', 'target-hash p05 1-1'), ('old', 'target-hash')):
+        back = spoiled(s.file(n, '1-1', 'payload'), 'altered')
+        refused(verify(s, f'removed-altered-{n}'), f'{name}-removed-altered-{n}', 1, f'paxage: {word}\n')
+        back()
+    for n in ('p05', 'old'):
+        s.file(n, '1-1', 'payload').unlink()
+    p = verify(s, 'removed-gone')
+    check(p.returncode == 0 and 'verified targets 2' in p.stdout.splitlines(), f'{name}-removed-gone', ct.describe(p))
+    with Served(s.doc) as http_:
+        ok(verify(s, 'removed-gone-http', url=http_.url), f'{name}-removed-gone-http', last='repo verify ok')
+    back = spoiled(s.file('old', '1-1', 'manifest'), 'missing')
+    refused(verify(s, 'removed-manifest'), f'{name}-removed-manifest', 1, 'paxage: target-file old 1-1\n')
+    back()
+
+
+@row('index-verify-changed')
+def verify_changed(name):
+    # Only what an earlier list did not name is read. Damage to anything older is the whole check's to find.
+    s = Shelf('changed')
+    s.put(*[ct.simple(f'p{i:02d}', f'{v}-1') for i in range(30) for v in (1, 2)], ct.simple('old'))
+    s.publish(plain=('old',))
+    first = (s.doc / 'metadata/timestamp.json').read_bytes()
+    before = set(gi.reachable(s.tree()))
+    s.put(ct.simple('new'))
+    s.mark('p09', '1-1', withdrawn='It is faulty.')
+    s.publish(plain=('old',))
+    differ = len(before ^ set(gi.reachable(s.tree())))  # the pages only one of the two lists has
+    for n, kind in (('old', 'payload'), ('p20', 'payload'), ('p20', 'manifest')):
+        back = spoiled(s.file(n, '1-1', kind), 'altered')
+        # The manifest of a plain version is read by the comparison with the index; its payload is not.
+        p = verify(s, f'{n}-{kind}', '--changed-from', '1')
+        check(p.returncode == 0 and all(x in p.stdout.splitlines() for x in (f'verified index versions 2 of 62 pages {differ}', 'verified targets 0')),
+              f'{name}-older-{n}-{kind}-not-read', ct.describe(p))
+        check(verify(s, f'{n}-{kind}-whole').returncode == 1, f'{name}-older-{n}-{kind}-whole-finds')
+        back()
+    for n in ('new', 'p09'):
+        for kind in SUFFIX:
+            back = spoiled(s.file(n, '1-1', kind), 'altered')
+            refused(verify(s, f'{n}-{kind}', '--changed-from', '1'), f'{name}-{n}-{kind}', 1, f'paxage: commit-dangling {n} 1-1\n')
+            back()
+    p = verify(s, 'same', '--changed-from', '2')
+    check(p.returncode == 0 and 'verified index versions 0 of 62 pages 0' in p.stdout.splitlines(), f'{name}-same-list', ct.describe(p))
+    for case, value, want in (('absent', '9', 'changed-from 9: not-found'), ('zero', '0', 'changed-from 0: metadata-version'),
+                              ('word', 'last', 'changed-from last: metadata-version')):
+        refused(verify(s, case, '--changed-from', value), f'{name}-{case}', 1, f'paxage: {want}\n')
+    with Served(s.doc) as http_:
+        refused(verify(s, 'http', '--changed-from', '1', url=http_.url), f'{name}-http', 1, 'paxage: unsupported-transport\n')
+    one = s.doc / 'metadata/1.targets.json'
+    kept = one.read_bytes()
+    one.write_bytes(b'{"signatures":[],"signed":' + gi.canonical(json.loads(kept)['signed']) + b'}')
+    refused(verify(s, 'unsigned', '--changed-from', '1'), f'{name}-unsigned', 1, 'paxage: changed-from 1: signature-threshold\n')
+    one.write_bytes(kept)
+    stamp = s.doc / 'metadata/timestamp.json'
+    now = stamp.read_bytes()
+    stamp.write_bytes(first)
+    refused(verify(s, 'later', '--changed-from', '2'), f'{name}-later', 1, 'paxage: changed-from 2: later than list 1\n')
+    stamp.write_bytes(now)
+    gone = s.on.pop(('p11', '1-1'))
+    s.publish(plain=('old',))
+    refused(verify(s, 'dropped', '--changed-from', '2'), f'{name}-dropped', 1, 'paxage: version-dropped p11 1-1\n')
+    s.on['p11', '1-1'] = gone
+
+    # Lists without an index: the plain list alone is compared.
+    t = Shelf('changed-plain')
+    t.put(ct.simple('a'))
+    t.publish(plain=('a',), index=False)
+    t.put(ct.simple('b'))
+    t.publish(plain=('a', 'b'), index=False)
+    back = spoiled(t.file('a', '1-1', 'payload'), 'altered')
+    p = verify(t, 'plain', '--changed-from', '1')
+    check(p.returncode == 0 and 'verified targets 3' in p.stdout.splitlines(), f'{name}-plain', ct.describe(p))
+    refused(verify(t, 'plain-whole'), f'{name}-plain-whole-finds', 1, 'target-hash')
+    back()
+    back = spoiled(t.file('b', '1-1', 'payload'), 'altered')
+    refused(verify(t, 'plain-new', '--changed-from', '1'), f'{name}-plain-new', 1, 'target-hash')
+    back()
+
+
 @row('index-signpost')
 def signpost(name):
     # The feature itself: older clients name the package and pass it over, this one reads it.
