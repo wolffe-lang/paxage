@@ -338,7 +338,7 @@ pub fn follows(repo: str, old: Listed, new: Listed) -> Checked {
             if c.entry.withdrawn != "" { mark = "withdrawn: {c.entry.withdrawn}" }
             if c.entry.removed != "" { mark = "removed: {c.entry.removed}" }
             (mut out.lines).push("marked {title(c.entry.key)} {mark}")
-            if c.entry.key[0] != "package" { continue }
+            if c.entry.key[0] != "-" { continue }
             (mut out.entries).push(copy c.entry)
             // A payload that is listed again must be there again.
             let error = sound(repo, new, c.entry)
