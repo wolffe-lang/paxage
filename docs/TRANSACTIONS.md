@@ -184,6 +184,40 @@ process-wide working directory is sound.
 
   `generations/<N>/manifests/<sha256>` holds each installed manifest's exact
   bytes. The ownership index is derived from those manifests and never stored.
+
+  This client also reads a second form of `db.pxg`, for a record that is too large for one
+  document (F2). It does not write it yet. The rows are then in files of their own,
+  `generations/<N>/parts/<sha256>`:
+
+  ```text
+  database { schema: 2, features: [], generation, transaction, arch, slot, repository, ownership,
+             parts: N, rows: M, first: piece { sha256, length } }
+  pieces   { schema: 2, features: [], parts: [part { kind, sha256, length, rows }, ...],
+             next: [] or [piece { sha256, length }] }
+  part     { schema: 2, features: [], kind, rows: [...] }
+  ```
+
+  `kind` is the name of the list the rows belong to, and the rows are those of the first
+  form. Each piece names some of the parts and then the next piece, so the list of parts
+  has no largest size. Every file is one literal document within the bounds of F2. Its
+  length and SHA-256 are checked before it is parsed, and `current` binds them all
+  through `db.pxg`. Memory holds one piece, one part and the rows read so far. How the
+  rows are cut into parts and pieces makes no difference to a reader.
+
+  A record in parts that is not whole refuses `database-invalid` with one of these words:
+
+  | Word | Meaning |
+  |---|---|
+  | `parts-missing` | a file is not there, is empty or cannot be read |
+  | `parts-hash` | a file is not the one that was named, or the name is not a SHA-256 |
+  | `parts-length` | a stated length is 0 or above 1 MiB; the file is not read |
+  | `parts-document` | a file is not a literal document |
+  | `parts-kind` | a part belongs to another list than was said, or to none |
+  | `parts-rows` | a part does not have the stated number of rows |
+  | `parts-empty` | a piece names no parts, or a part has no rows |
+  | `parts-more`, `parts-fewer` | the chain has more or fewer parts or rows than `db.pxg` says |
+
+  The words for a wrong field, row or schema are those of the first form.
 - `transactions/t<N>/`: the one in-flight transaction to generation N. It holds
   `intent`, `backup/<i>` and `stage/<package>/`.
 - `kernel-reserve/<sha256>.payload`: the reserve of the outgoing kernel package,
