@@ -329,6 +329,19 @@ def newer(e):
         print(f'  {name}: nodes={m[2]} secs={time.monotonic() - started:.2f}', flush=True)
 
 
+@row('bound-many-wants')
+def many_wants(e):
+    """No count of requests is refused: 300 on one command line, 50 of them for the older of two versions."""
+    names = [f'w{i:03d}' for i in range(300)]
+    packages = [manifest(n, v) for i, n in enumerate(names) for v in (('2-1', '1-1') if i % 6 == 0 else ('1-1',))]
+    d = write_snapshot(e.scratch('many-wants'), snapshot_text(packages))
+    p = resolve(d, [f'{n}=1-1' for n in names])
+    data = plan(p)
+    want = sorted(ident(n, '1-1') for n in names)
+    good = p.returncode == 0 and data is not None and sorted(data['selected']) == want
+    ct.check(good, 'bound-many-wants', '' if good else ct.describe(p))
+
+
 @row('bound-budget-refusal')
 def budget_refusal(e):
     """An adversarial snapshot at the shipped budget refuses by name (the gauntlet caps it at 2 GiB)."""

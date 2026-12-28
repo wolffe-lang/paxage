@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
@@ -576,6 +577,27 @@ def big(name):
         check(not [x for x in asked if x.startswith('targets/')], f'{name}-versions-requests', repr(asked[:5]))
     print(f'  {name}: requests install={7 + height} old={old} pages for versions={sum(x.startswith("index/") for x in asked)} KiB {peaks} (floor {floor})')
     check(max(peaks.values()) < 262144, f'{name}-memory', str(peaks))
+
+
+@row('index-many-names')
+def many_names(name):
+    """No count of names is refused: 200 exact versions in one command, up and down on one root, and 200 names removed."""
+    s = Shelf('many-names')
+    names = [f'n{i:03d}' for i in range(200)]
+    s.put(*[ct.simple(n, v) for n in names for v in ('1-1', '2-1', '3-1')])
+    s.publish()
+    root = s.root('one')
+    for step, v in enumerate(('2-1', '3-1', '1-1')):
+        # The first hundred go one way, the others are asked for as they are, or the other way round.
+        want = {n: v if i % 2 else '2-1' for i, n in enumerate(names)}
+        started = time.monotonic()
+        p = run(root, 'install', *[f'{n}={x}' for n, x in want.items()])
+        holds(root, p, f'{name}-{v}', want)
+        print(f'  {name}-{v}: {time.monotonic() - started:.1f} s', flush=True)
+        check(f'install ok generation={step + 1}' in p.stdout, f'{name}-{v}-one-generation', p.stdout[-200:])
+    p = run(root, 'remove', *names)
+    left = [f for f in root.rglob('*') if f.is_file() and 'var/lib/paxage' not in str(f) and 'var/cache/paxage' not in str(f)]
+    check(p.returncode == 0 and not installed(root) and not left, f'{name}-removed', f'{left[:3]} ' + ct.describe(p))
 
 
 @row('index-signpost')
