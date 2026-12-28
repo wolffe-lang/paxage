@@ -3891,9 +3891,10 @@ def client_starts_first(r):
         p = running(verb_name, root, *args, place=place, env={'LD_PRELOAD': built('watch-calls.c'), 'WATCH_CALLS': str(log)})
         seen = log.read_text().splitlines() if log.exists() else []
         at = [i for i, c in enumerate(seen) if c == 'fork']
-        first = next((i for i, c in enumerate(seen) if c.startswith(f'open {root}') or c.startswith(f'flock ')), -1)
-        check(p.returncode == 0 and len(at) == forks and first >= 0 and all(i < first for i in at),
-              f'client-starts-first-{label}', f'{describe(p)}; forks at {at}, the root first at {first} of {len(seen)}: {seen[:6]}')
+        first = next((i for i, c in enumerate(seen) if c.startswith(f'open {root}') or c.startswith('flock ')), -1)
+        with Each():
+            check(p.returncode == 0 and len(at) == forks and first >= 0 and all(i < first for i in at),
+                  f'client-starts-first-{label}', f'{describe(p)}; forks at {at}, the root first at {first} of {len(seen)}: {seen[:6]}')
     try:
         another(r, 'exit 0\n')
         root = r.copy(bootable(r.ready('client-starts-first', 'lone')), 'client-starts-first-go')
