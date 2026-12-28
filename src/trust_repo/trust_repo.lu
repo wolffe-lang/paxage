@@ -1402,12 +1402,10 @@ fn index_pages(o: options.Options, now: int) -> str {
     if error == "" && top.height == 0 {
         error = index_objects(mut r, objects, loaded.value)
         if error == "" { error = site_objects(objects, loaded.value, now) }
-        versions.listed = site_pages.listed(
-            loaded.value.targets.entries,
-            "{objects}/objects/sha256",
-        )
+        versions.listed = site_pages.listed(loaded.value.targets.entries)
     }
-    if error == "" { error = site_tree(o, versions.listed, top, loaded.value, now) }
+    let files = if top.height == 0 then "{objects}/objects/sha256" else "{r.name}/targets"
+    if error == "" { error = site_tree(o, files, take versions.listed, top, loaded.value, now) }
     if error == "" {
         for entry in loaded.value.targets.entries {
             if !meta.known_kind(entry.kind) && entry.kind != site_data.kind() {
@@ -1438,16 +1436,6 @@ fn role(m: meta.Meta) -> site_pages.Role {
 
 /// The versions of an index that was checked, for the site, or the refusal.
 struct Versions { listed: List[site_pages.Listed], error: str }
-
-/// Hands the walk the page it wants, from the local repository. The walk checks it.
-fn page_into(mut walk: index.Walk, repo: str, next: str) {
-    let page = io.read("{repo}/index/{next}", index.length(walk))
-    if page.error == "not-found" {
-        index.absent(mut walk)
-    } else {
-        index.give(mut walk, page.bytes)
-    }
-}
 
 /// Checks the package index and all it names as `repo verify` does (TRUST T27), then reads what the site shows of it. The
 /// payloads of the plain list are fetched as they are without an index. With --changed-from N, only what list N did not
@@ -1489,12 +1477,12 @@ fn site_versions(
     var walk = index.start(top, ["package"], false)
     var next = index.wants(walk)
     while next != "" && out.error == "" {
-        region one { page_into(mut walk, r.name, next) }
+        region one { index_check.page_into(mut walk, r.name, next) }
         for e in walk.entries {
             if e.key[0] != "package" { continue }
             let one = copy region { index_check.shown(r.name, e, known) }
             if one.error != "" { out.error = copy one.error; break }
-            (mut out.listed).push(copy one.listed)
+            (mut out.listed).push(one.listed)
         }
         next = index.wants(walk)
     }
@@ -1507,7 +1495,8 @@ fn site_versions(
 /// trusted state's own envelopes; the renderer refuses before anything is written.
 fn site_tree(
     o: options.Options,
-    listed: List[site_pages.Listed],
+    files: str,
+    take listed: List[site_pages.Listed],
     top: index.Top,
     verified: state.State,
     now: int,
@@ -1520,6 +1509,8 @@ fn site_tree(
             Grant { name: copy r.name, threshold: r.threshold, keys: copy r.keys })
     }
     let input = site_pages.Input {
+        files,
+        named: top.height > 0,
         listed,
         targets: copy verified.targets.entries,
         index: if top.height == 0 then "" else index_tree.field(top),
