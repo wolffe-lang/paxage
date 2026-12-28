@@ -21,7 +21,7 @@ fn main() -> int {
     let good = self_check.known()
     if !expect(
         text.join(",", self_check.names()),
-        "sha256,ed25519,manifest,metadata,database,intent,client-record",
+        "sha256,ed25519,manifest,metadata,database,intent,client-record,index",
         "SELF-names",
     ) {
         ok = false
@@ -54,9 +54,15 @@ fn main() -> int {
     k = copy good
     k.record = text.replace(good.record, "attempt 1", "attempt 2")
     if !expect(failed(k), "client-record", "SELF-record") { ok = false }
+    k = copy good
+    k.page = text.replace(good.page, "known", "knows")
+    if !expect(failed(k), "index", "SELF-index-page") { ok = false }
+    k = copy good
+    k.top = text.replace(good.top, "\"versions\":1", "\"versions\":2")
+    if !expect(failed(k), "index", "SELF-index-count") { ok = false }
     if !expect(
         text.join(";", self_check.reads()),
-        "reads manifest 1;reads feature setid;reads metadata 1.0.37;reads database 1;reads intent 1;reads client-record 1",
+        "reads manifest 1;reads feature index;reads feature setid;reads metadata 1.0.37;reads database 1;reads intent 1;reads client-record 1;reads index 1",
         "SELF-reads",
     ) {
         ok = false
