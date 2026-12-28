@@ -642,7 +642,7 @@ fn walk(
         }
         if candidate < 0 { continue }
         // Not before something was rejected: a refusal names the first rejection, which skipping would change.
-        if w.first != "" && !ix.settled {
+        if !ix.settled {
             let ask = settle(s, asked, mut ix)
             if ask.kind != "" { w.ask = ask; return }
         }
