@@ -289,6 +289,17 @@ fn main() -> int {
         }
         walk.close_root(r)
     }
+    // A client from before the package index works from the plain list, so it may come back.
+    let before_index = speech("9.9.9", "reads index 1")
+    r = fresh(top, "before-index", before_index)
+    if !row(
+        go(r, me, new("9.9.9-1", before_index), "none", "").placed,
+        "CLIENT-no-index-no-need",
+        "",
+    ) {
+        ok = false
+    }
+    walk.close_root(r)
     // Only where the lock is do its two formats have to be read.
     let unlocked = speech("9.9.9", "reads target-lock 1")
     r = fresh(top, "unlocked", unlocked)
