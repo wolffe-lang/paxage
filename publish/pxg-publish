@@ -54,7 +54,6 @@ if [ -d "$stage/x/index" ]; then
     [ -e "$page" ] || continue
     base=$(basename "$page")
     [ "$("$OPENSSL" dgst -sha256 -r "$page" | cut -d' ' -f1)" = "$base" ] || die "page-hash $base"
-    [ ! -e "$DOCROOT/index/$base" ] || cmp -s "$page" "$DOCROOT/index/$base" || die "page-differs $base"
   done
 fi
 
