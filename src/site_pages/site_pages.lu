@@ -1203,7 +1203,7 @@ fn lender(out: str, previous: str) -> str {
     if previous == "" { return "" }
     let here = fs_lstat(parent(out)) else |_| { return "" }
     let there = fs_lstat(previous) else |_| { return "" }
-    if there[9] != here[9] { return "" }
+    if there[9] != -1 || here[9] != -1 { return "" }
     copy previous
 }
 
