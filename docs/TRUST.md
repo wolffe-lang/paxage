@@ -677,4 +677,5 @@ must be whole; over the network it is not asked for.
 `repo verify --changed-from N` makes the comparison of T24 between list N and the list clients are
 given now, and reads the files of the versions that are new or marked otherwise. A change to an
 older file, in the docroot or on its disk, is not seen by it. So it can follow each publication, and
-the whole check runs on a schedule.
+the whole check runs on a schedule. `repo index --changed-from N` checks the same, and reads every page
+and every manifest besides ([Package site](SITE.md)).
