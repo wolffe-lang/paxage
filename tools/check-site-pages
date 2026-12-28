@@ -328,6 +328,15 @@ def main():
         good = good and 'not offered' not in older and 'get-started/index.html#go-back' in older
         check(good, row, repr((p.returncode, len(start), len(older))))
 
+    def row_go_back_missing(row):
+        # An older version that needs something no longer listed cannot be installed, so its page does not say that it can.
+        app = [Package('app', '1-1', requires=(dep('nowhere'),)), Package('app', '2-1'), Package('app', '3-1')]
+        p, out = render(row, app)
+        f = out / version_dir(app[0]) / 'index.html'
+        text = f.read_text() if p.returncode == 0 and f.exists() else ''
+        check('Cannot be installed from here' in text and 'Older, still listed' in text and 'can be installed' not in text
+              and '#go-back' not in text and 'not offered' not in text, row, repr((p.returncode, len(text))))
+
     def row_order(row):
         p, out = render(row, ordered)
         landing = out / 'packages/alpha/x86_64/default/index.html'
@@ -762,7 +771,7 @@ def main():
 
     rows = [
         ('site-pages-tree', row_tree), ('site-catalogue-rows', row_catalogue),
-        ('site-go-back', row_go_back),
+        ('site-go-back', row_go_back), ('site-go-back-missing', row_go_back_missing),
         ('site-version-order', row_order), ('site-version-labels', row_labels), ('site-version-token', row_token),
         ('site-duplicate-version', row_duplicate),
         ('site-deps-direct', row_direct), ('site-deps-capability', row_capability),
