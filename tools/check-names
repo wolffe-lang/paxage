@@ -143,9 +143,11 @@ def starts():
             where[path.relative_to(ROOT / 'src').as_posix()] = found
     row('names-one-module-starts', set(where) == {'start/start.lu'}, f'{where}')
     text = (ROOT / 'src/start/start.lu').read_text(encoding='utf-8')
-    row('names-two-programs', len(re.findall(r'os_spawn\w*\(', text)) == 2 and '["self-test", "--expect", release]' in text
-        and '["trial", "--root", "/"]' in text and '"usr/lib/paxage/pxg"' in text and '"bin/pxg"' in text,
-        'start.lu starts something else')
+    code = '\n'.join(line.split('//')[0] for line in text.splitlines())
+    row('names-two-programs', not re.findall(r'os_spawn\w*\(', code) and len(re.findall(r'os_fork\(', code)) == 1
+        and len(re.findall(r'os_exec\(', code)) == 2 and '[program, "self-test", "--expect", release]' in code
+        and '[program, "trial", "--root", "/"]' in code and '"usr/lib/paxage/pxg"' in code and '"bin/pxg"' in code,
+        'start.lu starts something else, or more than the one helper')
 
 
 def fixture():
