@@ -200,7 +200,7 @@ pub fn whole(
         if out.error == "" && !(there[needs[i]] else false) { out.error = "index-manifest {by[i]}" }
     }
     for e in plain {
-        if out.error == "" && !(there[e.path] else false) {
+        if out.error == "" && e.path == "" && !(there[e.path] else false) {
             out.error = "index-plain {e.name} {e.package_version}"
         }
     }
