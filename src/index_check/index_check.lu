@@ -107,8 +107,6 @@ fn read(manifest: str, site: str, e: index.Entry, now: int, known: List[str]) ->
         let input = io.read(site, site_data.limit())
         let s = site_data.parse(input.bytes, now)
         out.error = copy s.error
-        if out.error == "" { out.error = site_data.identity(s, d) }
-        if out.error == "" { out.error = site_data.binding(s, e.manifest.sha256) }
         if out.error == "" { out.error = site_data.sources(s, d) }
     }
     if out.error != "" { return out }
