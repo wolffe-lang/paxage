@@ -2189,8 +2189,10 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
     // The latest earlier generation whose pax-kernel has the running kernel.
     var earlier = txn.kernel_in(c, -1)
     var g = o.cur.generation - 1
+    var refused = ""
     while g >= 0 && earlier.name == "" {
         let p = txn.kernel_in(c, g)
+        if p.name == "" && refused == "" { refused = txn.parts_refused(c, g) }
         if p.name == "pax-kernel" && p.version == d.version {
             for r in p.recs {
                 if r.kind == "file" &&
@@ -2203,7 +2205,11 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
         g -= 1
     }
     if earlier.name == "" {
-        d.action = "no-earlier-manifest"
+        d.action = if refused == "" {
+            "no-earlier-manifest"
+        } else {
+            "no-earlier-manifest ({refused})"
+        }
         print(gate.reconcile_line(d))
         return rescued(o, c)
     }
