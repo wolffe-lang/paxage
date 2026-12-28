@@ -73,8 +73,8 @@ class Site:
         oc.attach(signed, [(k['r1'], k['r1'].sign(signed)), (k['r2'], k['r2'].sign(signed))], self.root)
         self.commit(self.root)
 
-    def commit(self, *files, doc=None):
-        args = ['repo', 'commit', '--repo', (doc or self.doc).as_uri(), '--now', NOW]
+    def commit(self, *files, doc=None, more=()):
+        args = ['repo', 'commit', '--repo', (doc or self.doc).as_uri(), '--now', NOW, *more]
         for f in files:
             args += ['--add', f]
         return pxg(*args)
@@ -403,6 +403,74 @@ def plain_rows():
     check(not out.exists(), 'index-plain-not-in-batch-no-list')
 
 
+def changed_rows():
+    """`repo commit --changed-from N` measures only the files list N does not name; without it all are measured."""
+    site = Site('since')
+    p, signed = site.draft('draft-targets', [ct.simple('a'), ct.simple('b')], 1)
+    one = site.sign('targets', signed, '1.targets')
+    ok(site.publish(one), 'commit-changed-first', last='repo commit ok')
+    p, signed = site.draft('draft-index', [ct.simple('c'), ct.simple('pxg')], 2, one, plain=['pxg'])
+    two = site.sign('targets', signed, '2.targets')
+    # To the first index every version is new, so all are measured whatever is asked.
+    doc = WORK / 'since-first'
+    shutil.copytree(site.doc, doc)
+    next((doc / 'targets').glob('*.a-1-1.payload.tar')).unlink()
+    refused(site.commit(two, doc=doc, more=('--changed-from', '1')), 'commit-changed-first-index-measures-all', 1, 'paxage: commit-dangling a 1-1\n')
+    ok(site.publish(two), 'commit-changed-second', last='repo commit ok')
+    p, signed = site.draft('draft-index', [ct.simple('d'), ct.simple('pxg', '2-1')], 3, two, plain=['pxg'])
+    three = site.sign('targets', signed, '3.targets')
+    since = ('--changed-from', '2')
+
+    def there(case, name, how, doc_name):
+        doc = WORK / f'since-{doc_name}'
+        shutil.copytree(site.doc, doc)
+        f = next((doc / 'targets').glob(f'*.{name}'))
+        f.unlink() if how == 'missing' else f.write_bytes(f.read_bytes()[:-1] + b'?')
+        return doc
+    for how in ('altered', 'missing'):
+        doc = there('old', 'a-1-1.payload.tar', how, f'old-{how}')
+        refused(site.commit(three, doc=doc), f'commit-changed-older-{how}-whole-finds', 1, 'paxage: commit-dangling\n')
+        p = site.commit(three, doc=doc, more=since)
+        check(p.returncode == 0 and 'measured 3 of 12 files in the plain list' in p.stdout.splitlines(), f'commit-changed-older-{how}-not-read', ct.describe(p))
+        # In the plain list and new, and only in the index.
+        for name, want in (('pxg-2-1.payload.tar', 'commit-dangling'), ('d-1-1.payload.tar', 'commit-dangling d 1-1')):
+            doc = there('new', name, how, f'{name}-{how}')
+            for form, more in (('whole', ()), ('since', since)):
+                refused(site.commit(three, doc=doc, more=more), f'commit-changed-new-{name.split("-")[0]}-{how}-{form}', 1, f'paxage: {want}\n')
+                check(not (doc / 'metadata/3.targets.json').exists(), f'commit-changed-new-{name.split("-")[0]}-{how}-{form}-no-list')
+    for case, value, want in (('absent', '9', 'changed-from 9: not-found'), ('word', 'x', 'changed-from x: metadata-version')):
+        refused(site.commit(three, more=('--changed-from', value)), f'commit-changed-{case}', 1, f'paxage: {want}\n')
+    doc = WORK / 'since-unsigned'
+    shutil.copytree(site.doc, doc)
+    (doc / 'metadata/2.targets.json').write_bytes(b'{"signatures":[],"signed":' + gi.canonical(json.loads(two.read_bytes())['signed']) + b'}')
+    refused(site.commit(three, doc=doc, more=since), 'commit-changed-unsigned', 1, 'paxage: changed-from 2: signature-threshold\n')
+    p = site.commit(three)
+    check(p.returncode == 0 and 'measured' not in p.stdout, 'commit-changed-off-by-default', ct.describe(p))
+
+
+def root_rows():
+    """The newest root is found however many there are."""
+    site = Site('roots')
+    k = site.keys
+    new = oc.Key('roots-tg-2')
+    # 1,001 roots: the first one under every name but the last, which has another key for lists. Only the newest is asked.
+    first = site.root.read_bytes()
+    for v in range(2, 1001):
+        (site.doc / 'metadata' / f'{v}.root.json').write_bytes(first)
+    signed = site.out / '1001.root.signed'
+    pxg(*oc.root_args(1001, [k['r1'], k['r2'], k['r3']], new, k['sn'], k['ts'], 2, signed))
+    last = site.out / '1001.root.json'
+    oc.attach(signed, [(k['r1'], k['r1'].sign(signed)), (k['r2'], k['r2'].sign(signed))], last)
+    shutil.copyfile(last, site.doc / 'metadata/1001.root.json')
+    p, signed = site.draft('draft-targets', [ct.simple('a')], 1)
+    listed = site.out / 'new-key.json'
+    oc.attach(signed, [(new, new.sign(signed))], listed, root=last)
+    old = site.out / 'old-key.json'
+    oc.attach(signed, [(k['tg'], k['tg'].sign(signed))], old, root=site.root)
+    refused(site.commit(old), 'commit-newest-root-old-key', 1, 'signature')
+    ok(site.commit(listed), 'commit-newest-root-of-1001', last='repo commit ok')
+
+
 def main():
     if WORK.exists():
         shutil.rmtree(WORK)
@@ -410,7 +478,7 @@ def main():
     oc.TOOL, version = fx.openssl_binary()
     print(f'package-index-publish: {version}', flush=True)
     try:
-        for part in rows, mark_rows, plain_rows:
+        for part in rows, mark_rows, plain_rows, changed_rows, root_rows:
             part()
     except Exception as error:
         check(False, 'index-publish-setup', f'{type(error).__name__}: {error}')
