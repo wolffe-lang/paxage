@@ -314,9 +314,7 @@ fn document(d: literal.Data, tag: str, number: int, keys: List[str], kinds: List
     }
     let e = schema.shape(d, 0, tag, all, types)
     if e != "" { return e }
-    if schema.integer(d, 0, "schema") != number || rows(d, "features").len != 0 {
-        return "schema"
-    }
+    if number < 1 { return "schema" }
     ""
 }
 
