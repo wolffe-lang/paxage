@@ -1,0 +1,24 @@
+//! member: false
+//! Test-only witness of the installed record's reader. Argument: ROOT.
+//!
+//! Reads the current generation's record as every command does, and prints it in the form that is one document, or
+//! `refused ` and why.
+
+use database as db
+use failpoint
+use txn
+use walk
+
+fn main() -> int {
+    let a = env_args()
+    if a.len != 1 { return 2 }
+    let root = walk.open_root(a[0])
+    if root.error != "" { print("refused {root.error}"); return 1 }
+    let c = txn.Ctx { root, fail: failpoint.none(), privileged: false }
+    let current = txn.current(c)
+    if current.error != "" { print("refused {current.error}"); return 1 }
+    let g = txn.load(c, current)
+    if g.error != "" { print("refused {g.error}"); return 1 }
+    print(db.render(g))
+    0
+}
