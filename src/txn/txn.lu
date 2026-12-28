@@ -1241,7 +1241,7 @@ pub fn reserve() -> str { "{state()}/kernel-reserve" }
 
 /// Generation n's database, read as the immutable record it is.
 fn generation_db(c: Ctx, n: int) -> db.Db {
-    var out = record_of(c, n, read_rel(c, "{state()}/generations/{n}/db.pxg", 1048576))
+    var out = db.parse(read_rel(c, "{state()}/generations/{n}/db.pxg", 1048576))
     if out.error == "" && out.generation != n { out.error = "database-invalid generation {n}" }
     out
 }
