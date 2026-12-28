@@ -367,7 +367,7 @@ X13). Success: `init ok`.
   `install --root DIR 'foo<2-1'` for an installed `foo 2-1`. A dependency or a
   request for a differently named provided capability does not grant permission;
   an incompatible plan refuses `unsatisfiable` (exit 3) before printing a plan.
-  To go back to an older version of one package on any root but `/`, run two commands:
+  `versions --root DIR NAME` lists the versions there are (C19). To go back to an older one on any root but `/`, run two commands:
   `upgrade --root DIR`, then `install --root DIR NAME=OLDER`. In releases up to 0.5.1
   the second alone can refuse `budget-exceeded` (exit 4) when about twenty or more
   newer versions of the root's other packages are listed. The first moves nothing
