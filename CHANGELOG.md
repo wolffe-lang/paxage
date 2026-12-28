@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read an installed record of any size: more than 256 packages, and a record in parts, for more configuration files than one document holds ([Transactions](docs/TRANSACTIONS.md) X4, #230). Nothing writes one yet, and an install that would pass 256 packages still refuses `installed-packages-limit`. Older clients refuse every command on a root with a larger record, so clients have to read it one release before any of them writes it.
 - `install` and `upgrade` choose from a package index when the repository's list has one, and fetch only the manifests they look at ([Trust](docs/TRUST.md) T22, T25, T26). Without an index nothing changes. A withdrawn version is installed only by its exact version, and a removed one is refused by name. No published list has an index yet.
 - `versions --root DIR NAME` prints every version the repository lists of a package, newest first ([CLI](docs/CLI.md) C19).
 - `repo draft-mark` marks one listed version withdrawn or removed, with a reason, or lifts the mark, and `repo draft-index --plain NAME` also puts a batch's version into the plain list that older clients read ([Trust](docs/TRUST.md) T22 and T24).
