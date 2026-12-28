@@ -555,7 +555,6 @@ pub fn part(mut r: Reader, p: Part, bytes: List[byte]) {
 pub fn close(r: Reader) -> Db {
     if r.db.error != "" { return copy r.db }
     if r.fault != 0 { return bad(faults()[r.fault]) }
-    if r.next.len != 0 || r.parts != 0 || r.rows != 0 { return bad("parts-fewer") }
     copy r.db
 }
 
