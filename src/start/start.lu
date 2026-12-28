@@ -82,8 +82,11 @@ fn serve(order: int, input: int, said: int, why: int) {
     shut([order])
     if words.len != 3 { os_exit(0) }
     let root = words[1]
+    // What the program sends to its own group must not reach the command, and a key at the console not the program.
     var e = "order"
-    if words[0] == "self-test" {
+    os_set_pgid(0) else |_| { e = "group" }
+    let alone = e != "group"
+    if alone && words[0] == "self-test" {
         let program = under(root, source())
         let release = words[2]
         os_exec(
@@ -97,7 +100,7 @@ fn serve(order: int, input: int, said: int, why: int) {
             _ => { e = "cannot-start-{os_error()}" },
         }
     }
-    if words[0] == "trial" {
+    if alone && words[0] == "trial" {
         let program = under(root, client())
         os_exec(
             program,
