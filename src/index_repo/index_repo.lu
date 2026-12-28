@@ -201,13 +201,14 @@ fn title(key: List[str]) -> str {
     out
 }
 
-/// The counts a draft or a commit reports, and the refusal that stops it.
+/// The counts a draft or a commit reports, the versions that are new or marked otherwise, and the refusal that stops it.
 pub struct Checked {
     added: int,
     marked: int,
     versions: int,
     read: int,
     lines: List[str],
+    entries: List[index.Entry],
     error: str,
 }
 
@@ -299,7 +300,15 @@ fn sound(repo: str, new: Listed, e: index.Entry) -> str {
 /// Whether `new` may follow `old` (TRUST T24): nothing listed is gone or changed, a list that had an index has one, and
 /// what is new is there. Lists without an index have nothing to check here.
 pub fn follows(repo: str, old: Listed, new: Listed) -> Checked {
-    var out = Checked { added: 0, marked: 0, versions: 0, read: 0, lines: List[str](), error: "" }
+    var out = Checked {
+        added: 0,
+        marked: 0,
+        versions: 0,
+        read: 0,
+        lines: List[str](),
+        entries: List[index.Entry](),
+        error: "",
+    }
     if old.error != "" { out.error = copy old.error; return out }
     if new.error != "" { out.error = copy new.error; return out }
     if new.top.height == 0 {
@@ -330,6 +339,7 @@ pub fn follows(repo: str, old: Listed, new: Listed) -> Checked {
             if c.entry.removed != "" { mark = "removed: {c.entry.removed}" }
             (mut out.lines).push("marked {title(c.entry.key)} {mark}")
             if c.entry.key[0] != "package" { continue }
+            (mut out.entries).push(copy c.entry)
             // A payload that is listed again must be there again.
             let error = sound(repo, new, c.entry)
             if error != "" { out.error = error; return out }
@@ -338,6 +348,7 @@ pub fn follows(repo: str, old: Listed, new: Listed) -> Checked {
         if c.entry.key[0] != "package" { continue }
         out.added += 1
         (mut out.lines).push("added {title(c.entry.key)}")
+        (mut out.entries).push(copy c.entry)
         let error = sound(repo, new, c.entry)
         if error != "" { out.error = error; return out }
     }
