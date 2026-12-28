@@ -533,7 +533,7 @@ pub fn piece(mut r: Reader, bytes: List[byte]) -> List[Part] {
 pub fn expects(mut r: Reader, p: Part) -> bool {
     if r.fault != 0 { return false }
     if p.rows < 1 { r.fault = fault("parts-empty"); return false }
-    if r.parts < 1 || p.rows > r.rows { r.fault = fault("parts-more"); return false }
+    if p.rows > r.rows { r.fault = fault("parts-more"); return false }
     true
 }
 
