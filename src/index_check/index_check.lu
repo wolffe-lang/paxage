@@ -1,0 +1,209 @@
+//! Checks a whole package index as `repo verify` does (TRUST T27): every page, every file of every version, and that the
+//! index says what the manifests say. One walk through the tree, in its order. A local repository is read where it is; what
+//! comes over the network goes through the client's cache.
+
+use index_tree as tree
+use literal
+use package_index as index
+use schema
+use site_data
+use transport
+use trust_cache as cache
+use trust_io as io
+use trust_metadata as meta
+use trust_package as package
+
+/// What a check went through, and the refusal that stopped it. `gone` has the names of payloads that may be missing,
+/// because their versions are marked removed.
+pub struct Checked { versions: int, pages: int, gone: Map[str, bool], error: str }
+
+/// The files an entry names, as targets (T10): the manifest first, the payload last.
+fn files(e: index.Entry) -> List[meta.Entry] {
+    var out = List[meta.Entry]()
+    for kind in ["manifest", "buildinfo", "site-data", "payload"] {
+        var f = copy e.manifest
+        if kind == "buildinfo" { f = copy e.buildinfo }
+        if kind == "site-data" { f = copy e.site_data }
+        if kind == "payload" { f = copy e.payload }
+        if f.length < 0 { continue }
+        let suffix = if kind == "payload" then "payload.tar" else kind
+        (mut out).push(meta.Entry {
+            path: "{e.key[1]}-{e.key[4]}.{suffix}",
+            digest: f.sha256,
+            length: f.length,
+            version: 0,
+            name: copy e.key[1],
+            package_version: copy e.key[4],
+            arch: copy e.key[2],
+            kind,
+        })
+    }
+    out
+}
+
+/// Where the bytes of a file are read: in a local repository itself, or in the cache once they were fetched.
+fn place(r: transport.Repo, dir: str, f: meta.Entry) -> str {
+    if r.network { return "{dir}/objects/sha256/{f.digest}" }
+    "{r.name}/targets/{f.digest}.{f.path}"
+}
+
+/// Whether a local file is the one that is named.
+fn measured(path: str, f: meta.Entry) -> str {
+    let m = cache.measure(path, f.length)
+    if m.error != "" { return copy m.error }
+    if m.length != f.length { return "target-length" }
+    if m.digest != f.digest { return "target-hash" }
+    ""
+}
+
+/// Whether a file is there and is the one that is named.
+fn held(mut r: transport.Repo, dir: str, f: meta.Entry) -> str {
+    if f.kind == "site-data" && f.length > site_data.limit() { return "site-data-byte-limit" }
+    if r.network { return cache.fetch(mut r, dir, f) }
+    let path = place(r, dir, f)
+    copy region { measured(path, f) }
+}
+
+/// What reading a version's manifest shows: the keys its capabilities and replacements must have in the index, or what is
+/// wrong.
+struct Read { needs: List[str], error: str }
+
+fn key(k: List[str]) -> str { "{k[0]}\t{k[1]}\t{k[2]}" }
+
+/// Holds a version's manifest, and its site data, against its entry. Both were measured, and are read again at these paths.
+fn read(manifest: str, site: str, e: index.Entry, now: int, known: List[str]) -> Read {
+    var out = Read { needs: List[str](), error: "" }
+    let input = io.read(manifest, 1048576)
+    if input.error != "" || meta.digest(input.bytes) != e.manifest.sha256 {
+        out.error = "manifest-hash"
+        return out
+    }
+    let u = package.unread(input.bytes, known)
+    if package.ignored(u) {
+        // For a later client. Its files are whole; of what it says, this one can judge no more than its entry.
+        if u.schema > 0 && u.schema != e.schema { out.error = "index-manifest" }
+        for f in u.features {
+            var said = false
+            for g in e.features { if g == f { said = true } }
+            if !said { out.error = "index-manifest" }
+        }
+        return out
+    }
+    let d = package.parse(input.bytes)
+    if d.error != "" { out.error = copy d.error; return out }
+    let all = files(e)
+    out.error = package.identity(d, all[0])
+    if out.error == "" && schema.string(d, 0, "slot") != e.key[3] { out.error = "target-identity" }
+    if out.error == "" && schema.string(d, 0, "buildinfo") != e.buildinfo.sha256 {
+        out.error = "buildinfo-hash"
+    }
+    let features = literal.children(d, literal.field(d, 0, "features"))
+    var same = schema.integer(d, 0, "schema") == e.schema && features.len == e.features.len
+    if same {
+        for i in 0..features.len { if d.nodes[features[i]].text != e.features[i] { same = false } }
+    }
+    if out.error == "" && !same { out.error = "index-manifest" }
+    if out.error == "" && e.site_data.length >= 0 {
+        let input = io.read(site, site_data.limit())
+        let s = site_data.parse(input.bytes, now)
+        out.error = copy s.error
+        if out.error == "" { out.error = site_data.identity(s, d) }
+        if out.error == "" { out.error = site_data.binding(s, e.manifest.sha256) }
+        if out.error == "" { out.error = site_data.sources(s, d) }
+    }
+    if out.error != "" { return out }
+    let items = tree.items(schema.package(d, 0), e)
+    if items.len == 0 { out.error = "index-key" }
+    for i in 1..items.len { (mut out.needs).push(key(items[i].key)) }
+    out
+}
+
+/// Checks one version: its files, and that its entry says what its manifest says. `needs` gets the other entries it must have.
+pub fn version(
+    mut r: transport.Repo,
+    dir: str,
+    e: index.Entry,
+    now: int,
+    known: List[str],
+    plain: Map[str, str],
+    mut gone: Map[str, bool],
+    mut needs: List[str],
+) -> str {
+    let title = "{e.key[1]} {e.key[4]}"
+    var manifest = "", site = ""
+    for f in files(e) {
+        if f.kind == "manifest" { manifest = place(r, dir, f) }
+        if f.kind == "site-data" { site = place(r, dir, f) }
+        let listed = plain[f.path] else ""
+        if listed != "" && listed != "{f.length} {f.digest}" { return "index-plain {title}" }
+        if f.kind == "payload" {
+            if e.removed != "" &&
+                (r.network || !fs_exists("{r.name}/targets/{f.digest}.{f.path}")) {
+                gone[f.path] = true
+                continue
+            }
+            // What the plain list names is checked as a target of its own.
+            if listed != "" { continue }
+        }
+        let error = held(mut r, dir, f)
+        if error != "" { return "{error} {title}" }
+    }
+    let said = copy region { read(manifest, site, e, now, known) }
+    if said.error != "" { return "{said.error} {title}" }
+    for n in said.needs { (mut needs).push(copy n) }
+    ""
+}
+
+/// Checks everything an index names. `plain` is the plain list beside it, all of which the index must have. dir is the cache.
+pub fn whole(
+    t: index.Top,
+    plain: List[meta.Entry],
+    mut r: transport.Repo,
+    dir: str,
+    now: int,
+    known: List[str],
+) -> Checked {
+    var out = Checked { versions: 0, pages: 0, gone: Map[str, bool](), error: "" }
+    var listed = Map[str, str]()
+    for e in plain { listed[e.path] = "{e.length} {e.digest}" }
+    // What is there, and what some manifest says must be: compared at the end, so that nothing is looked up on the way.
+    var there = Map[str, bool]()
+    var needs = List[str]()
+    var by = List[str]()
+    let lock = io.lock(dir)
+    if lock < 0 { out.error = "cache-locked"; return out }
+    var w = index.start(t, List[str](), false)
+    var next = index.wants(w)
+    while next != "" && out.error == "" {
+        let got = cache.page(mut r, dir, next, index.length(w))
+        if got.error == "" {
+            index.give(mut w, got.bytes)
+        } else if got.error == "not-found" {
+            index.absent(mut w)
+        } else {
+            out.error = copy got.error
+        }
+        for e in w.entries {
+            if out.error != "" { break }
+            if e.key[0] == "provides" || e.key[0] == "replaces" { there[key(e.key)] = true }
+            if e.key[0] != "package" { continue }
+            for f in files(e) { if (listed[f.path] else "") != "" { there[f.path] = true } }
+            out.versions += 1
+            out.error = version(mut r, dir, e, now, known, listed, mut out.gone, mut needs)
+            while by.len < needs.len { (mut by).push("{e.key[1]} {e.key[4]}") }
+        }
+        next = index.wants(w)
+    }
+    out.pages = w.read
+    if out.error == "" { out.error = index.error(w) }
+    for i in 0..needs.len {
+        if out.error == "" && !(there[needs[i]] else false) { out.error = "index-manifest {by[i]}" }
+    }
+    for e in plain {
+        if out.error == "" && !(there[e.path] else false) {
+            out.error = "index-plain {e.name} {e.package_version}"
+        }
+    }
+    fs_close(lock) else |_| { if out.error == "" { out.error = "cache-close" } }
+    out
+}
