@@ -1066,7 +1066,7 @@ fn catalogue(mut page: List[byte], input: Input, s: Survey, from: int, to: int, 
 fn part_page(input: Input, s: Survey, p: Part, to: Target) -> Tree {
     var t = tree(to)
     var page = List[byte]()
-    append(mut page, open("Packages beginning with {p.start}", 2, stamp(input, s), s.deadline))
+    append(mut page, open("Packages beginning with {p.start}", 2, s.now, s.deadline))
     append(
         mut page,
         "<p><a href=\"../../packages/index.html\">All parts of the catalogue</a></p>\n",
