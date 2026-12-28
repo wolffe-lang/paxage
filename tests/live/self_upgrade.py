@@ -5,7 +5,7 @@
                     [--leg bios,uefi] [--accel kvm]
 
 The client in place is target/static/paxage as shipped. The newer ones are this same source tree with another release in
-src/version/version.lu, and for three of them one line more in `trial`; they are built here and never leave OUT. The guest
+src/version/version.lu, and for four of them one line more in `trial`; they are built here and never leave OUT. The guest
 reaches the official address through a private certificate authority and test keys, as in https.py, on a partitioned disk
 that carries PAX's update lock, as in target_lock.py.
 
@@ -13,6 +13,8 @@ that carries PAX's update lock, as in target_lock.py.
     restart       the machine is restarted instead: accepted before login
     indexed       as restart, from a repository that has a package index and lists the new client in it alone
     exit, crash, hang   a signed client whose trial ends with 3, by a trap or never: login is reached with the old one
+    group         a signed client that kills its own process group in its trial: that is itself alone, and login is reached
+    key           Ctrl-C at the console while a client hangs in its trial: it changes nothing
     bad-client    bin/pxg is overwritten on the stopped disk: put back from the recovery copy before login
     bad-recovery  the recovery copy is overwritten: no login, and nothing changes
     small         a guest with 768 MB and 10,000 installed files: a program that starts another is copied whole there, and
@@ -48,9 +50,10 @@ TRIAL = 'fn trial(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int
 MADE = {'new': ('0.9.1', ''), 'older': ('0.9.0', ''),
         'exit': ('0.9.2', '    if opts.root == "/" { return 3 }\n'),
         'crash': ('0.9.2', '    if opts.root == "/" { assert(false, "a client that crashes") }\n'),
-        'hang': ('0.9.2', '    while opts.root == "/" { time_sleep_ms(1000) }\n')}
-WHY = {'exit': 'exit-3', 'crash': 'exit-134', 'hang': 'time'}
-CASES = ('self', 'restart', 'indexed', *WHY, 'bad-client', 'bad-recovery', 'small')
+        'hang': ('0.9.2', '    while opts.root == "/" { time_sleep_ms(1000) }\n'),
+        'group': ('0.9.2', '    if opts.root == "/" { os_signal_send_group(os_pgid() else 0, 1048576) else |_| {} }\n')}
+WHY = {'exit': 'exit-3', 'crash': 'exit-134', 'hang': 'time', 'group': 'signal-9'}
+CASES = ('self', 'restart', 'indexed', *WHY, 'key', 'bad-client', 'bad-recovery', 'small')
 # Packages installed before the new client, files in each, MiB of the root partition, its inodes, and the guest's memory. A root holds
 # 256 packages, and one publish takes as many. An install needs some 50 KiB for each installed file, and PAX copies all of it to start
 # another program.
@@ -451,6 +454,21 @@ def refused(kind):
     return case
 
 
+def key(s):
+    """PAX gives `rescue` a process group that does not have the console, and `rescue` gives the new client one more."""
+    place(s, 'hang')
+
+    def session(con):
+        need(con.wait(IDLE, s.patience), 'rescue did not come')
+        time.sleep(5)
+        con.raw(b'\x03')
+        need(con.wait(G['LOGIN'] + '|' + G['RESCUE'], s.patience), 'no login and no rescue prompt')
+    text = s.start(session, False)[1]
+    say(f'{s.tag} came', '^C' in text, 'the console did not echo the key')
+    s.says('start', told(text.replace('^C', '')), IDLE, f'client: 0.9.2-1 failed its trial (time); {OLD} is back', ENTERED, LOGIN)
+    s.holds('start', 'shipped', 'shipped', f'active {OLD} shipped', 'trial -', 'attempt 0', 'failed 0.9.2-1 hang time')
+
+
 def damaged(path, how):
     """Overwrites a program on the stopped disk with HOW's result, under its own name and mode."""
     def change(part):
@@ -535,7 +553,7 @@ def timed(s, count):
 
 
 ROWS = {'self': self_, 'restart': restart, 'indexed': from_index, **{k: refused(k) for k in WHY},
-        'bad-client': bad_client, 'bad-recovery': bad_recovery}
+        'key': key, 'bad-client': bad_client, 'bad-recovery': bad_recovery}
 
 
 def site_of(k, case, work):
@@ -544,7 +562,7 @@ def site_of(k, case, work):
     paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, FX['PAPER'])})
     if case == 'indexed':
         return indexed(ct, work, [paper], [k.clients.package(ct, 'new')])
-    kinds = {'self': ('new', 'older')}.get(case, (case if case in WHY else 'new',))
+    kinds = {'self': ('new', 'older'), 'key': ('hang',)}.get(case, (case if case in WHY else 'new',))
     return plain(ct, work, [paper, *(k.clients.package(ct, kind) for kind in kinds)])
 
 
