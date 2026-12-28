@@ -548,7 +548,7 @@ fn versions_line(input: Input) -> str {
 }
 
 fn receipt(input: Input) -> List[byte] {
-    // Sorted by their places: tools/check-sort-types says why not the entries themselves.
+    // Sorted by their places: not the entries themselves, for wolf-lang#1597 (tools/check-sort-types).
     var order = List[Named]()
     for i in 0..input.targets.len {
         (mut order).push(Named { path: copy input.targets[i].path, node: i })
