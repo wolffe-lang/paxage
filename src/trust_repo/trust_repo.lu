@@ -1459,7 +1459,6 @@ fn site_versions(
     var gone = Map[str, bool]()
     if from == "" {
         let w = index_check.whole(top, plain, mut r, objects, now, known)
-        out.error = copy w.error
         gone = copy w.gone
     } else {
         var sent = transport.no_tally()
