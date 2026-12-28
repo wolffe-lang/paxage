@@ -69,12 +69,14 @@ incompatible dependency refuses `unsatisfiable` instead of implicitly downgradin
 number of packages or versions is refused: the search is bounded by its work alone (SOLVER
 S2).
 
-An installed generation record holds at most 256 packages, and what the literal reader
-takes (F2). A plan whose record this client could not read back is refused before
+This client writes an installed generation record of at most 256 packages, and no more than
+the literal reader takes (F2). It reads any number of packages, and a record in parts
+([Transactions](TRANSACTIONS.md) X4), so that a later release can write larger ones. A
+plan whose record this client could not read back is refused before
 anything is written: `installed-packages-limit` for more than 256 packages,
 `installed-record` for any other bound, and `transaction-limit` when the transaction's
-own record, which recovery needs, would pass 256 MiB. A record that is already past
-them refuses `database-invalid`.
+own record, which recovery needs, would pass 256 MiB. A record in one document that is
+past the reader's bounds refuses `database-invalid`.
 
 A signed manifest this client cannot read does not stop install or upgrade for the
 rest of the repository. A manifest whose `schema` is an integer above 1, or whose
