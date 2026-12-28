@@ -3744,14 +3744,15 @@ def client_activation(r):
                           and (c, h, record) == (old, old, []), f'client-unfit-{name}{again}', describe(p))
                 ok(go(root, 'verify'), f'client-unfit-{name}-verify', last='verify ok')
                 ok(go(root, 'install', 'gamma'), f'client-unfit-{name}-then', last='install ok generation=3')
-        # An older one only by its exact version.
-        r.repo.publish(universe() + [new_client('0.1-1', 'exit 2\n')])
+        # An older one only by its exact version. The repository keeps what it built by name and version, and another group has
+        # a pxg 0.1-1 that is no program, so this one has a version of its own.
+        r.repo.publish(universe() + [new_client('0.2.5-1', 'exit 2\n')])
         with Each():
             root = r.copy(base, 'client-older')
             p = go(root, 'install', 'pxg')
-            check(p.returncode == 0 and 'stays; pxg 0.1-1 is older' in p.stdout and swapped(root)[0] == old, 'client-older-stays', describe(p))
-            p = go(root, 'install', 'pxg=0.1-1')
-            check(p.returncode == 11 and 'client-no-trial 0.1-1' in p.stderr and swapped(root)[0] == old, 'client-older-by-version', describe(p))
+            check(p.returncode == 0 and 'stays; pxg 0.2.5-1 is older' in p.stdout and swapped(root)[0] == old, 'client-older-stays', describe(p))
+            p = go(root, 'install', 'pxg=0.2.5-1')
+            check(p.returncode == 11 and 'client-no-trial 0.2.5-1' in p.stderr and swapped(root)[0] == old, 'client-older-by-version', describe(p))
         # A cut at every step: both copies are whole, rescue goes through, and the same command finishes, or the trial is open.
         r.repo.publish(universe() + [new_client('9.9.9-1')])
         for point in CLIENT_POINTS:
