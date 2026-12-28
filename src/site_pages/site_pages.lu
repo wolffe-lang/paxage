@@ -549,7 +549,10 @@ fn versions_line(input: Input) -> str {
     "Timestamp version {stamp}, valid until {until}. Snapshot version {snapshot}, targets version {targets}."
 }
 
+fn target_before(a: meta.Entry, b: meta.Entry) -> bool { before(a.path, b.path) }
+
 fn receipt(input: Input) -> List[byte] {
+    let _again = list.sorted_by(input.targets, target_before)
     // Sorted by their places: not the entries themselves, for wolf-lang#1597 (tools/check-sort-types).
     var order = List[Named]()
     for i in 0..input.targets.len {
