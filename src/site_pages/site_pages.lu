@@ -1142,22 +1142,40 @@ fn directory(path: str) -> str {
     ""
 }
 
-/// Checks the whole generation, makes its pages once to measure them, and then writes them below `out`, which must not exist
-/// yet: directories 0755, files 0644. A refusal from any check leaves nothing on disk.
-pub fn publish(out: str, input: Input) -> Output {
+/// A generation that was checked, and what its pages take; or the refusal.
+pub struct Measured { survey: Survey, tree: Tree, error: str }
+
+/// Checks the whole generation and makes its pages once to measure them. `out` must not exist yet, and its disk must have
+/// the room. Nothing is written.
+pub fn measure(out: str, input: Input) -> Measured {
     let s = survey(input)
-    if s.error != "" { return refused(s.error) }
-    if fs_exists(out) { return refused("immutable-rewrite") }
-    let measured = copy region { make(input, s, "") }
-    if measured.error != "" { return refused(measured.error) }
-    var error = room(out, measured, input.room)
-    if error == "" { error = directory(out) }
+    var m = Measured {
+        error: copy s.error,
+        survey: s,
+        tree: Tree { out: "", rows: List[Row](), error: "" },
+    }
+    if m.error == "" && fs_exists(out) { m.error = "immutable-rewrite" }
+    if m.error != "" { return m }
+    m.tree = copy region { make(input, m.survey, "") }
+    m.error = copy m.tree.error
+    if m.error == "" { m.error = room(out, m.tree, input.room) }
+    m
+}
+
+/// Writes a measured generation below `out`: directories 0755, files 0644, the inventory last. A tree without an inventory
+/// is one that was not finished.
+pub fn write(out: str, input: Input, m: Measured) -> Output {
+    if m.error != "" { return refused(m.error) }
+    let error = directory(out)
     if error != "" { return refused(error) }
-    let written = copy region { make(input, s, out) }
+    let written = copy region { make(input, m.survey, out) }
     if written.error != "" { return refused(written.error) }
     let last = written.rows.len - 1
-    if last != measured.rows.len - 1 || written.rows[last].sha256 != measured.rows[last].sha256 {
+    if last != m.tree.rows.len - 1 || written.rows[last].sha256 != m.tree.rows[last].sha256 {
         return refused("site-changed")
     }
     Output { files: written.rows.len, error: "" }
 }
+
+/// Both in turn. A refusal from any check leaves nothing on disk.
+pub fn publish(out: str, input: Input) -> Output { write(out, input, measure(out, input)) }

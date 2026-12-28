@@ -1,6 +1,7 @@
 //! member: false
 //! Test-only site renderer probe, never shipped: renders an UNSIGNED bundle so the page rows can run without a signed
-//! repository. Arguments: BUNDLE OUT. BUNDLE holds `site.json` (now, base, room, program, roles, grants),
+//! repository. Arguments: BUNDLE OUT. BUNDLE holds `site.json` (now, base, room, program, roles, grants, and for some rows
+//! `alter`, the object to alter, and `alter_after`, `check` or `measure`),
 //! `targets.json` (`{"targets": {LOGICAL: {length, hashes: {sha256}, custom: {name, version, architecture, kind}}}}`)
 //! and `objects/<sha256>` for every manifest and sidecar. Nothing here authenticates anything; `repo index` is the
 //! only path that renders a real repository, after verifying it.
@@ -40,6 +41,12 @@ fn checked(path: str, e: meta.Entry, now: int) -> str {
     }
     let s = site_data.parse(object.bytes, now)
     copy s.error
+}
+
+/// Puts the bundle's file `altered` in the place of an object, as something else on the machine might.
+fn altered(bundle: str, digest: str) -> bool {
+    let other = io.read("{bundle}/altered", 1048576)
+    other.error == "" && io.replace("{bundle}/objects", digest, "next", other.bytes) == ""
 }
 
 fn main() -> int {
@@ -105,7 +112,11 @@ fn main() -> int {
         program: text(site, 0, "program"),
         room: options.integer(text(site, 0, "room")),
     }
-    let o = site_pages.publish(a[1], input)
+    let moment = text(site, 0, "alter_after")
+    if moment == "check" && !altered(bundle, text(site, 0, "alter")) { return fail("alter") }
+    let measured = site_pages.measure(a[1], input)
+    if moment == "measure" && !altered(bundle, text(site, 0, "alter")) { return fail("alter") }
+    let o = site_pages.write(a[1], input, measured)
     if o.error != "" { return fail(o.error) }
     print("pages {o.files}")
     0
