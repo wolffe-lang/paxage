@@ -669,6 +669,25 @@ def main():
         check(p.returncode == 0 and size > 1 << 30, row, repr((p.returncode, size, p.stderr[:200])))
         shutil.rmtree(work / row)
 
+    def row_altered(row):
+        # A file that was checked is replaced by another sound one of the same length before it is read again.
+        for case, kind, when, want in (('manifest-after-check', 'manifest', 'check', 'manifest-hash'),
+                                       ('manifest-after-measure', 'manifest', 'measure', 'manifest-hash'),
+                                       ('sidecar-after-measure', 'site-data', 'measure', 'target-hash')):
+            place = work / f'{row}-{case}'
+            place.mkdir(mode=0o700)
+            targets = bundle(place / 'bundle', pair)
+            digest = targets[f'alpha-1-1.{kind}']['hashes']['sha256']
+            kept = (place / 'bundle/objects' / digest).read_bytes()
+            other = kept.replace(b'test-only', b'best-only').replace(b'Alpha summary', b'Omega summary')
+            (place / 'bundle/altered').write_bytes(other)
+            told = json.loads((place / 'bundle/site.json').read_text())
+            (place / 'bundle/site.json').write_text(json.dumps({**told, 'alter': digest, 'alter_after': when}))
+            out = place / 'out'
+            p = subprocess.run([str(probe), str(place / 'bundle'), str(out)], capture_output=True, timeout=120, cwd=place)
+            check(other != kept and p.returncode == 1 and p.stderr == f'site-probe: {want}\n'.encode()
+                  and out.exists() == (when == 'measure') and not (out / 'site-inventory.json').exists(), f'{row}-{case}', repr((p.returncode, p.stderr[:200])))
+
     def row_path(row):
         refused(row, [Package('alpha', '1-1')], 'site-path', names={('alpha', '1-1'): '..'})
 
@@ -708,7 +727,7 @@ def main():
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
         ('site-determinism', row_determinism), ('site-many-packages', row_many_packages),
-        ('site-no-space', row_no_space), ('site-memory', row_memory), ('site-path', row_path),
+        ('site-no-space', row_no_space), ('site-memory', row_memory), ('site-altered', row_altered), ('site-path', row_path),
         ('site-producer-plan', row_plan),
     ]
     if args.large:
