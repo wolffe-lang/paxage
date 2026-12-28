@@ -705,7 +705,7 @@ fn broken(s: Survey) -> str {
     var current = Map[int, bool]()
     for g in s.groups { current[g.current] = true }
     for i in 0..s.offers.len {
-        if !(current[i] else false) { continue }
+        let _current = current[i] else false
         for n in unmet(s, i) {
             return "site-required-dependency-missing {model.id(s.offers[i].pkg)} requires {edge(n)}"
         }
