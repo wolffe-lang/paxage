@@ -1388,11 +1388,10 @@ fn index_pages(o: options.Options, now: int) -> str {
         top = index_client.top(loaded.value.targets)
         error = copy top.error
     }
-    var listed = List[site_pages.Listed]()
+    var versions = Versions { listed: List[site_pages.Listed](), error: "" }
     if error == "" && top.height > 0 {
-        let versions = site_versions(mut r, objects, loaded.value, top, now)
+        versions = site_versions(mut r, objects, loaded.value, top, now)
         error = copy versions.error
-        listed = copy versions.listed
     }
     if error == "" {
         clock = io.lock(objects)
@@ -1401,9 +1400,12 @@ fn index_pages(o: options.Options, now: int) -> str {
     if error == "" && top.height == 0 {
         error = index_objects(mut r, objects, loaded.value)
         if error == "" { error = site_objects(objects, loaded.value, now) }
-        listed = site_pages.listed(loaded.value.targets.entries, "{objects}/objects/sha256")
+        versions.listed = site_pages.listed(
+            loaded.value.targets.entries,
+            "{objects}/objects/sha256",
+        )
     }
-    if error == "" { error = site_tree(o, listed, top, loaded.value, now) }
+    if error == "" { error = site_tree(o, versions.listed, top, loaded.value, now) }
     if error == "" {
         for entry in loaded.value.targets.entries {
             if !meta.known_kind(entry.kind) && entry.kind != site_data.kind() {
@@ -1435,6 +1437,16 @@ fn role(m: meta.Meta) -> site_pages.Role {
 /// The versions of an index that was checked, for the site, or the refusal.
 struct Versions { listed: List[site_pages.Listed], error: str }
 
+/// Hands the walk the page it wants, from the local repository. The walk checks it.
+fn page_into(mut walk: index.Walk, repo: str, next: str) {
+    let page = io.read("{repo}/index/{next}", index.length(walk))
+    if page.error == "not-found" {
+        index.absent(mut walk)
+    } else {
+        index.give(mut walk, page.bytes)
+    }
+}
+
 /// Checks the package index and all it names as `repo verify` does (TRUST T27), then reads what the site shows of it. The
 /// payloads of the plain list are fetched as they are without an index. The caller holds no cache lock.
 fn site_versions(
@@ -1462,9 +1474,7 @@ fn site_versions(
     var walk = index.start(top, ["package"], false)
     var next = index.wants(walk)
     while next != "" && out.error == "" {
-        let page = cache.page(mut r, objects, next, index.length(walk))
-        if page.error != "" { out.error = copy page.error; break }
-        index.give(mut walk, page.bytes)
+        region one { page_into(mut walk, r.name, next) }
         for e in walk.entries {
             if e.key[0] != "package" { continue }
             let one = copy region { index_check.shown(r.name, e, known) }
