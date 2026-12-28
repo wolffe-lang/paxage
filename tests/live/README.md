@@ -175,7 +175,12 @@ python3 -I tests/live/self_upgrade.py --stick "$STICK" --pax "$PAX" --bin "$BIN"
 It needs a loopback-only container, KVM, OpenSSL 3, the toolchain in `.wolf-bin`, and what `target_lock.py` needs. After each start
 the disk is read with its journal replayed: both copies of the client by their digests, the record of the replacement, and what
 is left over. `--case`, `--fs` and `--leg` select rows. `FOUND` lines say how long after `rescue` the client's line came. That
-is measured, not judged.
+is measured, not judged; `--case time` does it five times each with 3, 100 and 255 packages installed.
+
+`tests/live/self_cut.py` takes the same options and cuts the power instead. It records every write of one start with
+`tools/nbd-recorder`. After each flush it reads what the disk would hold: both copies, the record, files left without a name, and
+what `e2fsck` says. PAX is then started from the first and last cut of each state of the replacement. A red cut's inputs are kept
+in `OUT`, and `--image` makes that disk from them again.
 
 ## Public-site rows
 
