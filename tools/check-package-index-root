@@ -293,6 +293,39 @@ def all_versions(name):
     check(not wrong, name, repr(wrong[:2]))
 
 
+def bodies(root, names):
+    """What stands in each package's file."""
+    paths = {n: root / f'usr/share/{n}/{n}' for n in names}
+    return {n: p.read_text() for n, p in paths.items() if p.is_file()}
+
+
+@row('index-all-versions-200')
+def all_versions_200(name):
+    # 200 packages of one site, each by name through every version, up and down. They do not move together: at every step
+    # each version is asked for by some package of the group, so newer and older ones are found in one search. Each group
+    # has a root of its own, because a directory root moves what a request does not name to the newest (CLI C13). The
+    # whole tree and the database are checked after each command.
+    order, size = ['1~rc-1', '1-1', '10-1'], 25
+    way = order + order[-2:0:-1]
+    s, names = Shelf('all-200'), [f'p{i:03d}' for i in range(200)]
+    s.put(*[ct.simple(n, v) for n in names for v in order])
+    s.publish()
+    wrong, moves = [], set()
+    for first in range(0, len(names), size):
+        root, group, now = s.root(f'{first}'), names[first:first + size], {}
+        for step in range(len(way) + 1):
+            want = {n: way[(i + step) % len(way)] for i, n in enumerate(group)}
+            p = run(root, 'install', *[f'{n}={v}' for n, v in want.items()])
+            moves |= {(n, now.get(n), v) for n, v in want.items()}
+            now = want
+            if not (p.returncode == 0 and installed(root) == now and bodies(root, group) == {n: f'{n} {v}\n' for n, v in now.items()} and
+                    run(root, 'verify').returncode == 0):
+                wrong.append((first, step, ct.describe(p)[-300:]))
+                break
+    # For each package the first install, two moves up and two down.
+    check(not wrong and len(moves) == len(names) * (len(way) + 1), name, f'{wrong[:2]} moves={len(moves)}')
+
+
 @row('index-many-newer')
 def many_newer(name):
     # Thousands of versions newer than the installed one. Only the newest has files: a client that fetched any other would refuse.
