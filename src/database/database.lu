@@ -466,7 +466,7 @@ fn reference(p: Part) -> str {
 fn named(p: Part, bytes: List[byte]) -> literal.Data {
     var none = literal.Data { nodes: List[literal.Node](), error: "" }
     if bytes.len == 0 { none.error = "parts-missing"; return none }
-    if bytes.len != p.length || sha2.to_hex(sha2.sum256(bytes)) != p.sha256 {
+    if sha2.to_hex(sha2.sum256(bytes)) != p.sha256 {
         none.error = "parts-hash"
         return none
     }
