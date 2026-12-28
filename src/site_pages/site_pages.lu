@@ -50,6 +50,7 @@ pub struct Listed {
 
 /// Everything one generation's pages are made from. `targets` is the plain list and `index` the signed index field, or "".
 /// `room` stands in for the free bytes of the disk; -1 asks the disk. `previous` is an earlier site, or "".
+/// `since` is the list whose payloads were not read again, or "".
 pub struct Input {
     listed: List[Listed],
     targets: List[meta.Entry],
@@ -61,6 +62,7 @@ pub struct Input {
     program: str,
     room: int,
     previous: str,
+    since: str,
 }
 
 /// How many files the site has and how many of them the previous one had already, or the refusal that stopped it.
@@ -1032,6 +1034,10 @@ fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     put_text(mut t, "get-started/index.html", shell("Get started", 1, s.now, s.deadline, started))
     var status = "<p>Signed time: not recorded.</p>\n<p>Generation: {generation}</p>\n"
     status += "<p>Verification time: {s.now}. Earliest expiry: {s.deadline}.</p>\n<p>{s.counts}</p>\n"
+    if input.since != "" {
+        status += "<p>Payloads and build records that targets list {esc(input.since)} named were not read again for "
+        status += "this site.</p>\n"
+    }
     status += table_head(
         "Signed roles",
         ["Role", "Version", "Expires", "Envelope SHA-256", "Length"],

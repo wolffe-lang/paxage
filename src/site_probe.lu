@@ -112,6 +112,7 @@ fn main() -> int {
         program: text(site, 0, "program"),
         room: options.integer(text(site, 0, "room")),
         previous: text(site, 0, "previous"),
+        since: "",
     }
     let moment = text(site, 0, "alter_after")
     if moment == "check" && !altered(bundle, text(site, 0, "alter")) { return fail("alter") }
