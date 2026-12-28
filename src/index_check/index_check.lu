@@ -135,7 +135,6 @@ pub fn version(
         if f.kind == "manifest" { manifest = place(r, dir, f) }
         if f.kind == "site-data" { site = place(r, dir, f) }
         let listed = plain[f.path] else ""
-        if listed != "" && listed != "{f.length} {f.digest}" { return "index-plain {title}" }
         if f.kind == "payload" {
             if e.removed != "" &&
                 (r.network || !fs_exists("{r.name}/targets/{f.digest}.{f.path}")) {
