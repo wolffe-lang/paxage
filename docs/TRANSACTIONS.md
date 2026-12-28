@@ -219,6 +219,9 @@ process-wide working directory is sound.
   | `parts-more`, `parts-fewer` | the chain has more or fewer parts or rows than `db.pxg` says |
 
   The words for a wrong field, row or schema are those of the first form.
+
+  `self-test` says `reads database 2` for this form. On a system whose current record is in parts, a client that does
+  not say so is not taken in (X14).
 - `transactions/t<N>/`: the one in-flight transaction to generation N. It holds
   `intent`, `backup/<i>` and `stage/<package>/`.
 - `kernel-reserve/<sha256>.payload`: the reserve of the outgoing kernel package,
