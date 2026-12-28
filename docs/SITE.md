@@ -70,7 +70,8 @@ later step answers such paths from the root.
   are sorted by the bytes of the name, then architecture, then slot.
 - **Labels.** Among the versions listed for one identity, ordered by paxage's version comparison, the newest is
   "Current" and the next is "Previous"; both carry the install text. Any older version still listed reads "Older,
-  still listed" and carries no install text.
+  still listed" and carries no install text. Its page links to the two commands on the get-started page that go back to
+  it, unless something it requires is not listed.
 - **Missing dependencies.** An older version may require something that nothing in the generation provides. It is shown,
   its page names each such dependency, and it has no install text. A current version like that refuses the whole site.
 - **Version page.** Identity and label, the install text where it applies, the site-data fields, the licence,
