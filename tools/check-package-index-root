@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """install, upgrade and versions over a package index (TRUST T22 and T25), on directory roots.
 
-    check-package-index-root [--rows a,b] [--old-client PROGRAM]
+    check-package-index-root [--rows a,b] [--old-client PROGRAM]...
 
 Each site is made here: packages packed by the client, the index by tools/generate-package-index, and every list signed with
 the right throw-away key, so that a refusal can only come from what the row is about. A site served over loopback HTTP
@@ -41,7 +41,7 @@ check, refused, ok, pxg = oc.check, oc.refused, oc.ok, oc.pxg
 NOW, EXPIRES = ct.NOW, oc.EXPIRES
 SUFFIX = {'manifest': 'manifest', 'payload': 'payload.tar', 'buildinfo': 'buildinfo'}
 ROWS = {}
-OLD = None
+OLD = []
 
 
 def row(name):
@@ -94,11 +94,12 @@ class Shelf:
         return tree
 
     def publish(self, plain=(), index=True, edit=None):
-        """Signs a list and makes it the one clients see. plain names the versions in the plain list, by package name."""
+        """Signs a list and makes it the one clients see. plain names the packages of the plain list, or says of a name and a
+        version whether it is in it."""
         self.n += 1
         targets = {}
         for (name, version), entries in self.on.items():
-            if name in plain:
+            if plain(name, version) if callable(plain) else name in plain:
                 for kind, f in entries[0]['value']['files'].items():
                     targets[f'{name}-{version}.{SUFFIX[kind]}'] = {
                         'length': f['length'], 'hashes': {'sha256': f['sha256']},
@@ -391,6 +392,47 @@ def forget(root):
     (trust / 'current').write_bytes(gi.canonical({**current, 'hash': gi.digest(path.read_bytes())}))
 
 
+@row('index-old-clients')
+def old_clients(name):
+    # Released clients from before the index, once a list has one. The plain list stays as it was, with a newer pxg and one
+    # package that they cannot read, whose name says what to do. New versions stand in the index alone.
+    if not OLD:
+        print(f'SKIP {name} reason=no --old-client given; it needs released programs')
+        return
+    line = 'ignored pxg-upgrade-first 1-1: needs feature index'
+    for i, old in enumerate(OLD):
+        said = ct.pxg('version', binary=old).stdout.split()
+        at = f'{name}-{said[1]}'
+        s = Shelf(f'switch-{i}')
+        s.put(ct.simple('a'), ct.simple('b'), ct.simple('pxg'))
+        s.publish(plain=('a', 'b', 'pxg'), index=False)
+
+        def do(root, verb, *args):
+            return ct.pxg(verb, '--root', root, *args, *([] if verb in ('status', 'verify') else ['--now', NOW]), binary=old)
+        used, fresh = s.root('used'), s.root('fresh')
+        p = do(used, 'install', 'a')
+        check(p.returncode == 0 and line not in p.stdout, f'{at}-before', ct.describe(p))
+        frozen = {n for n, _ in s.on}
+        s.put(ct.simple('new'), ct.simple('a', '2-1'))
+        s.put(ct.simple('pxg-upgrade-first'), needs=['index'])
+        s.put(ct.simple('pxg', '2-1'))
+        s.publish(plain=lambda n, v: n in frozen and (n, v) != ('a', '2-1') or n == 'pxg-upgrade-first')
+        for kind, root, have in ('used', used, {'a': '1-1'}), ('fresh', fresh, {}):
+            p = do(root, 'upgrade')
+            holds(root, p, f'{at}-{kind}-upgrade', have, [line])
+            p = do(root, 'install', 'b')
+            holds(root, p, f'{at}-{kind}-frozen', {**have, 'b': '1-1'}, [line])
+            p = do(root, 'install', 'new')
+            check(p.returncode == 3 and line in p.stdout.splitlines() and 'unsatisfiable' in p.stderr and
+                  installed(root) == {**have, 'b': '1-1'} and run(root, 'verify').returncode == 0, f'{at}-{kind}-new', ct.describe(p))
+            p = do(root, 'install', 'pxg')
+            holds(root, p, f'{at}-{kind}-pxg', {**have, 'b': '1-1', 'pxg': '2-1'}, [line])
+            # The newer client on the same root finds what the older one could not.
+            p = run(root, 'install', 'new', 'a')
+            check(p.returncode == 0 and line not in p.stdout and installed(root).get('new') == '1-1', f'{at}-{kind}-then', ct.describe(p))
+            holds(root, run(root, 'upgrade'), f'{at}-{kind}-then-upgrade', {'a': '2-1', 'b': '1-1', 'new': '1-1', 'pxg': '2-1'})
+
+
 @row('index-old-root')
 def old_root(name):
     # A released client before the index on a root this one has used, and then this one again.
@@ -405,20 +447,22 @@ def old_root(name):
     if not OLD:
         print(f'SKIP {name}-released reason=no --old-client given; it needs a released program')
         return
+    # The last one given: the newest from before the index.
+    old = OLD[-1]
     s = Shelf('old-client')
     s.put(ct.simple('a'), ct.simple('b'))
     s.publish(plain=('a',))
     root = s.root('new')
     run(root, 'install', 'a')
     for args in ('status',), ('verify',), ('upgrade', '--now', NOW), ('install', 'a', '--now', NOW):
-        p = ct.pxg(args[0], '--root', root, *args[1:], binary=OLD)
+        p = ct.pxg(args[0], '--root', root, *args[1:], binary=old)
         check(p.returncode == 0, f'{name}-released-{args[0]}', ct.describe(p))
     p = run(root, 'install', 'a')
     check(p.returncode == 0, f'{name}-released-back', ct.describe(p))
     s.publish(plain=('a', 'b'), index=False)
     refused(run(root, 'install', 'b'), f'{name}-released-remembers', 1, 'paxage: update: targets: index-lost\n')
     # The gap TRUST T25 names: once the older client has accepted such a list, nothing on the root says there was an index.
-    p = ct.pxg('install', '--root', root, 'b', '--now', NOW, binary=OLD)
+    p = ct.pxg('install', '--root', root, 'b', '--now', NOW, binary=old)
     q = run(root, 'install', 'b')
     check(p.returncode == 0 and q.returncode == 0, f'{name}-released-forgets', ct.describe(q))
 
@@ -599,10 +643,10 @@ def signpost(name):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--rows', default='')
-    p.add_argument('--old-client', type=Path, help='a released paxage from before the index, 0.5.1 or older')
+    p.add_argument('--old-client', type=Path, action='append', default=[], help='a released paxage from before the index, 0.5.1 or older')
     a = p.parse_args()
     global OLD
-    OLD = a.old_client and a.old_client.resolve()
+    OLD = [x.resolve() for x in a.old_client]
     names = a.rows.split(',') if a.rows else list(ROWS)
     if set(names) - set(ROWS):
         p.error(f'unknown rows {sorted(set(names) - set(ROWS))}')
