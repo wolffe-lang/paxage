@@ -198,7 +198,7 @@ def prepare(root, args, repo, case, ca, trust):
 
 
 @contextmanager
-def machine(top, case, port, network=True):
+def machine(top, case, port, network=True, more=()):
     # qemu-run takes an executable through PAX_QEMU. Add the clock and a
     # restricted, single-destination forward only to the actual boot.
     relay = HERE / 'relay.py'
@@ -207,6 +207,7 @@ def machine(top, case, port, network=True):
     if case not in REFUSALS and network:
         extra += ['-netdev', 'user,id=testnet,restrict=on,guestfwd=tcp:10.0.2.100:443-cmd:'
                   f'python3 -I {relay} {port}', '-device', 'virtio-net-pci,netdev=testnet']
+    extra += more
     shim = top / 'qemu'
     shim.write_text('#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\n'
                     f'if "-machine" in a: a.extend({extra!r})\n'
