@@ -140,6 +140,7 @@ fn main() -> int {
         ["signal-9", "#!/bin/sh\nkill -9 $$\n"],
         ["time", "#!/bin/sh\nexec sleep 30\n"],
         ["not-found", "#!/no/such/shell\n"],
+        ["cannot-start-8", "not a program\n"],
     ] {
         r = root(top, "fails-{u[0]}", u[1], OLD, open(u[1]))
         let from = os_clock_ns() / 1000000
