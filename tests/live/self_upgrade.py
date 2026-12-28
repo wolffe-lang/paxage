@@ -15,6 +15,7 @@ that carries PAX's update lock, as in target_lock.py.
     exit, crash, hang   a signed client whose trial ends with 3, by a trap or never: login is reached with the old one
     bad-client    bin/pxg is overwritten on the stopped disk: put back from the recovery copy before login
     bad-recovery  the recovery copy is overwritten: no login, and nothing changes
+    time          only when named: how long after `rescue` the client's line comes with 3, 100 and 255 packages installed
 
 Every row reads the console and then the stopped disk; the disk decides.
 """
@@ -47,6 +48,9 @@ MADE = {'new': ('0.9.1', ''), 'older': ('0.9.0', ''),
         'hang': ('0.9.2', '    while opts.root == "/" { time_sleep_ms(1000) }\n')}
 WHY = {'exit': 'exit-3', 'crash': 'exit-134', 'hang': 'time'}
 CASES = ('self', 'restart', 'indexed', *WHY, 'bad-client', 'bad-recovery')
+# Packages installed before the new client, files in each, MiB of the root partition, and its inodes. A root holds 256 packages.
+SIZES = ((3, 10, 96, ()), (100, 100, 192, ('-N', '20000')), (255, 200, 640, ('-N', '80000')))
+STARTS = 5
 IDLE, ENTERED, LOGIN = 'rescue: nothing to do', 'init: package recovery complete', 'pax login:'
 failed = 0
 
@@ -120,7 +124,7 @@ def plain(ct, work, packages):
     repo = ct.Repo(work)
     repo.setup()
     repo.publish(packages)
-    return SimpleNamespace(repo=repo.repo, trust=trusted(ct, repo.pinned, work / 'trust'))
+    return SimpleNamespace(repo=repo.repo, trust=trusted(ct, repo.pinned, work / 'trust'), url=repo.url, pinned=repo.pinned)
 
 
 def indexed(ct, work, listed, only):
@@ -159,7 +163,7 @@ class System:
         self.o, self.k, self.fs, self.leg, self.n = o, k, fs, leg, 0
         self.tag, self.top = f'{fs}-{leg} {name}', o.out / f'{name}-{fs}-{leg}'
         self.top.mkdir()
-        self.password, self.img = secrets.token_hex(16), self.top / 'a.img'
+        self.password, self.img, self.waited = secrets.token_hex(16), self.top / 'a.img', None
         docroot = self.top / 'www/pax'
         shutil.copytree(site.repo, docroot)
         need(not list(docroot.rglob('*.key')) and not list(site.trust.rglob('*.key')), 'private input in the web root or the state')
@@ -178,13 +182,18 @@ class System:
         for src, dest in ((o.bin / 'login', 'bin/login'), (o.bin / 'init', 'bin/init'), (k.ct.BIN, CLIENT), (k.ct.BIN, RECOVERY)):
             shutil.copyfile(src, root / dest)
             (root / dest).chmod(0o755)
-        H['prepare'](root, o, SimpleNamespace(pinned=None), 'install', k.ca, site.trust)
+        # A system that has packages already comes with its own state; the others start at generation 0.
+        held = getattr(site, 'root', None)
+        H['prepare'](root, o, SimpleNamespace(pinned=None), 'enroll' if held else 'install', k.ca, site.trust)
+        if held:
+            run('cp', '-a', f'{held}/.', root)
         k.ct.recorded(k.ct.mark(root, IDS['a']))
         T['disk'](k.v, self.img, 'a', root, self.fs)
         shutil.rmtree(root)
 
-    def start(self, session, maintenance=True):
-        """One start of the machine, its power cut at the end of `session`; what the session answered and the console."""
+    def start(self, session, maintenance=True, more=()):
+        """One start of the machine, its power cut at the end of `session`; what the session answered and the console. With `more`,
+        those words give QEMU its disk."""
         self.n += 1
         out = self.top / f'start-{self.n}'
         out.mkdir()
@@ -193,8 +202,8 @@ class System:
                         f'    cmdline: quiet root=/dev/vda2 rootfstype={self.fs} rw{" pax.maintenance=pxg" if maintenance else ""}\n')
         run(self.o.pax / 'tools/mkimage', '--conf', conf, self.o.elf, out / 'boot.iso')
         self.k.rows.ARGS = SimpleNamespace(leg=self.leg, accel=self.o.accel)
-        with H['machine'](out, 'install', self.port):
-            con = self.k.rows.Console(out, out / 'boot.iso', self.img)
+        with H['machine'](out, 'install', self.port, more=list(more)):
+            con = self.k.rows.Console(out, out / 'boot.iso', None if more else self.img)
         try:
             answer = session(con)
         finally:
@@ -229,9 +238,9 @@ class System:
                         seen[name] = time.monotonic()
             con.pump = watched
             answer = session(con)
-            if set(seen) == {'rescue', 'client'} and maintenance is False:
-                print(f'FOUND {self.tag} start-{self.n}: the client\'s line came {seen["client"] - seen["rescue"]:.2f} s after rescue\'s',
-                      flush=True)
+            self.waited = seen['client'] - seen['rescue'] if len(seen) == 2 and not maintenance else None
+            if self.waited is not None:
+                print(f'FOUND {self.tag} start-{self.n}: the client\'s line came {self.waited:.2f} s after rescue\'s', flush=True)
             return answer
         return self.start(inner, maintenance)
 
@@ -315,13 +324,13 @@ def passed(version):
     return f'client: {version}-1 passed its trial and is the recovery copy too'
 
 
-def place(s, kind, more=None):
+def place(s, kind, more=None, generation=1):
     """`install pxg` in maintenance: the new client in place and on trial, and no other change until it has been tried."""
     version = MADE[kind][0]
 
     def session(con):
         s.enter(con)
-        if not s.ask(con, 'install', 'install pxg', 0, 'install ok generation=1', waiting(version)):
+        if not s.ask(con, 'install', 'install pxg', 0, f'install ok generation={generation}', waiting(version)):
             raise ValueError('the new client was not put in place')
         s.ask(con, 'on-trial', 'status', 1, f'client {OLD}; {version}-1 is on trial: exit, then retry, or restart')
         s.ask(con, 'closed', 'install paper', 1, 'paxage: client-trial: …')
@@ -435,6 +444,59 @@ def bad_recovery(s):
     say(f'{s.tag} no-login-disk', vars(after) == vars(before), f'{vars(before)} then {vars(after)}')
 
 
+def many(ct, work, packages, count, files):
+    """A repository of `count` packages beside `packages`, and a root that has them, as this client installed them here. What it
+    holds is then said to come from the official address, for which `plain` has made the trust."""
+    lots = [ct.Package(f'lot{i:03d}', '1-1', {'usr': ('dir', 0o755), 'usr/share': ('dir', 0o755), f'usr/share/lot{i:03d}': ('dir', 0o755),
+                       **{f'usr/share/lot{i:03d}/{n:03d}': ('file', 0o644, f'{i} {n}\n'.encode()) for n in range(files)}}) for i in range(count)]
+    site = plain(ct, work, [*packages, *lots])
+    root, state = work / 'held', work / 'held' / FX['STATE']
+    root.mkdir(mode=0o755)
+    names = [p.name for p in lots]
+    steps = [('init', '--repo', site.url, '--pinned-root', site.pinned, '--arch', ct.ARCH, '--slot', ct.SLOT),
+             *(('install', *names[i:i + 25]) for i in range(0, count, 25))]
+    for verb, *args in steps:
+        p = ct.pxg(verb, '--root', root, *args, '--now', ct.NOW, timeout=600)
+        need(p.returncode == 0, f'{verb}: {ct.describe(p)}')
+    pointer = (state / 'current').read_bytes()
+    for db in (state / 'generations').glob('*/db.pxg'):
+        data = db.read_bytes()
+        new, n = re.subn(rb'repository: "[^"]*"', b'repository: "' + BASE.encode() + b'"', data)
+        need(n == 1, f'no single repository in {db}')
+        pointer = pointer.replace(FX['sha'](data).encode(), FX['sha'](new).encode())
+        db.write_bytes(new)
+    (state / 'current').write_bytes(pointer)
+    shutil.rmtree(state / 'trust')
+    shutil.copytree(site.trust, state / 'trust')
+    (state / 'trust').chmod(0o700)
+    for p in (root / FX['CACHE'] / 'objects/sha256').iterdir():
+        p.unlink()
+    site.root, site.generation = root, len(steps)
+    return site
+
+
+def sized(k, mib, inodes):
+    """Disks from here on have a root partition of this size."""
+    at = T['disk'].__globals__
+    at.update(MIB=mib, TOTAL=20480 + mib * 2048 + 2048, INODES=inodes)
+    k.v = T['tables']()
+
+
+def timed(s, count):
+    """The same new client tried STARTS times, each from a copy of one disk. It is a measurement: nothing here says what is too long."""
+    place(s, 'new', generation=s.generation)
+    keep, times = s.top / 'keep.img', []
+    run('cp', '--sparse=always', s.img, keep)
+    for i in range(STARTS):
+        run('cp', '--sparse=always', keep, s.img)
+        s.says(f'time-{count}-{i + 1}', s.ordinary(), IDLE, passed('0.9.1'), ENTERED, LOGIN)
+        times.append(s.waited)
+    keep.unlink()
+    s.holds(f'time-{count}', 'new', 'new', *accepted(s))
+    need(None not in times, f'a start had no client line: {times}')
+    print(f'FOUND trial with {count} packages: longest {max(times):.2f} s of {[f"{t:.2f}" for t in times]}', flush=True)
+
+
 ROWS = {'self': self_, 'restart': restart, 'indexed': from_index, **{k: refused(k) for k in WHY},
         'bad-client': bad_client, 'bad-recovery': bad_recovery}
 
@@ -449,15 +511,29 @@ def site_of(k, case, work):
     return plain(ct, work, [paper, *(k.clients.package(ct, kind) for kind in kinds)])
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ('stick', 'out', 'pax', 'bin', 'elf'):
-        p.add_argument('--' + name, type=lambda x: Path(x).resolve(), required=True)
-    p.add_argument('--case', action='append', choices=CASES)
-    p.add_argument('--fs', default='ext3,ext4')
-    p.add_argument('--leg', default='bios,uefi')
-    p.add_argument('--accel', default='kvm')
-    o = p.parse_args()
+def measure(o, k):
+    """The time case, on the first file system and firmware alone."""
+    fs, leg = o.fs.split(',')[0], o.leg.split(',')[0]
+    for count, files, mib, inodes in SIZES:
+        s, work = None, o.out / f'site-time-{count}'
+        sized(k, mib, inodes)
+        try:
+            paper = k.ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, FX['PAPER'])})
+            site = many(k.ct, work, [paper, k.clients.package(k.ct, 'new')], count, files)
+            s = System(o, k, site, f'time-{count}', fs, leg)
+            s.generation = site.generation
+            timed(s, count)
+        except (OSError, ValueError, SystemExit, subprocess.SubprocessError) as e:
+            say(f'{fs}-{leg} time-{count} setup', False, f'{type(e).__name__} {e}')
+        finally:
+            if s:
+                s.close()
+        shutil.rmtree(work, ignore_errors=True)
+    sized(k, 96, ())
+
+
+def ready(o):
+    """What every case shares: the shipped client, a certificate for the official name, the disks' tables and the new clients."""
     need(os.geteuid() == 0, 'requires an isolated container and its root')
     need(set(os.listdir('/sys/class/net')) == {'lo'}, 'refuse a networked host')
     o.out.mkdir(parents=True)
@@ -469,9 +545,24 @@ def main():
     rows = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rows)
     ca = TLS['Authority'](TLS['openssl_binary']()[0], o.out / 'ca', 'private-test')
-    k = SimpleNamespace(ct=ct, rows=rows, ca=ca, leaf=ca.leaf('test', ['DNS:pkg.lupp.us']), v=T['tables'](),
-                        clients=Clients(o.out, ct.BIN))
+    return SimpleNamespace(ct=ct, rows=rows, ca=ca, leaf=ca.leaf('test', ['DNS:pkg.lupp.us']), v=T['tables'](),
+                           clients=Clients(o.out, ct.BIN))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ('stick', 'out', 'pax', 'bin', 'elf'):
+        p.add_argument('--' + name, type=lambda x: Path(x).resolve(), required=True)
+    p.add_argument('--case', action='append', choices=[*CASES, 'time'])
+    p.add_argument('--fs', default='ext3,ext4')
+    p.add_argument('--leg', default='bios,uefi')
+    p.add_argument('--accel', default='kvm')
+    o = p.parse_args()
+    k = ready(o)
     for case in o.case or CASES:
+        if case == 'time':
+            measure(o, k)
+            continue
         try:
             site = site_of(k, case, o.out / f'site-{case}')
         except (OSError, ValueError, SystemExit, subprocess.SubprocessError) as e:
