@@ -7,6 +7,8 @@ canary the scheduled workflow runs. It is red when any of these holds:
   - the server certificate has less than 14 days left;
   - the TLS chain no longer completes under PAX's roots with the std client (an `update` ends in a TLS refusal);
   - `repo verify` of the whole repository against the pinned root fails;
+  - the line the server's own daily check leaves (checked.txt) is more than two days old or says that it failed;
+    while there is no such line, because the check is not installed there yet, that is a named SKIP;
   - the absence rows of tools/check-fetch-live fail for the names a published repository lacks (the next root and
     an absent object): an absent file must be a plain 404 and must not be cached.
 The pinned root is ci/canary-root.json. Until the repository's root is published and committed there, the live run
@@ -18,6 +20,7 @@ import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shutil
 import socket
 import ssl
@@ -32,6 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PIN = ROOT / 'ci/canary-root.json'
 MIN_TIMESTAMP_HOURS = 12
 MIN_CERT_DAYS = 14
+MAX_CHECK_HOURS = 48
 # The day the first publication is expected; a canary with no pinned root is a gate that is dark, so it may be dark
 # only until then.
 SKIP_UNTIL = datetime.date(2026, 12, 31)
@@ -54,6 +58,17 @@ def judge_cert(not_after, now):
 
 def judge_verify(returncode):
     return None if returncode == 0 else f'repo verify exited {returncode}'
+
+
+def judge_checked(line, now):
+    """The one line of the server's own check of everything: when it ended, and how."""
+    m = re.fullmatch(r'checked (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (ok|failed)( [ -~]*)?\n', line)
+    if not m:
+        return f'not a check line: {line[:80]!r}'
+    if m[2] != 'ok':
+        return line.strip()
+    age = (now - parse(m[1])).total_seconds() / 3600
+    return None if 0 <= age <= MAX_CHECK_HOURS else f'the last check is {age:.1f} h old, not within {MAX_CHECK_HOURS}'
 
 
 def judge_skip(today):
@@ -193,6 +208,21 @@ def live():
         emit(problem is None, 'canary-timestamp', problem or '')
     except (OSError, ValueError, KeyError) as e:
         emit(False, 'canary-timestamp', f'unreadable: {e}')
+    try:
+        own.connect()
+        with urllib.request.urlopen(urllib.request.Request(fl.REPO + 'checked.txt'), timeout=30, context=ctx) as r:
+            own.get(r.status)
+            line = r.read(1024).decode('ascii', 'replace')
+        problem = judge_checked(line, now)
+        emit(problem is None, 'canary-server-check', problem or '')
+    except urllib.error.HTTPError as e:
+        own.get(e.code)
+        if e.code == 404:
+            print("SKIP canary-server-check reason=the server has no checked.txt; its daily check is not installed yet", flush=True)
+        else:
+            emit(False, 'canary-server-check', f'status {e.code}')
+    except OSError as e:
+        emit(False, 'canary-server-check', f'unreadable: {e}')
     bin_ = fl.BIN
     p = subprocess.run([str(bin_), 'repo', 'verify', '--repo', fl.REPO, '--root', str(PIN), '--state', str(work / 'state'),
                         '--cache', str(work / 'cache'), '--tls-roots', str(der)], capture_output=True, text=True, timeout=600)
