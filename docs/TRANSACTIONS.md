@@ -769,6 +769,8 @@ recovery after 300, so a client that hangs has to be stopped well before.
 
 - **It ends with 0:** the recovery copy takes the locks again, looks at both copies and the record again, and replaces itself with
   the new client, by a whole copy and one rename. It says `client: V passed its trial and is the recovery copy too`.
+  When the disk has no room for that copy, the part that was made is removed and the trial is written down as not begun, so the
+  next start tries again.
 - **It ends in any other way,** or not at all: the recovery copy puts itself back as `bin/pxg`, writes down why, and says
   `client: V failed its trial (REASON); U is back`. The package stays installed. The same client is not tried again unless it is
   asked for by its version.
