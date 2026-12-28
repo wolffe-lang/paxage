@@ -431,6 +431,9 @@ fn list(mut p: Search, e: index.Entry, alone: bool) {
         })
         return
     }
+    var many = 0
+    for i in p.items { if i.p.name == key[1] { many += 1 } }
+    if many >= 64 { p.error = "candidates {key[1]}"; return }
     if mark != "" { (mut p.said).push("withdrawn {key[1]} {key[4]}: {e.withdrawn}") }
     (mut p.items).push(Item {
         entry: copy e,
