@@ -562,8 +562,9 @@ refused. It needs no root directory, reads no file, no clock and no network, and
 Success prints, on stdout and in this order: `self-test paxage RELEASE`; `check NAME ok` for `sha256`, `ed25519`,
 `manifest`, `metadata`, `database`, `intent`, `client-record`, `target-lock`, `package-state` and `index`; one line `reads NAME VERSION` for each format it
 reads, `reads feature F` for each manifest feature; and `self-test ok` last. A later client may add lines and never
-changes what one means. A client that takes another one in needs all of its own lines, with three exceptions: the lock's two only
-where the lock is, of the features only those of installed packages, and not `reads index 1`, because a client that knows no
+changes what one means. A client that takes another one in needs all of its own lines, with four exceptions: the lock's two only
+where the lock is, `reads database 2` only where the installed record is in parts (TRANSACTIONS X4), of the features only
+those of installed packages, and not `reads index 1`, because a client that knows no
 index works from the plain list.
 
 A failed check prints `check NAME failed` in its place, then `self-test-failed: NAME, ...` on stderr, exit 1. With
