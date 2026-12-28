@@ -27,6 +27,9 @@ pub struct Known {
     manifest: str,
     metadata: str,
     database: str,
+    parted: str,
+    piece: str,
+    part: str,
     pointer: str,
     intent: str,
     record: str,
@@ -52,6 +55,9 @@ pub fn known() -> Known {
         manifest: "manifest {{ schema: 1, features: [], name: \"known\", version: \"1-1\", arch: \"x86_64\", slot: \"default\", license: \"none\", sources: [source {{ name: \"source\", sha256: \"{ZEROS}\", length: 0 }}], buildinfo: \"{ZEROS}\", installed_bytes: 3, installed_inodes: 1, requires: [], optional: [], provides: [], conflicts: [], replaces: [], files: [file {{ path: \"known\", type: \"file\", mode: 420, owner: 0, group: 0, length: 3, sha256: \"{ABC}\", target: \"\" }}], configs: [], actions: [] }}",
         metadata: "{{\"signatures\":[],\"signed\":{{\"_type\":\"timestamp\",\"expires\":\"2030-01-01T00:00:00Z\",\"meta\":{{\"snapshot.json\":{{\"hashes\":{{\"sha256\":\"{ABC}\"}},\"length\":1,\"version\":1}}}},\"spec_version\":\"1.0.37\",\"version\":1}}}}",
         database: "database {{ schema: 1, features: [], generation: 1, transaction: \"t1\", arch: \"x86_64\", slot: \"default\", repository: \"/known\", ownership: \"privileged\", packages: [installed {{ name: \"known\", version: \"1-1\", arch: \"x86_64\", slot: \"default\", reason: \"explicit\", manifest: \"{ABC}\" }}], baselines: [], residuals: [], proposals: [], accounts: [], directories: [], pending: [] }}\n",
+        parted: "database {{ schema: 2, features: [], generation: 1, transaction: \"t1\", arch: \"x86_64\", slot: \"default\", repository: \"/known\", ownership: \"privileged\", parts: 1, rows: 1, first: piece {{ sha256: \"8965ac6e99b6df41231144ffadbb7646350bef9a64e017bceadaf25129dc21b6\", length: 179 }} }}\n",
+        piece: "pieces {{ schema: 2, features: [], parts: [part {{ kind: \"packages\", sha256: \"b4165ebcc555d71f0da27f6001ae6a66f2c2c0b0b7264d1fa680f519daeb5304\", length: 235, rows: 1 }}], next: [] }}\n",
+        part: "part {{ schema: 2, features: [], kind: \"packages\", rows: [installed {{ name: \"known\", version: \"1-1\", arch: \"x86_64\", slot: \"default\", reason: \"explicit\", manifest: \"{ABC}\" }}] }}\n",
         pointer: "current {{ schema: 1, features: [], generation: 1, database: \"{ABC}\", transaction: \"t1\" }}\n",
         intent: "paxage-intent\t1\ntransaction\tt1\nfrom\t0\nto\t1\ndatabase\t{ABC}\nops\t0\nend\t02f77a5b0e0b04bc7993bd7c7c22909c6d88ed52216e2dd3a755912924d24a51\n",
         record: "paxage-client 1\nactive 0.6.0 {ABC}\ntrial 0.6.1-1 {ZEROS}\nattempt 1\nfailed -\n",
@@ -108,7 +114,8 @@ fn metadata_ok(k: Known) -> bool {
             "spec-version"
 }
 
-/// The known package record is read and written again as the same bytes, and one of a later schema is refused.
+/// The known package record is read and written again as the same bytes, and one of a later schema is refused. In parts it is
+/// the same record, and a part or a piece that is not the one named is refused.
 fn database_ok(k: Known) -> bool {
     let g = db.parse(k.database.bytes())
     if g.error != "" || g.packages.len != 1 || db.render(g) != k.database { return false }
@@ -116,7 +123,20 @@ fn database_ok(k: Known) -> bool {
         return false
     }
     let c = db.parse_current(k.pointer.bytes())
-    c.error == "" && db.render_current(c) == k.pointer
+    if c.error != "" || db.render_current(c) != k.pointer { return false }
+    joined(k.parted, k.piece, k.part) == k.database &&
+        joined(k.parted, k.piece, text.replace(k.part, "1-1", "1-2")) ==
+            "database-invalid parts-hash" &&
+        joined(k.parted, text.replace(k.piece, "rows: 1", "rows: 2"), k.part) ==
+            "database-invalid parts-hash"
+}
+
+/// A record in parts, read from its three documents and written as one, or why it was refused.
+fn joined(head: str, piece: str, part: str) -> str {
+    var r = db.open(head.bytes())
+    for p in db.piece(mut r, piece.bytes()) { db.part(mut r, p, part.bytes()) }
+    let g = db.close(r)
+    if g.error != "" { g.error } else { db.render(g) }
 }
 
 /// The known intent of an empty transaction is read, and refused with one byte changed.
@@ -227,6 +247,7 @@ pub fn reads() -> List[str] {
     for f in package.known(List[str]()) { (mut out).push("reads feature {f}") }
     (mut out).push("reads metadata 1.0.37")
     (mut out).push("reads database 1")
+    (mut out).push("reads database 2")
     (mut out).push("reads intent 1")
     (mut out).push("reads client-record 1")
     (mut out).push("reads target-lock 1")
@@ -236,15 +257,16 @@ pub fn reads() -> List[str] {
 }
 
 /// What a new client has to read to work on this root: every format this one reads, the update lock's two only where the
-/// lock is, and of the manifest features those that an installed package has. Not `reads index 1`: a client that knows no
+/// lock is, the installed record's second form only where the record is in parts, and of the manifest features those that an
+/// installed package has. Not `reads index 1`: a client that knows no
 /// index works from the plain list of the same repository (TRUST T22), so an older one may come back. That holds for this
 /// format alone. A client that reads an earlier index and meets a later one can do nothing but upgrade itself.
-pub fn needed(marked: bool, features: List[str]) -> List[str] {
+pub fn needed(marked: bool, parted: bool, features: List[str]) -> List[str] {
     var out = List[str]()
     for line in reads() {
         if text.starts_with(line, "reads feature ") || line == "reads index 1" { continue }
         let lock = line == "reads target-lock 1" || line == "reads package-state 1"
-        if lock && !marked { continue }
+        if lock && !marked || line == "reads database 2" && !parted { continue }
         (mut out).push(line)
     }
     for f in features { (mut out).push("reads feature {f}") }
