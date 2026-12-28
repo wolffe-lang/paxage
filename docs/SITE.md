@@ -25,7 +25,8 @@ exists:
 
 A refusal writes nothing. A write failure after the checks can leave a partial tree, so publish only after success. A
 manifest or sidecar that is altered while the site is made refuses `manifest-hash` or `target-hash`, or `site-changed`
-when the second making of the pages differs from the first; these too can leave a partial tree.
+when the second making of the pages differs from the first; these too can leave a partial tree. `site-inventory.json` is
+written last, so a tree without it is not finished.
 
 No number of packages or versions is refused, and no size of the site. Pages are made and written one version at a
 time. What stays in memory is what the catalogue and the dependency lists need of each version, and the path, size and
