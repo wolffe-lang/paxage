@@ -73,6 +73,28 @@ fn main() -> int {
         ok = false
     }
 
+    // Each leads a process group of its own, so what it sends to its group does not reach the command.
+    let alone = "#!/bin/sh\n" +
+        "if [ -r /proc/$$/stat ]; then read -r p c s q g more < /proc/$$/stat; " +
+        "else g=$(/bin/ps -o pgid= -p $$); fi\n" +
+        "[ $((g)) = $$ ] && echo own || echo \"group $g of $$\"\n"
+    put("{top}/{start.source()}", alone, 493)
+    h = start.helper()
+    let led = start.self_test(mut h, r, "9.9.9")
+    if !row(led.error == "" && led.said == "own\n", "START-own-group", "{led.error} {led.said}") {
+        ok = false
+    }
+    put("{top}/{start.client()}", alone + "[ $((g)) = $$ ]\n", 493)
+    h = start.helper()
+    let leads = start.trial(mut h, top, 20000)
+    if !row(
+        leads.error == "" && leads.status == 0,
+        "START-own-group-trial",
+        "{leads.error} {leads.status}",
+    ) {
+        ok = false
+    }
+
     // One helper is one program.
     let again = start.self_test(mut h, r, "9.9.9")
     if !row(again.error == "used" && again.said == "", "START-once", again.error) { ok = false }
