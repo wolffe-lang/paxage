@@ -93,7 +93,6 @@ fn read(manifest: str, site: str, e: index.Entry, now: int, known: List[str]) ->
     if d.error != "" { out.error = copy d.error; return out }
     let all = files(e)
     out.error = package.identity(d, all[0])
-    if out.error == "" && schema.string(d, 0, "slot") != e.key[3] { out.error = "target-identity" }
     if out.error == "" && schema.string(d, 0, "buildinfo") != e.buildinfo.sha256 {
         out.error = "buildinfo-hash"
     }
