@@ -11,6 +11,8 @@ use trust_client as client
 use trust_store as store
 use trust_state as state
 use trust_package as package
+use index_check
+use index_client
 use index_repo
 use index_tree
 use site_data
@@ -1021,8 +1023,9 @@ fn commit(repo: str, o: options.Options, now: int, f: failpoint.Fail) -> str {
     ""
 }
 
-/// The whole repository through the client's own code: bootstrap from the pinned root, update, then read every
-/// target it names into a scratch cache. State and cache are directories the caller names for this check.
+/// The whole repository through the client's own code: bootstrap from the pinned root, update, then read every page of
+/// the index, every version it has and every target of the plain list into a scratch cache. State and cache are
+/// directories the caller names for this check. With --changed-from N, only what list N did not name.
 fn verify_all(o: options.Options, now: int) -> str {
     let k = transport.shipped()
     var error = client.run("bootstrap", o, now, k)
@@ -1039,9 +1042,42 @@ fn verify_all(o: options.Options, now: int) -> str {
     let roots = options.flag_value(o, "--tls-roots")
     let loaded = store.load(state_dir)
     if loaded.error != "" { return tallied(sent, copy loaded.error) }
+    var verified = copy loaded.value
+    let from = options.flag_value(o, "--changed-from")
+    var gone = Map[str, bool]()
+    if from == "" {
+        let top = index_client.top(verified.targets)
+        if top.error != "" { return tallied(sent, copy top.error) }
+        if top.height > 0 {
+            error = scratch(cache_dir)
+            if error != "" { return tallied(sent, error) }
+            var r = opened(o, now)
+            error = copy r.error
+            var plain = List[meta.Entry]()
+            for e in verified.targets.entries {
+                if meta.known_kind(e.kind) || e.kind == site_data.kind() {
+                    (mut plain).push(copy e)
+                }
+            }
+            if error == "" {
+                let known = package.known(k.forget)
+                let w = index_check.whole(top, plain, mut r, cache_dir, now, known)
+                error = copy w.error
+                gone = copy w.gone
+                if error == "" { print("verified index versions {w.versions} pages {w.pages}") }
+            }
+            transport.finish(mut r)
+            transport.add(mut sent, r.tally)
+            if error != "" { return tallied(sent, error) }
+        }
+    } else {
+        let changed = verify_changed(o, now, verified, from, mut sent)
+        if changed.error != "" { return tallied(sent, copy changed.error) }
+        verified.targets.entries = copy changed.entries
+    }
     var count = 0
-    for e in loaded.value.targets.entries {
-        if !meta.known_kind(e.kind) { continue }
+    for e in verified.targets.entries {
+        if !meta.known_kind(e.kind) || (gone[e.path] else false) { continue }
         var argv = [
             "--repo",
             copy url,
@@ -1063,19 +1099,120 @@ fn verify_all(o: options.Options, now: int) -> str {
         if c.error != "" { return tallied(sent, copy c.error) }
         count += 1
     }
-    error = verify_sites(o, now, loaded.value, mut sent)
+    error = verify_sites(o, now, verified, mut sent)
     if error != "" { return tallied(sent, error) }
-    for e in loaded.value.targets.entries {
+    for e in verified.targets.entries {
         if e.kind == site_data.kind() { count += 1 }
     }
     print("verified targets {count}")
     tallied(sent, "")
 }
 
+/// A published list from the docroot, by version, signed as this root says.
+fn published(repo: str, version: int, root: meta.Meta) -> index_repo.Listed {
+    var out = index_repo.nothing()
+    if version < 1 { out.error = "metadata-version"; return out }
+    let input = io.read("{repo}/metadata/{version}.targets.json", 1048576 + 65536)
+    if input.error != "" { out.error = copy input.error; return out }
+    let m = meta.parse(input.bytes, "targets")
+    out.error = meta.verify(m, root, "targets")
+    if out.error != "" { return out }
+    out = index_repo.read(input.bytes)
+    if out.error == "" && out.version != version { out.error = "metadata-version" }
+    out
+}
+
+/// The targets of the plain list that are left to check, all files of a version together, or the refusal.
+struct Changed { entries: List[meta.Entry], error: str }
+
+/// Compares the list clients are given with an earlier one, as a commit does (T24), and checks the versions that are new or
+/// marked otherwise. It reads the docroot's own files, so the repository must be a local one.
+fn verify_changed(
+    o: options.Options,
+    now: int,
+    verified: state.State,
+    from: str,
+    mut sent: transport.Tally,
+) -> Changed {
+    var out = Changed { entries: List[meta.Entry](), error: "" }
+    let repo = docroot(o)
+    if repo == "" { out.error = "unsupported-transport"; return out }
+    let old = published(repo, options.integer(from), verified.root)
+    if old.error != "" { out.error = "changed-from {from}: {old.error}"; return out }
+    let new = index_repo.read(verified.targets.wire)
+    if new.error == "" && old.version > new.version {
+        out.error = "changed-from {from}: later than list {new.version}"
+        return out
+    }
+    let c = index_repo.follows(repo, old, new)
+    if c.error != "" { out.error = copy c.error; return out }
+    if new.top.height > 0 {
+        let cache_dir = options.flag_value(o, "--cache")
+        out.error = scratch(cache_dir)
+        if out.error != "" { return out }
+        let lock = io.lock(cache_dir)
+        if lock < 0 { out.error = "cache-locked"; return out }
+        var r = opened(o, now)
+        out.error = copy r.error
+        let known = package.known(transport.shipped().forget)
+        let nothing = Map[str, str]()
+        var gone = Map[str, bool]()
+        var needs = List[str]()
+        for e in c.entries {
+            if out.error != "" { break }
+            out.error = index_check.version(
+                mut r,
+                cache_dir,
+                e,
+                now,
+                known,
+                nothing,
+                mut gone,
+                mut needs,
+            )
+        }
+        fs_close(lock) else |_| { if out.error == "" { out.error = "cache-close" } }
+        transport.finish(mut r)
+        transport.add(mut sent, r.tally)
+        if out.error != "" { return out }
+        print("verified index versions {c.entries.len} of {c.versions} pages {c.read}")
+    }
+    var same = Map[str, str]()
+    for e in old.entries { same[e.path] = "{e.length} {e.digest}" }
+    var fresh = Map[str, bool]()
+    for e in new.entries {
+        if (same[e.path] else "") != "{e.length} {e.digest}" {
+            fresh["{e.name} {e.package_version} {e.arch}"] = true
+        }
+    }
+    for e in new.entries {
+        if fresh["{e.name} {e.package_version} {e.arch}"] else false {
+            (mut out.entries).push(copy e)
+        }
+    }
+    out
+}
+
 /// Print what a network check sent (nothing for a local repository), then pass its refusal on.
 fn tallied(sent: transport.Tally, error: str) -> str {
     if sent.gets > 0 || sent.dials > 0 { print(transport.tally_line(sent)) }
     error
+}
+
+/// The cache's directories, made where they are not.
+fn scratch(objects: str) -> str {
+    for path in [copy objects, "{objects}/.part", "{objects}/objects", "{objects}/objects/sha256"] {
+        let made = cache.directory(path)
+        if made != "" { return made }
+    }
+    ""
+}
+
+/// The repository of --repo, with the roots of --tls-roots.
+fn opened(o: options.Options, now: int) -> transport.Repo {
+    var roots = options.flag_value(o, "--tls-roots")
+    if roots == "" { roots = transport.default_roots() }
+    transport.open(options.flag_value(o, "--repo"), roots, now, transport.shipped())
 }
 
 /// Fetch every sidecar through the cache's whole-object check and verify it as the index does.
@@ -1092,15 +1229,11 @@ fn verify_sites(
     }
     if !listed { return "" }
     let objects = options.flag_value(o, "--cache")
-    for path in [copy objects, "{objects}/.part", "{objects}/objects", "{objects}/objects/sha256"] {
-        let made = cache.directory(path)
-        if made != "" { return made }
-    }
+    let made = scratch(objects)
+    if made != "" { return made }
     let clock = io.lock(objects)
     if clock < 0 { return "cache-locked" }
-    var roots = options.flag_value(o, "--tls-roots")
-    if roots == "" { roots = transport.default_roots() }
-    var r = transport.open(options.flag_value(o, "--repo"), roots, now, transport.shipped())
+    var r = opened(o, now)
     var error = r.error
     for e in verified.targets.entries {
         if error != "" { break }
