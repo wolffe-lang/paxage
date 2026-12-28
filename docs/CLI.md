@@ -361,6 +361,7 @@ X13). Success: `init ok`.
   applies the plan (X5). The solver gets every eligible version
   (FORMAT F3), however many there are. Its search stops after 1,000,000 steps with
   `budget-exceeded` (exit 4), which says to repeat the request with a larger `--budget N`.
+  Any number of names may be given; the system's own limit on a command line is the only one.
   Neither verb implicitly downgrades an installed name, architecture and slot.
   A downgrade needs a direct version constraint matching the older version and
   excluding the installed one, such as `install --root DIR foo=1-1` or
