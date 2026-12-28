@@ -3,7 +3,7 @@
 //! the client in place, for its trial. The paths and the arguments are fixed. There is no shell, no search path and no
 //! environment, and the input is empty. No package, repository, option or setting can name a program or an argument.
 //!
-//! wolf's runtime starts a program with a fork, and PAX copies all of the caller's memory for one. A command that has read what
+//! wolf's runtime starts a program that is given descriptors with a fork, and PAX copies all of the caller's memory for one. A command that has read what
 //! is installed can be too large for that. So a command that may have to start a client makes a helper as its first step, while
 //! it is small and holds no lock and no file. The helper waits for one order and then becomes that program. Without an order it
 //! ends. It can go when the runtime starts programs without the copy (wolf-lang#1578): then os_spawn_fds does the same.
