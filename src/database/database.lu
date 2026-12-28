@@ -457,7 +457,6 @@ fn piece_at(d: literal.Data, n: int) -> (Part, str) {
 
 // Whether a file may be asked for by this reference: a hash is a file name here, and nothing longer than a document is read.
 fn reference(p: Part) -> str {
-    if !schema.digest(p.sha256) { return "parts-hash" }
     if p.length < 1 || p.length > 1048576 { return "parts-length" }
     ""
 }
