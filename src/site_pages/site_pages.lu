@@ -547,10 +547,13 @@ fn versions_line(input: Input) -> str {
     "Timestamp version {stamp}, valid until {until}. Snapshot version {snapshot}, targets version {targets}."
 }
 
-fn target_before(a: meta.Entry, b: meta.Entry) -> bool { before(a.path, b.path) }
-
 fn receipt(input: Input) -> List[byte] {
-    let order = list.sorted_by(input.targets, target_before)
+    // Sorted by their places: tools/check-sort-types says why not the entries themselves.
+    var order = List[Named]()
+    for i in 0..input.targets.len {
+        (mut order).push(Named { path: copy input.targets[i].path, node: i })
+    }
+    list.sort_by(mut order, named_before)
     var out = List[byte]()
     append(mut out, "{{\"base\":{json_text(input.base)},")
     if input.index != "" { append(mut out, "\"index\":{input.index},") }
@@ -568,8 +571,9 @@ fn receipt(input: Input) -> List[byte] {
     append(mut out, "],\"schema\":1,\"targets\":[")
     for k in 0..order.len {
         if k > 0 { append(mut out, ",") }
-        var target = "{{\"length\":{order[k].length},\"path\":{json_text(order[k].path)},"
-        target += "\"sha256\":{json_text(order[k].digest)}}}"
+        let e = order[k].node
+        var target = "{{\"length\":{input.targets[e].length},\"path\":{json_text(input.targets[e].path)},"
+        target += "\"sha256\":{json_text(input.targets[e].digest)}}}"
         append(mut out, target)
     }
     append(mut out, "],\"template\":{template()}}}\n")
