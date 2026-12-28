@@ -68,7 +68,7 @@ fn main() -> int {
     if !expect(failed(k), "index", "SELF-index-count") { ok = false }
     if !expect(
         text.join(";", self_check.reads()),
-        "reads manifest 1;reads feature index;reads feature setid;reads metadata 1.0.37;reads database 1;reads intent 1;reads client-record 1;reads target-lock 1;reads package-state 1;reads index 1",
+        "reads manifest 1;reads feature index;reads feature setid;reads metadata 1.0.37;reads database 1;reads database 2;reads intent 1;reads client-record 1;reads target-lock 1;reads package-state 1;reads index 1",
         "SELF-reads",
     ) {
         ok = false

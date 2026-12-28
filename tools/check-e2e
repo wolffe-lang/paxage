@@ -51,7 +51,7 @@ for binary in [BINARY,LINK]:
     release=run(['version'],binary=binary).stdout.split()[1].decode()
     said=f'self-test paxage {release}\n'
     checks=''.join(f'check {n} ok\n' for n in ['sha256','ed25519','manifest','metadata','database','intent','client-record','target-lock','package-state','index'])
-    reads='reads manifest 1\nreads feature index\nreads feature setid\nreads metadata 1.0.37\nreads database 1\nreads intent 1\nreads client-record 1\nreads target-lock 1\nreads package-state 1\nreads index 1\n'
+    reads='reads manifest 1\nreads feature index\nreads feature setid\nreads metadata 1.0.37\nreads database 1\nreads database 2\nreads intent 1\nreads client-record 1\nreads target-lock 1\nreads package-state 1\nreads index 1\n'
     for args in [['self-test'],['self-test','--expect',release]]:
         run(args,out=said+checks+reads+'self-test ok\n',err='',binary=binary)
     run(['self-test','--expect',release+'1'],1,out=said,err=f'paxage: self-test-release: this is {release}, not {release}1\n',binary=binary)
