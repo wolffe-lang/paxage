@@ -1,0 +1,120 @@
+//! Rows for the helper: a process made early that becomes one of the client's two programs, once, or ends without a word. On an
+//! ordinary directory this user owns; the programs are shell scripts.
+
+use start
+use walk
+
+fn row(ok: bool, name: str, why: str) -> bool {
+    if ok { print("PASS {name}") } else { eprint("FAIL {name} {why}") }
+    ok
+}
+
+fn put(path: str, body: str, mode: int) {
+    fs_remove(path) else |_| {}
+    fs_write_text(path, body) else |_| { eprint("test: cannot write {path}") }
+    fs_set_mode(path, mode) else |_| { eprint("test: cannot set the mode of {path}") }
+}
+
+fn now_ms() -> int { os_clock_ns() / 1000000 }
+
+fn main() -> int {
+    var ok = true
+    let base = env_get("PAXAGE_ROOT") else "."
+    let top = "{base}/target/tests/start-rows"
+    fs_remove_dir_all(top) else |_| {}
+    for dir in ["bin", "usr/lib/paxage"] {
+        fs_create_dir_all("{top}/{dir}") else |_| {
+            eprint("test: cannot make {top}/{dir}")
+            return 1
+        }
+    }
+    let _secret = env_set("PAXAGE_TEST_SECRET", "leaked") else |_| {}
+    put("{top}/{start.client()}", "#!/bin/sh\necho \"$*\" > \"$0.args\"\nexit 3\n", 493)
+    put(
+        "{top}/{start.source()}",
+        "#!/bin/sh\necho \"$*\"\nexport -p | grep -c SECRET\nexit 4\n",
+        493,
+    )
+    let r = walk.open_root(top)
+
+    // Not needed: it ends, at once, and nothing was run.
+    var h = start.helper()
+    let from = now_ms()
+    start.dismiss(mut h)
+    let took = now_ms() - from
+    if !row(
+        h.child == -1 && took < 5000 && !fs_exists("{top}/{start.client()}.args"),
+        "START-unused",
+        "{h.child} {took}",
+    ) {
+        ok = false
+    }
+    let after = start.trial(mut h, top, 5000)
+    if !row(after.error == "dismissed", "START-dismissed", after.error) { ok = false }
+
+    // The two programs, each with its own fixed words.
+    h = start.helper()
+    let tried = start.trial(mut h, top, 20000)
+    let args = fs_read_text("{top}/{start.client()}.args") else "none"
+    if !row(
+        tried.status == 3 && tried.error == "" && args == "trial --root /\n",
+        "START-trial",
+        "{tried.status} {tried.error} {args}",
+    ) {
+        ok = false
+    }
+    h = start.helper()
+    let asked = start.self_test(mut h, r, "9.9.9")
+    if !row(
+        asked.status == 4 && asked.error == "" && asked.said == "self-test --expect 9.9.9\n0\n",
+        "START-self-test",
+        "{asked.status} {asked.error} {asked.said}",
+    ) {
+        ok = false
+    }
+
+    // One helper is one program.
+    let again = start.self_test(mut h, r, "9.9.9")
+    if !row(again.error == "used" && again.said == "", "START-once", again.error) { ok = false }
+    start.dismiss(mut h)
+
+    // What cannot be started says why, and the helper is gone.
+    for c in [
+        ["not-found", "", "not-found"],
+        ["no-shell", "#!/no/such/shell\n", "not-found"],
+        ["not-a-program", "not a program\n", "cannot-start-8"],
+    ] {
+        let path = "{top}/{start.client()}"
+        fs_remove(path) else |_| {}
+        if c[1] != "" { put(path, c[1], 493) }
+        h = start.helper()
+        let end = start.trial(mut h, top, 20000)
+        if !row(
+            end.error == c[2] && end.status == -1 && h.child == -1,
+            "START-{c[0]}",
+            "{end.error} {end.status}",
+        ) {
+            ok = false
+        }
+    }
+
+    // A command that has no helper is refused by name, and one whose order cannot be given as well.
+    var none = start.nobody()
+    let refused = start.trial(mut none, top, 5000)
+    if !row(refused.error == "no-helper", "START-nobody", refused.error) { ok = false }
+    h = start.helper()
+    fs_close(h.order) else |_| {}
+    let gone = start.trial(mut h, top, 5000)
+    if !row(gone.error == "helper", "START-no-order", gone.error) { ok = false }
+
+    // Many of them leave nothing behind: neither a process nor an open file.
+    for _ in 0..300 {
+        h = start.helper()
+        start.dismiss(mut h)
+    }
+    h = start.helper()
+    if !row(h.error == "" && h.child >= 0, "START-many", h.error) { ok = false }
+    start.dismiss(mut h)
+    walk.close_root(r)
+    if ok { print("unit-start ok"); 0 } else { 1 }
+}
