@@ -1,6 +1,7 @@
 /* Test-only preload for tools/check-transactions on Linux. It writes one line a call to WATCH_CALLS, in order:
  *   open PATH          the path the kernel gave the new descriptor, whatever name the program used
  *   flock KIND PATH    before the call goes on
+ *   fork               before the call goes on
  * FAIL_FLOCK=PATH with FAIL_FLOCK_ERRNO=NUMBER makes every flock(2) of exactly that path fail so.
  * FAIL_OPEN=PATH makes every open of exactly that path answer EIO, as a bad sector under it can. */
 #define _GNU_SOURCE
@@ -33,6 +34,20 @@ static void note(const char *what, int fd) {
         if (out >= 0) { ssize_t w = write(out, line, (size_t)n); (void)w; syscall(SYS_close, out); }
     }
     errno = saved;
+}
+
+static void say(const char *line) {
+    const char *log = getenv("WATCH_CALLS");
+    int saved = errno;
+    int out = log ? (int)syscall(SYS_openat, AT_FDCWD, log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600) : -1;
+    if (out >= 0) { ssize_t w = write(out, line, strlen(line)); (void)w; syscall(SYS_close, out); }
+    errno = saved;
+}
+
+pid_t fork(void) {
+    pid_t (*real)(void) = (pid_t (*)(void))dlsym(RTLD_NEXT, "fork");
+    say("fork\n");
+    return real();
 }
 
 static int opened(int dir, const char *name, int flags, mode_t mode) {

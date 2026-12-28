@@ -3876,6 +3876,39 @@ def client_trial(r):
         r.repo.publish(universe())
 
 
+@row('client-starts-first')
+def client_starts_first(r):
+    # The program that starts another one is copied whole on PAX. So the copy is made first, while the command is small and
+    # holds no lock: before it opens anything of the root. One copy a command, and none where no client can be started.
+    if not target_rows('client-starts-first'):
+        return
+    lasting(r)
+    enrolled, starting = f'{LIVE} enrolled=yes', f'{ADMITTED} phase=recovering wait=20000'
+    log = WORK / 'starts-first.log'
+
+    def calls(label, verb_name, root, *args, place, forks):
+        log.unlink(missing_ok=True)
+        p = running(verb_name, root, *args, place=place, env={'LD_PRELOAD': built('watch-calls.c'), 'WATCH_CALLS': str(log)})
+        seen = log.read_text().splitlines() if log.exists() else []
+        at = [i for i, c in enumerate(seen) if c == 'fork']
+        first = next((i for i, c in enumerate(seen) if c.startswith(f'open {root}') or c.startswith(f'flock ')), -1)
+        check(p.returncode == 0 and len(at) == forks and first >= 0 and all(i < first for i in at),
+              f'client-starts-first-{label}', f'{describe(p)}; forks at {at}, the root first at {first} of {len(seen)}: {seen[:6]}')
+    try:
+        another(r, 'exit 0\n')
+        root = r.copy(bootable(r.ready('client-starts-first', 'lone')), 'client-starts-first-go')
+        calls('rescue-without-a-record', 'rescue', root, place=starting, forks=0)
+        calls('install', 'install', root, 'pxg', place=enrolled, forks=1)
+        calls('rescue', 'rescue', root, place=starting, forks=1)
+        calls('then-install', 'install', root, 'gamma', place=enrolled, forks=1)
+        calls('remove', 'remove', root, 'gamma', place=enrolled, forks=0)
+        calls('status', 'status', root, place=enrolled, forks=0)
+        c, h, b, _ = swapped(root)
+        check(c == h == b, 'client-starts-first-works', f'{c} {h} {b}')
+    finally:
+        r.repo.publish(universe())
+
+
 @row('client-trial-verb')
 def client_trial_verb(r):
     # What the new client does on trial: everything rescue needs to read, under rescue's locks, and no write.
