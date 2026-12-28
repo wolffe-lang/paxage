@@ -368,6 +368,7 @@ fn whole(d: literal.Data) -> Db {
         let wrong = take_rows(mut db, d, literal.field(d, 0, kind), kind)
         if wrong != "" { return bad(wrong) }
     }
+    if db.packages.len > limit() { return bad("snapshot-limit") }
     db
 }
 
