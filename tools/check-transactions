@@ -4064,6 +4064,38 @@ def client_back(r):
         r.repo.publish(universe())
 
 
+def in_parts(root):
+    """Puts the current installed record of this root into its second form, in parts (X4). No command writes that yet."""
+    state = root / 'var/lib/paxage'
+    at = re.search(r'generation: (\d+)', (state / 'current').read_text())[1]
+    place = state / 'generations' / at
+    kinds = ('packages', 'baselines', 'residuals', 'proposals', 'accounts', 'directories', 'pending')
+    m = re.fullmatch(r'database \{ schema: 1, features: \[\], (generation: .*?), ' + ', '.join(rf'{k}: \[(.*?)\]' for k in kinds) + r' \}\n',
+                     (place / 'db.pxg').read_text())
+    (place / 'parts').mkdir(mode=0o755)
+
+    def kept(text):
+        data = text.encode()
+        name = hashlib.sha256(data).hexdigest()
+        put(place / 'parts' / name, data, 0o644)
+        return f'sha256: "{name}", length: {len(data)}'
+    parts, total = [], 0
+    for kind, text in zip(kinds, m.groups()[1:]):
+        rows = re.findall(r'\w+ \{ .*? \}', text)
+        if rows:
+            total += len(rows)
+            parts.append(f'part {{ kind: "{kind}", ' + kept(f'part {{ schema: 2, features: [], kind: "{kind}", rows: [{", ".join(rows)}] }}\n')
+                         + f', rows: {len(rows)} }}')
+    first = kept(f'pieces {{ schema: 2, features: [], parts: [{", ".join(parts)}], next: [] }}\n')
+    head = f'database {{ schema: 2, features: [], {m[1]}, parts: {len(parts)}, rows: {total}, first: piece {{ {first} }} }}\n'
+    was = hashlib.sha256((place / 'db.pxg').read_bytes()).hexdigest()
+    (place / 'db.pxg').write_text(head)
+    current = (state / 'current').read_text()
+    assert current.count(was) == 1
+    (state / 'current').write_text(current.replace(was, hashlib.sha256(head.encode()).hexdigest()))
+    return root
+
+
 @row('client-trial-busy')
 def client_trial_busy(r):
     # Another program takes the update lock while the client is on trial: rescue says so, exit 7, and changes neither copy.
