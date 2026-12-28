@@ -100,7 +100,7 @@ fn task(repo: str, network: bool, e: index.Entry, f: meta.Entry, plain: Map[str,
         if e.removed != "" && (network || !fs_exists("{repo}/targets/{f.digest}.{f.path}")) {
             return "gone"
         }
-        if listed != "" { return "listed" }
+        return "listed"
     }
     if f.kind == "site-data" && f.length > site_data.limit() { return "site-data-byte-limit" }
     "read"
