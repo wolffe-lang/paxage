@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `repo index --previous DIR` takes over the files of an earlier site that have not changed and writes only the others ([Package site](docs/SITE.md)). The result is the same, byte for byte. For that, the pages of a package made from an index no longer carry the time of the check: they link to the status page, which has it.
 - `repo index` makes the package site from the package index when the list has one ([Package site](docs/SITE.md)): every version, with withdrawn and removed ones marked and explained. It checks the index as `repo verify` does before it writes. Without an index the pages are the same as before.
 - The package site may be of any size: the bound of 1 GiB is gone, and pages are written one version at a time. `repo index` works out what the site takes and refuses `no-space` before it writes anything when the disk has not the room.
 - An older version that requires something the repository does not provide no longer stops the whole package site. Its page names what is missing. A newest version like that still refuses `site-required-dependency-missing`.
