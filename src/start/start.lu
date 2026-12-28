@@ -1,7 +1,11 @@
 //! The one place where the client starts, waits for or stops another program, and the only one that uses the
 //! capability `exec`. It starts two things: the new client that the package `pxg` brought, to ask it about itself, and later
-//! the client in place, for its trial. The paths and the arguments are fixed. There is no shell, no search path and no environment, and the input is empty. No package,
-//! repository, option or setting can name a program or an argument.
+//! the client in place, for its trial. The paths and the arguments are fixed. There is no shell, no search path and no
+//! environment, and the input is empty. No package, repository, option or setting can name a program or an argument.
+//!
+//! On PAX a program that starts another one is copied whole first, and a command that has read what is installed can be too
+//! large for that. So a command that may have to start a client makes a helper as its first step, while it is small and holds
+//! no lock and no file. The helper waits for one order and then becomes that program. Without an order it ends.
 
 use walk
 
@@ -15,55 +19,160 @@ pub fn client() -> str { "bin/pxg" }
 /// `error` is "" when it was started and waited for, and says why not otherwise.
 pub struct Ended { status: int, said: str, error: str }
 
+/// A process that can become one of the two programs, once. child is -1 when there is none any more, and error then says why.
+/// order takes the one order, said gives the program's output, and why closes without a word when it was started.
+pub struct Helper { child: int, order: int, said: int, why: int, error: str }
+
 /// More than any self-test says. A program that writes more is stopped.
 const MOST: int = 65536
 
 fn not_started(why: str) -> Ended { Ended { status: -1, said: "", error: why } }
 
-/// Leave nothing of this program's own environment to a program it starts. Nothing here reads it any more by then.
-fn bare() -> bool {
-    for entry in env_vars() {
-        var at = 0
-        let b = entry.bytes()
-        while at < b.len && b[at] != 61 as byte { at += 1 }
-        let name = entry[0..at]
-        if name == "" { continue }
-        env_unset(name) else |_| { return false }
+/// For a command that starts no client.
+pub fn nobody() -> Helper { without("no-helper") }
+
+fn without(why: str) -> Helper { Helper { child: -1, order: -1, said: -1, why: -1, error: why } }
+
+fn shut(fds: List[int]) { for fd in fds { fs_close(fd) else |_| {} } }
+
+/// Make the helper. The caller has opened nothing and printed nothing yet. When there can be none, the command goes on, and
+/// only starting a client is refused, with the reason.
+pub fn helper() -> Helper {
+    let input = fs_open("/dev/null") else |_| { return without("no-input") }
+    let (order_in, order) = os_pipe() else |_| {
+        shut([input])
+        return without("pipe")
     }
-    env_vars().len == 0
+    let (said, said_out) = os_pipe() else |_| {
+        shut([input, order_in, order])
+        return without("pipe")
+    }
+    let (why, why_out) = os_pipe() else |_| {
+        shut([input, order_in, order, said, said_out])
+        return without("pipe")
+    }
+    let (pid, child) = os_fork() else |_| {
+        let n = os_error()
+        shut([input, order_in, order, said, said_out, why, why_out])
+        return without("cannot-start-{n}")
+    }
+    if pid == 0 {
+        shut([order, said, why])
+        serve(order_in, input, said_out, why_out)
+    }
+    shut([input, order_in, said_out, why_out])
+    Helper { child, order, said, why, error: "" }
+}
+
+/// Everything until the end, or nothing when it is more than MOST.
+fn whole(fd: int) -> List[byte] {
+    var out = List[byte]()
+    loop {
+        let more = fs_read_chunk(fd, 4096) else |_| { List[byte]() }
+        if more.len == 0 { return out }
+        for b in more { (mut out).push(b) }
+        if out.len > MOST { return List[byte]() }
+    }
+}
+
+/// The helper's whole life. It never returns.
+fn serve(order: int, input: int, said: int, why: int) {
+    let words = parts(whole(order))
+    shut([order])
+    if words.len != 3 { os_exit(0) }
+    let root = words[1]
+    var e = "order"
+    if words[0] == "self-test" {
+        let program = under(root, source())
+        let release = words[2]
+        os_exec(
+            program,
+            [program, "self-test", "--expect", release],
+            List[str](),
+            [0, input, 1, said],
+        ) else |x| match x {
+            not_found => { e = "not-found" },
+            denied => { e = "denied" },
+            _ => { e = "cannot-start-{os_error()}" },
+        }
+    }
+    if words[0] == "trial" {
+        let program = under(root, client())
+        os_exec(
+            program,
+            [program, "trial", "--root", "/"],
+            List[str](),
+            [0, input],
+        ) else |x| match x {
+            not_found => { e = "not-found" },
+            denied => { e = "denied" },
+            _ => { e = "cannot-start-{os_error()}" },
+        }
+    }
+    fs_write_chunk(why, e.bytes()) else |_| {}
+    os_exit(127)
+}
+
+fn under(root: str, rel: str) -> str { if root == "/" { "/{rel}" } else { "{root}/{rel}" } }
+
+/// An order's words, each ended by a zero byte, which no path and no release can hold.
+fn parts(b: List[byte]) -> List[str] {
+    var out = List[str]()
+    var word = List[byte]()
+    for c in b {
+        if c == 0 as byte {
+            (mut out).push(str_from_utf8(word) else "")
+            word = List[byte]()
+        } else {
+            (mut word).push(c)
+        }
+    }
+    out
+}
+
+/// Give the one order. "" when the helper has become the program, and then only its end is waited for.
+fn give(mut h: Helper, words: List[str]) -> str {
+    if h.child < 0 { return h.error }
+    var b = List[byte]()
+    for w in words {
+        for c in w.bytes() { (mut b).push(c) }
+        (mut b).push(0 as byte)
+    }
+    var e = ""
+    fs_write_chunk(h.order, b) else |_| { e = "helper" }
+    shut([h.order])
+    if e == "" { e = str_from_utf8(whole(h.why)) else "helper" }
+    shut([h.why])
+    if e != "" {
+        os_wait_status(h.child) else |_| { -1 }
+        shut([h.said])
+        h.child = -1
+        h.error = "used"
+    }
+    e
+}
+
+/// End a helper that was not needed. After one that was used there is nothing to do.
+pub fn dismiss(mut h: Helper) {
+    if h.child < 0 { return }
+    shut([h.order, h.said, h.why])
+    os_wait_status(h.child) else |_| { -1 }
+    h.child = -1
+    h.error = "dismissed"
 }
 
 /// Run `usr/lib/paxage/pxg self-test --expect RELEASE` of this root and wait for its end. It runs at a prompt, before
 /// anything was replaced, so there is no time limit: stopping it there leaves everything as it was.
-pub fn self_test(r: walk.Root, release: str) -> Ended {
-    if !bare() { return not_started("environment") }
-    let input = fs_open("/dev/null") else |_| { return not_started("/dev/null") }
-    let (from, to) = os_pipe() else |_| {
-        fs_close(input) else |_| {}
-        return not_started("pipe")
-    }
-    var why = ""
-    let child = os_spawn_job(
-        walk.absolute(r, source()),
-        ["self-test", "--expect", release],
-        [0, input, 1, to],
-        0,
-        -1,
-        0,
-    ) else |e| match e {
-        not_found => { why = "not-found"; -1 },
-        denied => { why = "denied"; -1 },
-        _ => { why = "cannot-start-{os_error()}"; -1 },
-    }
-    fs_close(input) else |_| {}
-    fs_close(to) else |_| {}
-    if why != "" {
-        fs_close(from) else |_| {}
-        return not_started(why)
-    }
+pub fn self_test(mut h: Helper, r: walk.Root, release: str) -> Ended {
+    let e = give(mut h, ["self-test", r.path, release])
+    if e != "" { return not_started(e) }
+    let child = h.child
+    h.child = -1
+    h.error = "used"
     var said = List[byte]()
+    var why = ""
     loop {
-        let more = fs_read_chunk(from, 4096) else |_| { List[byte]() }
+        let more = fs_read_chunk(h.said, 4096) else |_| { List[byte]() }
         if more.len == 0 { break }
         for b in more { (mut said).push(b) }
         if said.len > MOST {
@@ -72,7 +181,7 @@ pub fn self_test(r: walk.Root, release: str) -> Ended {
             break
         }
     }
-    fs_close(from) else |_| {}
+    shut([h.said])
     let status = os_wait_status(child) else |_| { return not_started("wait") }
     Ended { status, said: str_from_utf8(said) else "", error: why }
 }
@@ -93,25 +202,13 @@ fn ended_by(child: int, until: int) -> (bool, int) {
 /// Run `bin/pxg trial --root /` of this root and wait for its end, at most `limit` milliseconds. Then it is stopped, by its
 /// own handle, and `error` is `time`. If it cannot be seen to end even so, `error` is `still-running`: two programs may
 /// never write at once, so the caller must then change nothing.
-pub fn trial(root: str, limit: int) -> Ended {
-    if !bare() { return not_started("environment") }
-    let input = fs_open("/dev/null") else |_| { return not_started("no-input") }
-    var why = ""
-    let program = if root == "/" { "/{client()}" } else { "{root}/{client()}" }
-    let child = os_spawn_job(
-        program,
-        ["trial", "--root", "/"],
-        [0, input],
-        0,
-        -1,
-        0,
-    ) else |e| match e {
-        not_found => { why = "not-found"; -1 },
-        denied => { why = "denied"; -1 },
-        _ => { why = "cannot-start-{os_error()}"; -1 },
-    }
-    fs_close(input) else |_| {}
-    if why != "" { return not_started(why) }
+pub fn trial(mut h: Helper, root: str, limit: int) -> Ended {
+    let e = give(mut h, ["trial", root, ""])
+    if e != "" { return not_started(e) }
+    let child = h.child
+    h.child = -1
+    h.error = "used"
+    shut([h.said])
     let (ended, status) = ended_by(child, now_ms() + limit)
     if ended { return Ended { status, said: "", error: "" } }
     os_kill(child) else |_| {}

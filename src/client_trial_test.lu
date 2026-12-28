@@ -78,9 +78,13 @@ fn left(r: walk.Root) -> bool {
 
 /// One start: what the recovery copy says, over both halves.
 fn pass(r: walk.Root, me: swap.Owner, fp: failpoint.Fail, limit: int) -> str {
+    var h = start.helper()
     let next = client_trial.before(r, fp, me, "0.6.0", true)
-    if !next.trial { return next.line }
-    client_trial.after(r, fp, me, next.rec, start.trial(r.path, limit))
+    if !next.trial {
+        start.dismiss(mut h)
+        return next.line
+    }
+    client_trial.after(r, fp, me, next.rec, start.trial(mut h, r.path, limit))
 }
 
 fn main() -> int {

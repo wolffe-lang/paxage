@@ -58,7 +58,10 @@ fn refuses(_r: walk.Root) -> str { "the lock is not the same" }
 fn armed(point: str) -> failpoint.Fail { failpoint.parse("{point}:eio", "") }
 
 fn go(r: walk.Root, me: swap.Owner, n: swap.New, point: str, request: str) -> activation.Outcome {
-    activation.run(r, armed(point), me, n, request, List[str](), agrees)
+    var h = start.helper()
+    let o = activation.run(mut h, r, armed(point), me, n, request, List[str](), agrees)
+    start.dismiss(mut h)
+    o
 }
 
 fn state(r: walk.Root, me: swap.Owner) -> str {
@@ -343,7 +346,9 @@ fn main() -> int {
     }
     walk.close_root(r)
     r = fresh(top, "moved", fit)
-    o = activation.run(r, failpoint.none(), me, n, "", List[str](), refuses)
+    var h = start.helper()
+    o = activation.run(mut h, r, failpoint.none(), me, n, "", List[str](), refuses)
+    start.dismiss(mut h)
     if !row(
         !o.placed &&
             o.code == 11 &&

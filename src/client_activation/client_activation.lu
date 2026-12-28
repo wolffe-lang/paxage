@@ -54,9 +54,14 @@ fn stays(why: str) -> Outcome {
 
 /// Ask the new client about itself: that it starts, is the release its package says, passes its own checks and reads
 /// every format that is in use here. "" or what is wrong.
-pub fn asked(r: walk.Root, new: client_swap.New, features: List[str]) -> str {
+pub fn asked(
+    mut helper: start.Helper,
+    r: walk.Root,
+    new: client_swap.New,
+    features: List[str],
+) -> str {
     let release = release_of(new.version)
-    let end = start.self_test(r, release)
+    let end = start.self_test(mut helper, r, release)
     if end.error != "" { return "client-self-test: it could not be run ({end.error})" }
     // A client from before the self-test does not know the word. It cannot be tried either.
     if end.status == 2 {
@@ -71,7 +76,9 @@ pub fn asked(r: walk.Root, new: client_swap.New, features: List[str]) -> str {
 
 /// Put the package's client in place. still: what must hold right before the client changes, "" when it does; it is
 /// asked once more after everything else is ready. The caller holds the locks, and after a placed client it ends.
+/// helper is the process that becomes the new client for its self-test.
 pub fn run(
+    mut helper: start.Helper,
     r: walk.Root,
     fp: failpoint.Fail,
     me: client_swap.Owner,
@@ -105,7 +112,7 @@ pub fn run(
     if !client_swap.sound(r, me, new) {
         return stays("client-file: {start.source()} is not the file its package recorded")
     }
-    let bad = asked(r, new, features)
+    let bad = asked(mut helper, r, new, features)
     if bad != "" { return stays(bad) }
     var e = client_swap.prepare(r, fp, me, rec, new)
     if e == "" { e = still(r) }

@@ -1304,6 +1304,7 @@ fn mutate(
     fp: failpoint.Fail,
     k: transport.Knobs,
     place: admission.Place,
+    mut helper: start.Helper,
 ) -> int {
     let c = open_root(opts, fp, verb, place)
     if c.root.error != "" { return denied(c) }
@@ -1643,7 +1644,7 @@ fn mutate(
     if !changed {
         print("{verb} ok nothing to do")
         if opts.dry_run { return finish_open(o, 0, "") }
-        return client_follows(o, c, verb, opts, news, place, 0)
+        return client_follows(o, c, verb, opts, news, place, 0, mut helper)
     }
     if opts.dry_run {
         print(
@@ -1672,7 +1673,7 @@ fn mutate(
         eprint("paxage: {done.error}")
         code = gate.exit_not_kept(c.root)
     }
-    client_follows(o, c, verb, opts, news, place, code)
+    client_follows(o, c, verb, opts, news, place, code, mut helper)
 }
 
 /// What must hold right before the client changes: the root, its lock, its disk and its phase are the same.
@@ -1696,6 +1697,7 @@ fn client_follows(
     news: List[txn.Pkg],
     place: admission.Place,
     code: int,
+    mut helper: start.Helper,
 ) -> int {
     let enrolled = gate.official_origin(o.g.repository) || place.enrolled
     if !c.root.running || !enrolled || verb != "install" && verb != "upgrade" {
@@ -1719,7 +1721,7 @@ fn client_follows(
     }
     if new.version == "" { return finish_open(o, code, "") }
     let me = client_swap.Owner { uid: 0, gid: 0 }
-    let done = activation.run(c.root, c.fail, me, new, request, features, unmoved)
+    let done = activation.run(mut helper, c.root, c.fail, me, new, request, features, unmoved)
     if done.line != "" {
         if done.code == 0 { print(done.line) } else { eprint("paxage: {done.line}") }
     }
@@ -2249,6 +2251,28 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
 /// ended well, only when there is a record of a replacement, and never turns a sound start into a refused one: the one
 /// exit it can add is for a client that could not be stopped, or for a lock that somebody else took meanwhile.
 fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
+    var helper = if running_root(opts, place) && client_swap.recorded(opts.root) {
+        start.helper()
+    } else {
+        start.nobody()
+    }
+    let code = rescue_with(opts, fp, place, mut helper)
+    start.dismiss(mut helper)
+    code
+}
+
+/// Whether the command is for the running system, as far as can be said before anything was opened. Only there is a client
+/// ever started. A helper that turns out not to be needed ends with the command.
+fn running_root(opts: Opts, place: admission.Place) -> bool {
+    opts.root == "/" || place.phase != ""
+}
+
+fn rescue_with(
+    opts: Opts,
+    fp: failpoint.Fail,
+    place: admission.Place,
+    mut helper: start.Helper,
+) -> int {
     let code = recover(opts, fp, place)
     if code != 0 || !client_swap.recorded(opts.root) { return code }
     var held = hold(opts, fp, place)
@@ -2264,7 +2288,7 @@ fn rescue(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     let done = finish_open(held, 0, "")
     if !next.trial { return done }
     // The new client takes the real locks itself, so they are let go for as long as it runs.
-    let end = start.trial(at, place.wait)
+    let end = start.trial(mut helper, at, place.wait)
     if end.error == "still-running" {
         eprint(
             "paxage: client-trial: {next.rec.trial} could not be stopped, and two programs may never write at once",
@@ -2474,7 +2498,16 @@ pub fn run_with(
         return versions(opts, fp, k, place)
     }
     if verb == "install" || verb == "remove" || verb == "upgrade" || verb == "autoremove" {
-        return mutate(verb, opts, fp, k, place)
+        // Made before anything is opened: what is copied to start a client is this program as it is now.
+        let brings = verb == "install" || verb == "upgrade"
+        var helper = if brings && running_root(opts, place) {
+            start.helper()
+        } else {
+            start.nobody()
+        }
+        let code = mutate(verb, opts, fp, k, place, mut helper)
+        start.dismiss(mut helper)
+        return code
     }
     usage("unknown root verb {verb}")
 }
