@@ -885,10 +885,28 @@ pub fn read_rel(c: Ctx, rel: str, cap: int) -> List[byte] {
     data
 }
 
+/// The directory of the parts of generation n's record.
+fn parts_dir(n: int) -> str { "{state()}/generations/{n}/parts" }
+
+/// Why the parts of generation n may not be read on an installed system, or "": their directory has to be root's alone, on
+/// the root's own disk, as every other directory of the installed state.
+fn parts_unsafe(c: Ctx, n: int) -> str {
+    if !walk.installed(c.root) { return "" }
+    let at = "live-root-state {parts_dir(n)}"
+    let d = walk.dir(c.root, parts_dir(n))
+    if d.error != "" { return "{at}: it is missing, a link or no directory" }
+    defer walk.close(d)
+    if walk.cross_device(c.root, d) != "" { return "{at}: it is on another disk" }
+    let st = fs_fstat_record(d.fd) else |_| { return "{at}: it cannot be read" }
+    if st[6] != 0 { return "{at}: it is not owned by root" }
+    if st[4] & 18 != 0 { return "{at}: its group or others may write to it" }
+    ""
+}
+
 /// The file part p of generation n's record names, one byte more when it is longer, or nothing when it cannot be read.
 fn part_file(c: Ctx, n: int, p: db.Part) -> List[byte] {
     var data = List[byte]()
-    let d = walk.dir(c.root, "{state()}/generations/{n}/parts")
+    let d = walk.dir(c.root, parts_dir(n))
     if d.error != "" { return data }
     let fd = fs_open_at(d.fd, p.sha256, 21, 0) else |_| {
         walk.close(d)
@@ -910,6 +928,14 @@ fn part_file(c: Ctx, n: int, p: db.Part) -> List[byte] {
 /// the rows read so far, however long the chain of pieces is.
 fn record_of(c: Ctx, n: int, bytes: List[byte]) -> db.Db {
     var r = db.open(bytes)
+    if db.wants(r).sha256 != "" {
+        let why = parts_unsafe(c, n)
+        if why != "" {
+            var bad = db.empty("", "", "", "")
+            bad.error = why
+            return bad
+        }
+    }
     while db.wants(r).sha256 != "" {
         region piece {
             let parts = db.piece(mut r, part_file(c, n, db.wants(r)))
