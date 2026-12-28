@@ -3902,7 +3902,8 @@ def client_starts_first(r):
         calls('install', 'install', root, 'pxg', place=enrolled, forks=1)
         calls('rescue', 'rescue', root, place=starting, forks=1)
         calls('then-install', 'install', root, 'gamma', place=enrolled, forks=1)
-        calls('remove', 'remove', root, 'gamma', place=enrolled, forks=0)
+        # gamma brought delta, which needs it, so what is removed is the package that nothing needs.
+        calls('remove', 'remove', root, 'lone', place=enrolled, forks=0)
         calls('status', 'status', root, place=enrolled, forks=0)
         c, h, b, _ = swapped(root)
         check(c == h == b, 'client-starts-first-works', f'{c} {h} {b}')
