@@ -514,7 +514,6 @@ pub fn piece(mut r: Reader, bytes: List[byte]) -> List[Part] {
             (mut parts).push(one)
         }
     }
-    if e == "" && parts.len == 0 { e = "parts-empty" }
     if e == "" {
         let after = rows(d, "next")
         if after.len > 1 { e = "parts-more" }
