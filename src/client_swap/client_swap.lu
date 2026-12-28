@@ -309,7 +309,11 @@ fn replace(
         }
     }
     if e == "" { e = walk.rename(r, target, NEXT, NAME) }
-    if e != "" { return (false, e) }
+    if e != "" {
+        // On a full disk a part of the copy would hold the room that the record needs next.
+        if gone(target, NEXT) == "" { let _freed = walk.sync(target) }
+        return (false, e)
+    }
     let after = hook(fp, point)
     if after != "" { return (true, after) }
     (true, walk.sync(target))
