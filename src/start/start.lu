@@ -50,7 +50,7 @@ pub fn self_test(r: walk.Root, release: str) -> Ended {
     ) else |e| match e {
         not_found => { why = "not-found"; -1 },
         denied => { why = "denied"; -1 },
-        _ => { why = "cannot-start"; -1 },
+        _ => { why = "cannot-start-{os_error()}"; -1 },
     }
     fs_close(input) else |_| {}
     fs_close(to) else |_| {}
