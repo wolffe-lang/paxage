@@ -654,3 +654,27 @@ only when its name is looked up.
 A list whose index has a later format is still good for one thing. `install pxg`, or `upgrade
 pxg` on a running system, chooses the client from the plain list; every other request refuses
 `index-later`, and says how to get the newer client.
+
+## T27 — Checking a repository with an index
+
+`repo verify` bootstraps and updates as a client does, and then reads the whole index from its first
+entry to its last. Every page passes T22. Of each version:
+
+| Check | Refusal |
+|---|---|
+| the manifest, build record, site data and payload are there, with the length and SHA-256 the entry gives | `target-file`, `target-length` or `target-hash`, with NAME VERSION |
+| the manifest has the entry's name, version, architecture and slot | `target-identity NAME VERSION` |
+| it names the entry's build record | `buildinfo-hash NAME VERSION` |
+| it has the entry's schema and features | `index-manifest NAME VERSION` |
+| each capability and replacement it declares has its entry | `index-manifest NAME VERSION` |
+| the site data describes this manifest | the refusals of [Site data](SITE-DATA.md) |
+
+Every file of the plain list must be in the index, the same (`index-plain NAME VERSION`). A manifest
+that needs a later client is judged by its files, its schema and its features. Of a version marked
+`removed` the payload may be missing, also where the plain list names it. A local one that is there
+must be whole; over the network it is not asked for.
+
+`repo verify --changed-from N` makes the comparison of T24 between list N and the list clients are
+given now, and reads the files of the versions that are new or marked otherwise. A change to an
+older file, in the docroot or on its disk, is not seen by it. So it can follow each publication, and
+the whole check runs on a schedule.
