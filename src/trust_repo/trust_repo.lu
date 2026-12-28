@@ -1475,7 +1475,7 @@ fn site_versions(
         gone = copy w.gone
     } else {
         var sent = transport.no_tally()
-        let c = verify_changed(o, now, verified, from, mut sent)
+        let c = verify_changed(o, now, verified, "{verified.targets.version}", mut sent)
         out.error = copy c.error
         plain = copy c.entries
     }
