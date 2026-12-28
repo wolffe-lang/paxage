@@ -853,3 +853,4 @@ manifests of everything that is installed, so there may be no room for a second 
 first step, before they open anything of the root or take a lock. The helper waits for one order and becomes the new client. Without an
 order it ends with the command, and the command waits for it. When there can be no helper the command goes on, and only starting a client is
 refused: `client-self-test` with the reason, or a failed trial with it.
+The new client leads a process group of its own. A signal that it sends to its group does not reach the command, and Ctrl-C does not reach it.
