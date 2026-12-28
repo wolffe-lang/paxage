@@ -251,9 +251,10 @@ lock and authenticates every known manifest, payload and buildinfo, and every si
 client's whole-object cache verifier. It rechecks manifest bytes and uses the shared client predicates for manifest
 schema, target identity and the manifest-to-buildinfo digest binding, then checks each sidecar against its own
 manifest ([Site data](SITE-DATA.md)). Its stated order is chain, all object hashes/lengths, then manifest
-parse/identity/binding, then sidecars, then the site's own checks (identities as path segments, at most 64
-name/architecture/slot identities, comparator-equal versions, every required dependency and a 1 GiB output cap),
-then rendering. A refusal names the failing check and creates no pages; fully verified trust
+parse/identity/binding, then sidecars, then the site's own checks (identities as path segments, comparator-equal
+versions, every required dependency, and room on the disk), then writing. When the list has a package index, the
+index and every version in it are checked first, as `repo verify` does ([Trust](TRUST.md) T27); they are read where
+they are and not copied into CACHE. A refusal names the failing check and creates no pages; fully verified trust
 steps and cache objects may remain, as with the client. STATE and CACHE must be private caller-owned directories.
 
 Other unknown target kinds stay authenticated but are ignored and never fetched or rendered; successful output names each

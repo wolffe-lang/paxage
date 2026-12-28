@@ -9,21 +9,27 @@ offers. It is never an input to the client: `pxg` never reads a page, and nothin
 The index verifies first and renders second ([CLI](CLI.md)). It runs the client's update path from caller-owned
 trust state, authenticates every manifest, payload, buildinfo and site-data sidecar by hash and length, applies the
 client's manifest schema, identity and buildinfo-binding checks, and checks every sidecar against its manifest
-([Site data](SITE-DATA.md)). Only then does the renderer run. It checks the whole generation, renders every page in
-memory, and refuses by name before any file exists:
+([Site data](SITE-DATA.md)). When the list has a package index, everything the index names is checked as `repo verify`
+checks it ([Trust](TRUST.md) T27), and the site shows every version in it. Only then does the renderer run. It checks
+the whole generation, makes every page once to learn how large the site is, and refuses by name before any file
+exists:
 
 | Refusal | When |
 |---|---|
 | `site-path` | a name, architecture or slot is not a single safe path segment (the manifest identity rule) |
 | `duplicate-version` | two offered versions of one name, architecture and slot compare equal in version order |
-| `site-required-dependency-missing ID requires EDGE` | a required dependency of an offered package has no provider in the generation |
-| `site-output-limit` | the rendered tree, inventory included, would exceed 1 GiB |
+| `site-required-dependency-missing ID requires EDGE` | nothing in the generation provides a required dependency of a current version, the newest of its name, architecture and slot |
+| `no-space: need N bytes, M available` | the disk that is to hold the output directory has not the room the tree takes |
+| `no-space: need N inodes, M free` | the same, for the number of files and directories |
 | `immutable-rewrite` | the output directory already exists |
 
-A refusal writes nothing. A write failure after the checks can leave a partial tree, so publish only after success.
+A refusal writes nothing. A write failure after the checks can leave a partial tree, so publish only after success. A
+manifest or sidecar that is altered while the site is made refuses `manifest-hash` or `target-hash`, or `site-changed`
+when the second making of the pages differs from the first; these too can leave a partial tree.
 
-No number of packages or versions is refused. The output cap is a fixed policy constant: it stops a run that would
-fill the disk, and it bounds bytes, not packages.
+No number of packages or versions is refused, and no size of the site. Pages are made and written one version at a
+time. What stays in memory is what the catalogue and the dependency lists need of each version, and the path, size and
+digest of each page.
 
 Measured on macOS arm64 with the signed site-pages fixtures: the launch-size generation (41 identities, 71 versions,
 one with a 1,600-record inventory) rendered 231 files and 922,816 bytes in 86 s at a peak of 327 MB, most of that
@@ -63,6 +69,8 @@ later step answers such paths from the root.
 - **Labels.** Among the versions listed for one identity, ordered by paxage's version comparison, the newest is
   "Current" and the next is "Previous"; both carry the install text. Any older version still listed reads "Older,
   still listed" and carries no install text.
+- **Missing dependencies.** An older version may require something that nothing in the generation provides. It is shown,
+  its page names each such dependency, and it has no install text. A current version like that refuses the whole site.
 - **Version page.** Identity and label, the install text where it applies, the site-data fields, the licence,
   required and optional dependencies, provides, conflicts, replaces, may-depend-on-this, actions (declarations
   only), configs, the manifest's source records, the file count with a link to the first file page, and the signed
@@ -93,6 +101,29 @@ site-data text (licence, paths, link targets, source names, summaries and the re
 markup. The stylesheet uses system fonts, follows the reader's light or dark preference and keeps a visible focus
 outline.
 
+## A list with a package index
+
+The site then lists what the index has, in the order of its keys, and the plain list adds nothing to it. The pages are
+the same but for this:
+
+- **Marks.** A version marked `withdrawn` or `removed` ([Trust](TRUST.md) T22) stays on the site. Its label is
+  "Withdrawn" or "Removed" with the reason, and its page has no install text. The payload of a removed version is named
+  with its length and digest, but not linked. When both marks are set the label is "Removed", and the page gives both
+  reasons.
+- **Later packages.** A version whose manifest needs a schema or feature this program lacks has the label "Needs a later
+  pxg". Its page names what it needs, and its signed objects, and shows nothing else of its manifest.
+- **Current and Previous** are the two newest versions without such a label. The catalogue shows the current version;
+  where there is none, the newest one with its label.
+- **Dependencies** name each package once: the newest version that fits, one without a label if there is one, and how
+  many others fit. "May depend on this" does the same with the packages that depend on it. So the size of a page
+  follows the number of packages, not that of all their versions.
+- **Providers.** Any version in the index counts as a provider, whatever its label, when it is decided whether a required
+  dependency is missing. A version with a label is not the current one, so it does not refuse the site.
+- **Counts.** The start and status pages also say how many versions are withdrawn, removed, or need a later pxg, where
+  there are any.
+- **Receipt.** It has the signed list's `index` field, which covers every page of the index by its hash. `targets` holds
+  the plain list, as always.
+
 ## Determinism, receipt and inventory
 
 Pages depend only on the verified input, `--base` and `--now`: no wall clock, working directory, host, process,
@@ -100,9 +131,9 @@ locale or random value. Paths and text sort by UTF-8 bytes, versions by paxage's
 The same input gives the same bytes on Linux and macOS.
 
 `site-receipt.json` records schema 1, the paxage version line, `--base`, `--now`, the four role envelopes (name,
-version, expiry, SHA-256, length), every target the signed targets list names (path, SHA-256, length) and the page
-template revision. The generation identity shown on the status page is the SHA-256 of the receipt's bytes. Neither
-file is signed; both describe one rendering.
+version, expiry, SHA-256, length), every target the signed targets list names (path, SHA-256, length), the list's
+`index` field if it has one, and the page template revision. The generation identity shown on the status page is the
+SHA-256 of the receipt's bytes. Neither file is signed; both describe one rendering.
 
 `site-inventory.json` lists every other file of the tree with its size and SHA-256, sorted by path bytes.
 
