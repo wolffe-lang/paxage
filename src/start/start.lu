@@ -6,7 +6,8 @@
 //! wolf's runtime starts a program that is given descriptors with a fork, and PAX copies all of the caller's memory for one. A command that has read what
 //! is installed can be too large for that. So a command that may have to start a client makes a helper as its first step, while
 //! it is small and holds no lock and no file. The helper waits for one order and then becomes that program. Without an order it
-//! ends. It can go when the runtime starts programs without the copy (wolf-lang#1578): then os_spawn_fds does the same.
+//! ends. It can go when the runtime starts a program with descriptors and without the copy on PAX as well. wolf-lang#1578 does that
+//! on Linux only: it wants a newer kernel version than PAX reports.
 
 use walk
 
