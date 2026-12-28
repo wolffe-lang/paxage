@@ -137,6 +137,7 @@ fn parse(a: List[str]) -> Opts {
         i += 1
     }
     if o.root == "" { o.error = "--root DIR is required" }
+    if o.names.len > 128 { o.error = "at most 128 names" }
     o
 }
 
