@@ -11,6 +11,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -95,6 +96,89 @@ def tar_bytes(members):
                 info.size = len(m[1])
                 t.addfile(info, io.BytesIO(m[1]))
     return buf.getvalue()
+
+
+def index_rows(env, docroot, root1, tg, list2):
+    """A batch whose list has a package index: its pages are taken by their hash, and placed before the list."""
+    doc = WORK / 'docroot-index'
+    shutil.copytree(docroot, doc)
+    env = dict(env, DOCROOT=str(doc))
+    desk = WORK / 'desk'  # the publisher's own copy, where the next list is drafted
+    shutil.copytree(doc, desk)
+
+    def files(at):
+        return {str(f.relative_to(at)) for sub in ('targets', 'index') for f in (at / sub).glob('*')}
+
+    def draft(version, previous, package):
+        manifest, buildinfo = package.build(WORK / 'packages')
+        signed = WORK / f'out/i{version}.targets.signed'
+        p = pxg('repo', 'draft-index', '--repo', desk.as_uri(), '--version', version, '--expires', EXPIRES, '--now', NOW,
+                '--previous', previous, '--manifest', manifest, '--buildinfo', buildinfo, '--out', signed)
+        ok(p, f'scripts-index-draft-{version}', last='repo draft-index ok')
+        final = WORK / f'out/i{version}.targets.json'
+        oc.attach(signed, [(tg, tg.sign(signed))], final, root=root1)
+        return final
+
+    def upload(final, version, names, changed=None):
+        """The list and the files of these names; `changed` gives some of them other bytes."""
+        members = [(f'metadata/{version}.targets.json', final.read_bytes())]
+        return tar_bytes(members + [(n, (changed or {}).get(n, (desk / n).read_bytes())) for n in sorted(names)])
+
+    list3 = draft(3, list2, ct.simple('gamma'))
+    new = files(desk) - files(doc)
+    pages = sorted(n for n in new if n.startswith('index/'))
+    check(pages and len(new) == len(pages) + 3, 'scripts-index-batch', repr(sorted(new)))
+    page = pages[0]
+
+    def stays(label, stdin, needle):
+        before = tree(doc)
+        p = run('pxg-publish', env=env, stdin=stdin)
+        check(p.returncode == 1 and needle in text(p) and tree(doc) == before, f'scripts-index-{label}', text(p))
+        if tree(doc) != before:  # the next row begins with what this one should have left
+            shutil.rmtree(doc)
+            shutil.copytree(docroot, doc)
+
+    # Refused before anything is placed.
+    stays('page-altered', upload(list3, 3, new, {page: (desk / page).read_bytes() + b' '}), f'page-hash {page[6:]}')
+    stays('page-empty', upload(list3, 3, new, {page: b''}), f'page-hash {page[6:]}')
+    listed = ('metadata/3.targets.json', list3.read_bytes())
+    for label, name in (('short', page[:-1]), ('ending', page + '.json'), ('capitals', 'index/' + 'A' * 64), ('below', 'index/x/' + page[6:]),
+                        ('above', 'index/../' + page[6:]), ('other-place', 'pages/' + page[6:])):
+        stays(f'name-{label}', tar_bytes([listed, (name, b'x')]), 'upload-member-name')
+    stays('page-is-a-link', tar_bytes([listed, (page, None, '/etc/passwd')]), 'upload-member-type')
+    (doc / 'index').mkdir()
+    (doc / page).write_bytes(b'damaged')
+    stays('page-differs', upload(list3, 3, new), f'page-differs {page[6:]}')
+    shutil.rmtree(doc / 'index', ignore_errors=True)
+
+    # A page that was forgotten: the commit refuses, clients keep the list they have, and the whole upload can follow.
+    given = (doc / 'metadata/timestamp.json').read_bytes()
+    p = run('pxg-publish', env=env, stdin=upload(list3, 3, new - {page}))
+    check(p.returncode == 1 and 'index-missing' in text(p) and not (doc / 'metadata/3.targets.json').exists()
+          and (doc / 'metadata/timestamp.json').read_bytes() == given, 'scripts-index-page-missing', text(p))
+    p = run('pxg-publish', env=env, stdin=upload(list3, 3, new))
+    check(p.returncode == 0 and 'published targets 3 ' in text(p), 'scripts-index-publish', text(p))
+    check(files(doc) == files(desk) and all((doc / n).read_bytes() == (desk / n).read_bytes() for n in files(desk)),
+          'scripts-index-publish-places-all', repr(sorted(files(desk) ^ files(doc))))
+    check((doc / 'index').is_dir() and (doc / 'index').stat().st_mode & 0o777 == 0o755 and unreadable(doc) == [],
+          'scripts-index-files-are-world-readable', str(unreadable(doc)))
+
+    # Pages the repository has already may come again, and only the new ones are added.
+    list4 = draft(4, list3, ct.simple('delta'))
+    p = run('pxg-publish', env=env, stdin=upload(list4, 4, files(desk)))
+    check(p.returncode == 0 and 'published targets 4 ' in text(p) and files(doc) == files(desk), 'scripts-index-publish-again', text(p))
+    p = run('pxg-resign', 'snapshot', env=env)
+    check(p.returncode == 0 and 'resigned snapshot' in text(p), 'scripts-index-resign', text(p))
+
+    # A client installs what only the index lists.
+    plain = json.loads(list4.read_bytes())['signed']['targets']
+    root = WORK / 'client-root'
+    root.mkdir(mode=0o755)
+    ok(pxg('init', '--root', root, '--repo', doc.as_uri(), '--pinned-root', root1, '--arch', ct.ARCH, '--slot', ct.SLOT, '--now', NOW),
+       'scripts-index-client-init')
+    p = pxg('install', '--root', root, 'gamma', 'delta', '--now', NOW)
+    check(p.returncode == 0 and {'gamma', 'delta'} <= set(ct.installed(root)) and not [t for t in plain if t.startswith(('gamma', 'delta'))],
+          'scripts-index-client-installs', ct.describe(p))
 
 
 def rows():
@@ -248,6 +332,8 @@ def rows():
     check(p.returncode == 1 and 'key-mode' in text(p) and tree(docroot) == before2, 'scripts-resign-readable-key',
           text(p))
     os.chmod(keys / 'timestamp.key', 0o600)
+
+    index_rows(env, docroot, root1, tg, out / 'b2.targets.json')
 
     # --- install, under a scratch prefix with the system steps off
     prefix = WORK / 'prefix'
