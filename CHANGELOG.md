@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `repo verify` also reads the package index, all its versions and their files, and `repo verify --changed-from N` only what list N did not name ([Trust](docs/TRUST.md) T27). A version whose payload was removed no longer makes it fail.
 - `pxg-publish` accepts the pages of a package index in an upload ([Publishing](publish/README.md)). A page that is not named by its own SHA-256 refuses `page-hash`, one that differs from the page already there `page-differs`, before anything is placed.
 - `install` and `upgrade` choose from a package index when the repository's list has one, and fetch only the manifests they look at ([Trust](docs/TRUST.md) T22, T25, T26). Without an index nothing changes. A withdrawn version is installed only by its exact version, and a removed one is refused by name. No published list has an index yet.
 - `versions --root DIR NAME` prints every version the repository lists of a package, newest first ([CLI](docs/CLI.md) C19).
