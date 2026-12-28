@@ -973,6 +973,68 @@ def site_kept(name):
         check(p.returncode == 1 and p.stderr == 'paxage: previous-site\n' and not out.exists(), f'{name}-{case}', ct.describe(p))
 
 
+@row('index-site-since')
+def site_since(name):
+    # Only what list 1 did not name is read. Damage to an older payload is the whole check's to find, and it does.
+    s = Shelf('site-since')
+    s.put(*[ct.simple(n, v) for n in ('a', 'b', 'c') for v in ('1-1', '2-1')], ct.simple('old'))
+    s.publish(plain=('old',))
+    s.put(ct.simple('a', '3-1'), ct.simple('new', requires=[ct.dep('b')]))
+    s.mark('b', '1-1', withdrawn='It is faulty.')
+    s.publish(plain=('old', 'new'))
+    since = ('--changed-from', '1')
+    _, whole = site(s, 'whole')
+    p, out = site(s, 'since', '/pax/', *since)
+    have = {x: (out / x).read_bytes() for x in pages.tree(out)} if out.exists() else {}
+    differ = {x for x in have if not (whole / x).is_file() or (whole / x).read_bytes() != have[x]}
+    check(p.returncode == 0 and differ == {'status/index.html', 'site-inventory.json'} and pages.tree(whole) == sorted(have), f'{name}-same',
+          repr(sorted(differ)[:5]) + ct.describe(p))
+    line = 'Payloads and build records that targets list 1 named were not read again for this site.'
+    check(line in said(shown(out, 'status/index.html')) and line not in said(shown(whole, 'status/index.html')), f'{name}-says-so')
+    check([x for x in p.stdout.splitlines() if x.startswith('verified index versions 3 of 9 ')] != [], f'{name}-count', ct.describe(p))
+
+    def finds(case, back, want):
+        """With the option `want`, or no refusal when it is "". The whole site and the whole check refuse in any case."""
+        p, out = site(s, case, '/pax/', *since)
+        good = p.returncode == 0 if want == '' else p.returncode == 1 and p.stderr == f'paxage: {want}\n' and not out.exists()
+        check(good, f'{name}-{case}', ct.describe(p))
+        p, out = site(s, f'{case}-whole')
+        q = verify(s, f'site-{case}')
+        check(p.returncode == q.returncode == 1 and not out.exists() and 'target-' in q.stderr, f'{name}-{case}-whole-finds', ct.describe(p) + ct.describe(q))
+        back()
+    for n, v in (('a', '1-1'), ('c', '2-1'), ('old', '1-1')):
+        for kind in 'payload', 'buildinfo':
+            finds(f'older-{n}-{kind}', spoiled(s.file(n, v, kind), 'altered'), '')
+    finds('older-lost', spoiled(s.file('c', '1-1', 'payload'), 'missing'), '')
+    for n, v in (('a', '3-1'), ('new', '1-1'), ('b', '1-1')):
+        for kind in 'payload', 'buildinfo':
+            finds(f'{n}-{kind}', spoiled(s.file(n, v, kind), 'altered'), f'commit-dangling {n} {v}')
+    finds('older-manifest', spoiled(s.file('c', '1-1', 'manifest'), 'altered'), 'manifest-hash')
+    back = spoiled(s.doc / 'index' / s.tree().index['root']['sha256'], 'altered')
+    refused(site(s, 'page', '/pax/', *since)[0], f'{name}-page', 1, 'paxage: index-hash\n')
+    back()
+    for case, value, want in (('absent', '9', 'changed-from 9: not-found'), ('word', 'last', 'changed-from last: metadata-version')):
+        p, out = site(s, case, '/pax/', '--changed-from', value)
+        check(p.returncode == 1 and p.stderr == f'paxage: {want}\n' and not out.exists(), f'{name}-{case}', ct.describe(p))
+    gone = s.on.pop(('c', '1-1'))
+    s.publish(plain=('old', 'new'))
+    refused(site(s, 'dropped', '/pax/', '--changed-from', '2')[0], f'{name}-dropped', 1, 'paxage: version-dropped c 1-1\n')
+    s.on['c', '1-1'] = gone
+
+    # Before the first index everything is new, and without an index the option has nothing to go by.
+    t = Shelf('site-since-first')
+    t.put(ct.simple('a'), ct.simple('b'))
+    t.publish(plain=('a',), index=False)
+    p, out = site(t, 'plain', '/pax/', *since)
+    check(p.returncode == 1 and p.stderr == 'paxage: changed-from 1: no-index\n' and not out.exists(), f'{name}-no-index', ct.describe(p))
+    t.publish(plain=('a',))
+    p, out = site(t, 'first', '/pax/', *since)
+    check(p.returncode == 0 and [x for x in p.stdout.splitlines() if x.startswith('verified index versions 2 of 2 ')] != [], f'{name}-first-index', ct.describe(p))
+    back = spoiled(t.file('a', '1-1', 'payload'), 'altered')
+    refused(site(t, 'first-altered', '/pax/', *since)[0], f'{name}-first-index-altered', 1, 'paxage: commit-dangling a 1-1\n')
+    back()
+
+
 @row('index-site-many')
 def site_many(name):
     # Ten times the versions of as many names. What a version needs in memory is bounded; its pages are not kept.
