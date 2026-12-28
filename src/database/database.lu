@@ -1,6 +1,8 @@
 //! The installed database (X4). current is the commit decision; generations/<N>/db.pxg
-//! is immutable F2 literal data bounded by the 24-package snapshot limit, and its
-//! manifests live beside it by digest (generations/<N>/manifests/<sha256>).
+//! is immutable F2 literal data, and its manifests live beside it by digest
+//! (generations/<N>/manifests/<sha256>). A record that is too large for one document names
+//! the first of a chain of pieces, and each piece names parts with rows, all by SHA-256
+//! (generations/<N>/parts/<sha256>). This client reads both forms and writes the first.
 
 use literal
 use schema
@@ -164,7 +166,7 @@ fn bad(why: str) -> Db {
     d
 }
 
-/// The most installed packages a record holds.
+/// The most installed packages this client writes into a record. It reads any number.
 pub fn limit() -> int { 256 }
 
 /// Why this client could not read the record of db back, or "". A record that cannot be read back locks every command
@@ -173,18 +175,162 @@ pub fn unreadable(db: Db) -> str {
     parse(render(db).bytes()).error
 }
 
-/// Parse and validate a generation record; any deviation refuses database-invalid.
-pub fn parse(bytes: List[byte]) -> Db {
+// The members of row n, in the order of keys, or schema.shape's word for what is wrong with it. A row's own nodes follow it,
+// so this reads those and no others: asking the whole document for every field costs the square of the rows.
+fn cells(d: literal.Data, n: int, tag: str, keys: List[str], kinds: List[str]) -> (List[int], str) {
+    var at = List[int]()
+    if d.nodes[n].kind != "object" || d.nodes[n].text != tag { return (at, "field-type") }
+    for _key in keys { (mut at).push(-1) }
+    var i = n + 1
+    while i < d.nodes.len && d.nodes[i].parent >= n {
+        if d.nodes[i].parent == n {
+            var known = false
+            for k in 0..keys.len {
+                if d.nodes[i].key == keys[k] { at[k] = i; known = true }
+            }
+            if !known { return (at, "unknown-field") }
+        }
+        i += 1
+    }
+    for k in 0..keys.len {
+        if at[k] < 0 { return (at, "missing-field") }
+        if d.nodes[at[k]].kind != kinds[k] { return (at, "field-type") }
+    }
+    (at, "")
+}
+
+// Adds the rows of one kind, the children of node list, to db, or says what is wrong with the first bad one.
+fn take_rows(mut db: Db, d: literal.Data, list: int, kind: str) -> str {
+    let text = "string"
+    var tag = "", keys = List[str](), kinds = List[str]()
+    if kind == "packages" {
+        tag = "installed"
+        keys = ["name", "version", "arch", "slot", "reason", "manifest"]
+        kinds = [text, text, text, text, text, text]
+    } else if kind == "baselines" || kind == "proposals" {
+        tag = if kind == "baselines" then "baseline" else "proposal"
+        keys = ["path", "package", "sha256"]
+        kinds = [text, text, text]
+    } else if kind == "residuals" || kind == "directories" {
+        tag = if kind == "residuals" then "residual" else "owned"
+        keys = ["path", "package"]
+        kinds = [text, text]
+    } else if kind == "accounts" {
+        tag = "account"
+        keys = ["name", "uid", "gid", "package"]
+        kinds = [text, "int", "int", text]
+    } else if kind == "pending" {
+        tag = "pending"
+        keys = ["kind", "name", "package"]
+        kinds = [text, text, text]
+    } else {
+        return "parts-kind"
+    }
+    for c in literal.children(d, list) {
+        let (at, e) = cells(d, c, tag, keys, kinds)
+        if e != "" { return e }
+        if kind == "packages" {
+            let p = Installed {
+                name: d.nodes[at[0]].text,
+                version: d.nodes[at[1]].text,
+                arch: d.nodes[at[2]].text,
+                slot: d.nodes[at[3]].text,
+                reason: d.nodes[at[4]].text,
+                manifest: d.nodes[at[5]].text,
+            }
+            if p.reason != "explicit" && p.reason != "dependency" { return "reason" }
+            if !schema.digest(p.manifest) { return "manifest" }
+            (mut db.packages).push(copy p)
+        } else if kind == "baselines" {
+            let row = Baseline {
+                path: d.nodes[at[0]].text,
+                package: d.nodes[at[1]].text,
+                sha256: d.nodes[at[2]].text,
+            }
+            (mut db.baselines).push(copy row)
+        } else if kind == "residuals" {
+            let row = Residual {
+                path: d.nodes[at[0]].text,
+                package: d.nodes[at[1]].text,
+            }
+            (mut db.residuals).push(copy row)
+        } else if kind == "proposals" {
+            let row = Proposal {
+                path: d.nodes[at[0]].text,
+                package: d.nodes[at[1]].text,
+                sha256: d.nodes[at[2]].text,
+            }
+            (mut db.proposals).push(copy row)
+        } else if kind == "accounts" {
+            let row = Account {
+                name: d.nodes[at[0]].text,
+                uid: d.nodes[at[1]].number,
+                gid: d.nodes[at[2]].number,
+                package: d.nodes[at[3]].text,
+            }
+            (mut db.accounts).push(copy row)
+        } else if kind == "directories" {
+            let row = Owned {
+                path: d.nodes[at[0]].text,
+                package: d.nodes[at[1]].text,
+            }
+            (mut db.directories).push(copy row)
+        } else {
+            let row = Pending {
+                kind: d.nodes[at[0]].text,
+                name: d.nodes[at[1]].text,
+                package: d.nodes[at[2]].text,
+            }
+            (mut db.pending).push(copy row)
+        }
+    }
+    ""
+}
+
+/// The lists of a record, in the order they are written.
+fn lists() -> List[str] {
+    ["packages", "baselines", "residuals", "proposals", "accounts", "directories", "pending"]
+}
+
+// What both forms begin with: everything but the rows, or why not.
+fn settings(d: literal.Data) -> Db {
     var db = empty("", "", "", "")
-    let d = literal.parse(bytes)
+    db.generation = schema.integer(d, 0, "generation")
+    db.transaction = schema.string(d, 0, "transaction")
+    db.arch = schema.string(d, 0, "arch")
+    db.slot = schema.string(d, 0, "slot")
+    db.repository = schema.string(d, 0, "repository")
+    db.ownership = schema.string(d, 0, "ownership")
+    if db.ownership != "privileged" && db.ownership != "logical" { return bad("ownership") }
+    db
+}
+
+// Whether node 0 is a TAG of this schema with no features and these further members.
+fn document(d: literal.Data, tag: str, number: int, keys: List[str], kinds: List[str]) -> str {
+    var all = ["schema", "features"], types = ["int", "list"]
+    for i in 0..keys.len {
+        (mut all).push(keys[i])
+        (mut types).push(kinds[i])
+    }
+    let e = schema.shape(d, 0, tag, all, types)
+    if e != "" { return e }
+    if schema.integer(d, 0, "schema") != number || rows(d, "features").len != 0 {
+        return "schema"
+    }
+    ""
+}
+
+/// Parse and validate a generation record that is one document; any deviation refuses database-invalid. One in parts is
+/// read with open().
+pub fn parse(bytes: List[byte]) -> Db { whole(literal.parse(bytes)) }
+
+fn whole(d: literal.Data) -> Db {
     if d.error != "" { return bad(d.error) }
-    let top = schema.shape(
+    let e = document(
         d,
-        0,
         "database",
+        1,
         [
-            "schema",
-            "features",
             "generation",
             "transaction",
             "arch",
@@ -201,8 +347,6 @@ pub fn parse(bytes: List[byte]) -> Db {
         ],
         [
             "int",
-            "list",
-            "int",
             "string",
             "string",
             "string",
@@ -217,115 +361,202 @@ pub fn parse(bytes: List[byte]) -> Db {
             "list",
         ],
     )
-    if top != "" { return bad(top) }
-    if schema.integer(d, 0, "schema") != 1 || rows(d, "features").len != 0 { return bad("schema") }
-    db.generation = schema.integer(d, 0, "generation")
-    db.transaction = schema.string(d, 0, "transaction")
-    db.arch = schema.string(d, 0, "arch")
-    db.slot = schema.string(d, 0, "slot")
-    db.repository = schema.string(d, 0, "repository")
-    db.ownership = schema.string(d, 0, "ownership")
-    if db.ownership != "privileged" && db.ownership != "logical" { return bad("ownership") }
-    for c in rows(d, "packages") {
-        let e = schema.shape(
-            d,
-            c,
-            "installed",
-            ["name", "version", "arch", "slot", "reason", "manifest"],
-            ["string", "string", "string", "string", "string", "string"],
-        )
-        if e != "" { return bad(e) }
-        let p = Installed {
-            name: schema.string(d, c, "name"),
-            version: schema.string(d, c, "version"),
-            arch: schema.string(d, c, "arch"),
-            slot: schema.string(d, c, "slot"),
-            reason: schema.string(d, c, "reason"),
-            manifest: schema.string(d, c, "manifest"),
-        }
-        if p.reason != "explicit" && p.reason != "dependency" { return bad("reason") }
-        if !schema.digest(p.manifest) { return bad("manifest") }
-        (mut db.packages).push(p)
-    }
-    if db.packages.len > limit() { return bad("snapshot-limit") }
-    for c in rows(d, "baselines") {
-        let e = schema.shape(
-            d,
-            c,
-            "baseline",
-            ["path", "package", "sha256"],
-            ["string", "string", "string"],
-        )
-        if e != "" { return bad(e) }
-        (mut db.baselines).push(Baseline {
-            path: schema.string(d, c, "path"),
-            package: schema.string(d, c, "package"),
-            sha256: schema.string(d, c, "sha256"),
-        })
-    }
-    for c in rows(d, "residuals") {
-        let e = schema.shape(d, c, "residual", ["path", "package"], ["string", "string"])
-        if e != "" { return bad(e) }
-        (mut db.residuals).push(Residual {
-            path: schema.string(d, c, "path"),
-            package: schema.string(d, c, "package"),
-        })
-    }
-    for c in rows(d, "proposals") {
-        let e = schema.shape(
-            d,
-            c,
-            "proposal",
-            ["path", "package", "sha256"],
-            ["string", "string", "string"],
-        )
-        if e != "" { return bad(e) }
-        (mut db.proposals).push(Proposal {
-            path: schema.string(d, c, "path"),
-            package: schema.string(d, c, "package"),
-            sha256: schema.string(d, c, "sha256"),
-        })
-    }
-    for c in rows(d, "accounts") {
-        let e = schema.shape(
-            d,
-            c,
-            "account",
-            ["name", "uid", "gid", "package"],
-            ["string", "int", "int", "string"],
-        )
-        if e != "" { return bad(e) }
-        (mut db.accounts).push(Account {
-            name: schema.string(d, c, "name"),
-            uid: schema.integer(d, c, "uid"),
-            gid: schema.integer(d, c, "gid"),
-            package: schema.string(d, c, "package"),
-        })
-    }
-    for c in rows(d, "directories") {
-        let e = schema.shape(d, c, "owned", ["path", "package"], ["string", "string"])
-        if e != "" { return bad(e) }
-        (mut db.directories).push(Owned {
-            path: schema.string(d, c, "path"),
-            package: schema.string(d, c, "package"),
-        })
-    }
-    for c in rows(d, "pending") {
-        let e = schema.shape(
-            d,
-            c,
-            "pending",
-            ["kind", "name", "package"],
-            ["string", "string", "string"],
-        )
-        if e != "" { return bad(e) }
-        (mut db.pending).push(Pending {
-            kind: schema.string(d, c, "kind"),
-            name: schema.string(d, c, "name"),
-            package: schema.string(d, c, "package"),
-        })
+    if e != "" { return bad(e) }
+    var db = settings(d)
+    if db.error != "" { return db }
+    for kind in lists() {
+        let wrong = take_rows(mut db, d, literal.field(d, 0, kind), kind)
+        if wrong != "" { return bad(wrong) }
     }
     db
+}
+
+// ------------------------------------------------------------------ a record in parts
+
+/// A file a record in parts names: its hash and length, and for a part the list it belongs to and how many rows it has.
+pub struct Part { kind: str, sha256: str, length: int, rows: int }
+
+/// A record while it is read. `next` is the piece to read, or empty at the end. `parts` and `rows` say how many are still to
+/// come. The fault is a number so that a caller can give each file its own region; close() names it.
+pub struct Reader { db: Db, next: List[Part], parts: int, rows: int, fault: int }
+
+/// What a record in parts can be refused for, by the number a Reader holds.
+fn faults() -> List[str] {
+    [
+        "",
+        "parts-document",
+        "parts-empty",
+        "parts-fewer",
+        "parts-hash",
+        "parts-kind",
+        "parts-length",
+        "parts-missing",
+        "parts-more",
+        "parts-rows",
+        "schema",
+        "field-type",
+        "missing-field",
+        "unknown-field",
+        "reason",
+        "manifest",
+    ]
+}
+
+fn fault(e: str) -> int {
+    let all = faults()
+    for i in 0..all.len { if all[i] == e { return i } }
+    1
+}
+
+/// Begins to read a generation record in either form. One that is a single document is complete at once.
+pub fn open(bytes: List[byte]) -> Reader {
+    var r = Reader { db: empty("", "", "", ""), next: List[Part](), parts: 0, rows: 0, fault: 0 }
+    let d = literal.parse(bytes)
+    if d.error != "" || schema.integer(d, 0, "schema") != 2 { r.db = whole(d); return r }
+    let e = document(
+        d,
+        "database",
+        2,
+        [
+            "generation",
+            "transaction",
+            "arch",
+            "slot",
+            "repository",
+            "ownership",
+            "parts",
+            "rows",
+            "first",
+        ],
+        ["int", "string", "string", "string", "string", "string", "int", "int", "object"],
+    )
+    if e != "" { r.db = bad(e); return r }
+    r.db = settings(d)
+    if r.db.error != "" { return r }
+    let (first, wrong) = piece_at(d, literal.field(d, 0, "first"))
+    if wrong != "" { r.db = bad(wrong); return r }
+    (mut r.next).push(first)
+    r.parts = schema.integer(d, 0, "parts")
+    r.rows = schema.integer(d, 0, "rows")
+    r
+}
+
+// The reference to a piece at node n.
+fn piece_at(d: literal.Data, n: int) -> (Part, str) {
+    let (at, e) = cells(d, n, "piece", ["sha256", "length"], ["string", "int"])
+    if e != "" { return (Part { kind: "", sha256: "", length: 0, rows: 0 }, e) }
+    let p = Part {
+        kind: "",
+        sha256: d.nodes[at[0]].text,
+        length: d.nodes[at[1]].number,
+        rows: 0,
+    }
+    let named = reference(p)
+    (p, named)
+}
+
+// Whether a file may be asked for by this reference: a hash is a file name here, and nothing longer than a document is read.
+fn reference(p: Part) -> str {
+    if !schema.digest(p.sha256) { return "parts-hash" }
+    if p.length < 1 || p.length > 1048576 { return "parts-length" }
+    ""
+}
+
+// The document these bytes are, if they are the file p names. Nothing is parsed before its hash is right.
+fn named(p: Part, bytes: List[byte]) -> literal.Data {
+    var none = literal.Data { nodes: List[literal.Node](), error: "" }
+    if bytes.len == 0 { none.error = "parts-missing"; return none }
+    if bytes.len != p.length || sha2.to_hex(sha2.sum256(bytes)) != p.sha256 {
+        none.error = "parts-hash"
+        return none
+    }
+    let d = literal.parse(bytes)
+    if d.error != "" { none.error = "parts-document"; return none }
+    d
+}
+
+/// The piece to read next, or no name at the end and after a refusal.
+pub fn wants(r: Reader) -> Part {
+    if r.db.error != "" || r.fault != 0 || r.next.len == 0 {
+        return Part { kind: "", sha256: "", length: 0, rows: 0 }
+    }
+    copy r.next[0]
+}
+
+/// Takes the piece wants() named, and gives the parts it lists. Empty bytes stand for a file that is not there. Each part
+/// goes to part(), in this order, before the next piece is asked for.
+pub fn piece(mut r: Reader, bytes: List[byte]) -> List[Part] {
+    var parts = List[Part]()
+    let p = wants(r)
+    if p.sha256 == "" { return parts }
+    let d = named(p, bytes)
+    (mut r.next).reset()
+    var e = d.error
+    if e == "" { e = document(d, "pieces", 2, ["parts", "next"], ["list", "list"]) }
+    if e == "" {
+        for n in rows(d, "parts") {
+            let (at, wrong) = cells(
+                d,
+                n,
+                "part",
+                ["kind", "sha256", "length", "rows"],
+                ["string", "string", "int", "int"],
+            )
+            if wrong != "" { e = wrong; break }
+            let one = Part {
+                kind: d.nodes[at[0]].text,
+                sha256: d.nodes[at[1]].text,
+                length: d.nodes[at[2]].number,
+                rows: d.nodes[at[3]].number,
+            }
+            e = reference(one)
+            if e != "" { break }
+            (mut parts).push(one)
+        }
+    }
+    if e == "" && parts.len == 0 { e = "parts-empty" }
+    if e == "" {
+        let after = rows(d, "next")
+        if after.len > 1 { e = "parts-more" }
+        if after.len == 1 {
+            let (following, wrong) = piece_at(d, after[0])
+            e = wrong
+            if e == "" { (mut r.next).push(copy following) }
+        }
+    }
+    if e != "" { r.fault = fault(e); return List[Part]() }
+    parts
+}
+
+/// Whether part p is still wanted: nothing was refused, and it is within what the record says is to come. Asked before the
+/// file is read.
+pub fn expects(mut r: Reader, p: Part) -> bool {
+    if r.fault != 0 { return false }
+    if p.rows < 1 { r.fault = fault("parts-empty"); return false }
+    if r.parts < 1 || p.rows > r.rows { r.fault = fault("parts-more"); return false }
+    true
+}
+
+/// Takes the file of part p and adds its rows to the record.
+pub fn part(mut r: Reader, p: Part, bytes: List[byte]) {
+    if !expects(mut r, p) { return }
+    let d = named(p, bytes)
+    var e = d.error
+    if e == "" { e = document(d, "part", 2, ["kind", "rows"], ["string", "list"]) }
+    if e == "" && schema.string(d, 0, "kind") != p.kind { e = "parts-kind" }
+    if e == "" && rows(d, "rows").len != p.rows { e = "parts-rows" }
+    if e == "" { e = take_rows(mut r.db, d, literal.field(d, 0, "rows"), p.kind) }
+    if e != "" { r.fault = fault(e); return }
+    r.parts -= 1
+    r.rows -= p.rows
+}
+
+/// The record that was read, or why it was refused.
+pub fn close(r: Reader) -> Db {
+    if r.db.error != "" { return copy r.db }
+    if r.fault != 0 { return bad(faults()[r.fault]) }
+    if r.next.len != 0 || r.parts != 0 || r.rows != 0 { return bad("parts-fewer") }
+    copy r.db
 }
 
 /// Canonical bytes of the commit record.
