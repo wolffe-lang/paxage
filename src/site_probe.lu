@@ -1,7 +1,7 @@
 //! member: false
 //! Test-only site renderer probe, never shipped: renders an UNSIGNED bundle so the page rows can run without a signed
 //! repository. Arguments: BUNDLE OUT. BUNDLE holds `site.json` (now, base, room, program, roles, grants, and for some rows
-//! `alter`, the object to alter, and `alter_after`, `check` or `measure`),
+//! `previous`, an earlier output, `alter`, the object to alter, and `alter_after`, `check` or `measure`),
 //! `targets.json` (`{"targets": {LOGICAL: {length, hashes: {sha256}, custom: {name, version, architecture, kind}}}}`)
 //! and `objects/<sha256>` for every manifest and sidecar. Nothing here authenticates anything; `repo index` is the
 //! only path that renders a real repository, after verifying it.
@@ -111,6 +111,7 @@ fn main() -> int {
         now,
         program: text(site, 0, "program"),
         room: options.integer(text(site, 0, "room")),
+        previous: text(site, 0, "previous"),
     }
     let moment = text(site, 0, "alter_after")
     if moment == "check" && !altered(bundle, text(site, 0, "alter")) { return fail("alter") }
@@ -119,5 +120,6 @@ fn main() -> int {
     let o = site_pages.write(a[1], input, measured)
     if o.error != "" { return fail(o.error) }
     print("pages {o.files}")
+    if input.previous != "" { print("kept {o.kept} of {o.files}") }
     0
 }

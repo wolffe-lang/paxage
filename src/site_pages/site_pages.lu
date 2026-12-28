@@ -49,7 +49,7 @@ pub struct Listed {
 }
 
 /// Everything one generation's pages are made from. `targets` is the plain list and `index` the signed index field, or "".
-/// `room` stands in for the free bytes of the disk; -1 asks the disk.
+/// `room` stands in for the free bytes of the disk; -1 asks the disk. `previous` is an earlier site, or "".
 pub struct Input {
     listed: List[Listed],
     targets: List[meta.Entry],
@@ -60,10 +60,11 @@ pub struct Input {
     now: int,
     program: str,
     room: int,
+    previous: str,
 }
 
-/// How many files were written, or the refusal that stopped it.
-pub struct Output { files: int, error: str }
+/// How many files the site has and how many of them the previous one had already, or the refusal that stopped it.
+pub struct Output { files: int, kept: int, error: str }
 
 /// The page template revision the receipt records; it changes whenever any page's markup changes.
 pub fn template() -> int { 1 }
@@ -103,13 +104,18 @@ struct Survey {
     error: str,
 }
 
-/// One file of the tree.
-struct Row { path: str, sha256: str, size: int }
+/// One file of the tree. `kept` says that the previous site has it.
+struct Row { path: str, sha256: str, size: int, kept: bool }
 
-/// The files made so far. An empty `out` only measures them.
-struct Tree { out: str, rows: List[Row], error: str }
+/// Where the tree goes, and the site whose files may be kept. An empty `out` only measures.
+struct Target { out: str, previous: str }
 
-fn refused(error: str) -> Output { Output { files: 0, error } }
+/// The files made so far.
+struct Tree { to: Target, rows: List[Row], error: str }
+
+fn tree(to: Target) -> Tree { Tree { to: copy to, rows: List[Row](), error: "" } }
+
+fn refused(error: str) -> Output { Output { files: 0, kept: 0, error } }
 
 /// The stand-in for a file a version does not have.
 pub fn no_file() -> File { File { at: "", path: "", length: -1, digest: "" } }
@@ -226,7 +232,7 @@ fn pad(n: int) -> str {
 /// A file mode as four octal digits, set-ID and sticky bits included, then in decimal.
 fn octal(m: int) -> str { "{m / 512}{m / 64 % 8}{m / 8 % 8}{m % 8} ({m})" }
 
-/// A page up to its body. close() ends it.
+/// A page up to its body. close() ends it. Without a time it links to the page that has it.
 fn open(title: str, at: int, now: str, deadline: str) -> str {
     let u = up(at)
     var page = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -237,7 +243,12 @@ fn open(title: str, at: int, now: str, deadline: str) -> str {
     page += "<nav aria-label=\"Site\"><a href=\"{u}packages/index.html\">Packages</a> "
     page += "<a href=\"{u}get-started/index.html\">Get started</a> <a href=\"{u}trust/index.html\">Trust</a> "
     page += "<a href=\"{u}status/index.html\">Status</a></nav></header>\n<main id=\"main\">\n"
-    page += "<h1>{esc(title)}</h1>\n<p class=\"verified\">Verified at <time datetime=\"{now}\">{now}</time>; "
+    page += "<h1>{esc(title)}</h1>\n"
+    if now == "" {
+        page += "<p class=\"verified\">When this was checked: <a href=\"{u}status/index.html\">Status</a>.</p>\n"
+        return page
+    }
+    page += "<p class=\"verified\">Verified at <time datetime=\"{now}\">{now}</time>; "
     page += "metadata expires at <time datetime=\"{deadline}\">{deadline}</time>; "
     page += "this page does not check freshness now.</p>\n"
     page
@@ -764,8 +775,8 @@ fn survey(input: Input) -> Survey {
     s
 }
 
-/// Writes one file of the tree below `out`, with the directories on its way.
-fn place(out: str, path: str, data: List[byte]) -> str {
+/// Makes the directories on the way to a file below `out`.
+fn way(out: str, path: str) -> str {
     let parts = text.split(path, "/")
     var prefix = copy out
     for i in 0..parts.len - 1 {
@@ -774,14 +785,44 @@ fn place(out: str, path: str, data: List[byte]) -> str {
         let error = directory(prefix)
         if error != "" { return error }
     }
-    io.create_public("{out}/{path}", data)
+    ""
+}
+
+/// Whether a path is a regular file of the caller, mode 0644, with exactly these bytes.
+fn same(path: str, data: List[byte]) -> bool {
+    let s = fs_lstat(path) else |_| { return false }
+    let uid = os_euid() else |_| { return false }
+    if s[0] != 0 || s[1] != data.len || s[4] != 420 || s[6] != uid { return false }
+    let input = io.read(path, data.len)
+    if input.error != "" || input.bytes.len != data.len { return false }
+    for i in 0..data.len { if input.bytes[i] != data[i] { return false } }
+    true
+}
+
+/// Gives the previous site's file a second name in the new tree. It is compared under that name, so nothing can come
+/// between; what is not the same is taken away again.
+fn keep(to: Target, path: str, data: List[byte]) -> bool {
+    let place = "{to.out}/{path}"
+    let old = fs_lstat("{to.previous}/{path}") else |_| { return false }
+    if old[0] != 0 { return false }
+    fs_link("{to.previous}/{path}", place) else |_| { return false }
+    if same(place, data) { return true }
+    fs_remove(place) else |_| {}
+    false
 }
 
 /// Makes one file: its row, and the file itself unless this only measures.
 fn put(mut t: Tree, path: str, data: List[byte]) {
     if t.error != "" { return }
-    (mut t.rows).push(Row { path: copy path, sha256: meta.digest(data), size: data.len })
-    if t.out != "" { t.error = place(t.out, path, data) }
+    var kept = false
+    if t.to.out == "" {
+        kept = t.to.previous != "" && same("{t.to.previous}/{path}", data)
+    } else {
+        t.error = way(t.to.out, path)
+        if t.error == "" && t.to.previous != "" { kept = keep(t.to, path, data) }
+        if t.error == "" && !kept { t.error = io.create_public("{t.to.out}/{path}", data) }
+    }
+    (mut t.rows).push(Row { path: copy path, sha256: meta.digest(data), size: data.len, kept })
 }
 
 fn put_text(mut t: Tree, path: str, page: str) { put(mut t, path, page.bytes()) }
@@ -803,6 +844,12 @@ fn objects(input: Input, l: Listed) -> str {
     out + "</tbody></table>\n"
 }
 
+/// The time for the pages of a package: none from an index, so that they stay the same while nothing they show changes.
+fn stamp(input: Input, s: Survey) -> str {
+    if input.index == "" { return copy s.now }
+    ""
+}
+
 /// What stands below a version's first line when it has a mark, instead of the install text.
 fn reasons(l: Listed) -> str {
     var out = ""
@@ -822,8 +869,8 @@ fn reasons(l: Listed) -> str {
 }
 
 /// Makes the pages of one version.
-fn version_pages(input: Input, s: Survey, g: Group, i: int, out: str) -> Tree {
-    var t = Tree { out: copy out, rows: List[Row](), error: "" }
+fn version_pages(input: Input, s: Survey, g: Group, i: int, to: Target) -> Tree {
+    var t = tree(to)
     let l = copy input.listed[s.offers[i].at]
     let p = copy s.offers[i].pkg
     let vdir = version_dir(p.name, p.arch, p.slot, p.version)
@@ -847,7 +894,7 @@ fn version_pages(input: Input, s: Survey, g: Group, i: int, out: str) -> Tree {
     }
     if l.needs != "" {
         page += objects(input, l)
-        put_text(mut t, "{vdir}/index.html", shell(title, 6, s.now, s.deadline, page))
+        put_text(mut t, "{vdir}/index.html", shell(title, 6, stamp(input, s), s.deadline, page))
         return t
     }
     let held = again(l.manifest, "manifest-hash")
@@ -909,7 +956,7 @@ fn version_pages(input: Input, s: Survey, g: Group, i: int, out: str) -> Tree {
         page += "<li>{source}, SHA-256 {digest}, {length} bytes</li>\n"
     }
     page += "</ul>\n<h2>Files</h2>\n"
-    let files = file_pages("{title} files", s.now, s.deadline, m)
+    let files = file_pages("{title} files", stamp(input, s), s.deadline, m)
     let count = literal.children(m, literal.field(m, 0, "files")).len
     if count == 0 {
         page += "<p>This package contains no files.</p>\n"
@@ -917,16 +964,16 @@ fn version_pages(input: Input, s: Survey, g: Group, i: int, out: str) -> Tree {
         page += "<p>{count} records. <a href=\"files/0001/index.html\">File list</a></p>\n"
     }
     page += objects(input, l)
-    put_text(mut t, "{vdir}/index.html", shell(title, 6, s.now, s.deadline, page))
+    put_text(mut t, "{vdir}/index.html", shell(title, 6, stamp(input, s), s.deadline, page))
     for k in 0..files.len { put_text(mut t, "{vdir}/files/{pad(k + 1)}/index.html", files[k]) }
     t
 }
 
 /// Makes the page that lists the versions of a group.
-fn group_page(input: Input, s: Survey, g: Group, out: str) -> Tree {
-    var t = Tree { out: copy out, rows: List[Row](), error: "" }
+fn group_page(input: Input, s: Survey, g: Group, to: Target) -> Tree {
+    var t = tree(to)
     var page = List[byte]()
-    append(mut page, open("{g.name} on {g.arch}/{g.slot}", 4, s.now, s.deadline))
+    append(mut page, open("{g.name} on {g.arch}/{g.slot}", 4, stamp(input, s), s.deadline))
     append(mut page, table_head("Versions", ["Version", "Status"]))
     for i in g.ranked {
         let v = copy s.offers[i].pkg.version
@@ -955,8 +1002,8 @@ fn catalogue_row(input: Input, s: Survey, g: Group) -> str {
 }
 
 /// Makes the pages that there is one of.
-fn single_pages(input: Input, s: Survey, out: str) -> Tree {
-    var t = Tree { out: copy out, rows: List[Row](), error: "" }
+fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
+    var t = tree(to)
     let record = receipt(input)
     let generation = meta.digest(record)
     put(mut t, "site-receipt.json", record)
@@ -1050,25 +1097,29 @@ fn single_pages(input: Input, s: Survey, out: str) -> Tree {
             from += 1
         }
         choices += "</ul>\n"
-        put_text(mut t, "packages/{name}/index.html", shell(name, 2, s.now, s.deadline, choices))
+        put_text(
+            mut t,
+            "packages/{name}/index.html",
+            shell(name, 2, stamp(input, s), s.deadline, choices),
+        )
     }
     t
 }
 
 fn row_before(a: Row, b: Row) -> bool { before(a.path, b.path) }
 
-/// Makes every page, the inventory last. With an empty `out` nothing is written.
-fn make(input: Input, s: Survey, out: str) -> Tree {
-    var t = Tree { out: copy out, rows: List[Row](), error: "" }
-    let singles = copy region { single_pages(input, s, out) }
+/// Makes every page, the inventory last.
+fn make(input: Input, s: Survey, to: Target) -> Tree {
+    var t = tree(to)
+    let singles = copy region { single_pages(input, s, to) }
     join(mut t, singles)
     for g in s.groups {
         if t.error != "" { return t }
-        let landing = copy region { group_page(input, s, g, out) }
+        let landing = copy region { group_page(input, s, g, to) }
         join(mut t, landing)
         for i in g.ranked {
             if t.error != "" { return t }
-            let made = copy region { version_pages(input, s, g, i, out) }
+            let made = copy region { version_pages(input, s, g, i, to) }
             join(mut t, made)
         }
     }
@@ -1115,18 +1166,23 @@ fn directories(rows: List[Row]) -> int {
     count
 }
 
-/// Whether the disk has room for the tree, each file and directory in whole blocks.
+/// Whether the disk has room for what is not kept of the tree, each file and directory in whole blocks.
 fn room(out: str, t: Tree, room: int) -> str {
     let disk = fs_statfs(parent(out)) else |_| { return "no-space: statfs refused" }
     let block = if disk[2] < 1 then 4096 else disk[2]
     let more = copy region { directories(t.rows) }
     var need = more * block
-    for r in t.rows { need += (r.size + block - 1) / block * block }
+    var files = 0
+    for r in t.rows {
+        if r.kept { continue }
+        need += (r.size + block - 1) / block * block
+        files += 1
+    }
     let available = if room < 0 then disk[5] * disk[2] else room
     if (room >= 0 || disk[0] / 32 % 2 == 1) && need > available {
         return "no-space: need {need} bytes, {available} available"
     }
-    let inodes = t.rows.len + more
+    let inodes = files + more
     if disk[0] / 128 % 2 == 1 && disk[7] > 0 && inodes > disk[7] {
         return "no-space: need {inodes} inodes, {disk[7]} free"
     }
@@ -1142,6 +1198,15 @@ fn directory(path: str) -> str {
     ""
 }
 
+/// The previous site, if it can lend files to one at `out`: "" when there is none, or when it is on another disk.
+fn lender(out: str, previous: str) -> str {
+    if previous == "" { return "" }
+    let here = fs_lstat(parent(out)) else |_| { return "" }
+    let there = fs_lstat(previous) else |_| { return "" }
+    if there[9] != here[9] { return "" }
+    copy previous
+}
+
 /// A generation that was checked, and what its pages take; or the refusal.
 pub struct Measured { survey: Survey, tree: Tree, error: str }
 
@@ -1149,14 +1214,18 @@ pub struct Measured { survey: Survey, tree: Tree, error: str }
 /// the room. Nothing is written.
 pub fn measure(out: str, input: Input) -> Measured {
     let s = survey(input)
-    var m = Measured {
-        error: copy s.error,
-        survey: s,
-        tree: Tree { out: "", rows: List[Row](), error: "" },
-    }
+    let to = Target { out: "", previous: lender(out, input.previous) }
+    var m = Measured { error: copy s.error, survey: s, tree: tree(to) }
     if m.error == "" && fs_exists(out) { m.error = "immutable-rewrite" }
+    if m.error == "" && input.previous != "" {
+        let last = fs_lstat("{input.previous}/site-inventory.json") else |_| {
+            m.error = "previous-site"
+            return m
+        }
+        if last[0] != 0 { m.error = "previous-site" }
+    }
     if m.error != "" { return m }
-    m.tree = copy region { make(input, m.survey, "") }
+    m.tree = copy region { make(input, m.survey, to) }
     m.error = copy m.tree.error
     if m.error == "" { m.error = room(out, m.tree, input.room) }
     m
@@ -1168,13 +1237,16 @@ pub fn write(out: str, input: Input, m: Measured) -> Output {
     if m.error != "" { return refused(m.error) }
     let error = directory(out)
     if error != "" { return refused(error) }
-    let written = copy region { make(input, m.survey, out) }
+    let to = Target { out: copy out, previous: copy m.tree.to.previous }
+    let written = copy region { make(input, m.survey, to) }
     if written.error != "" { return refused(written.error) }
     let last = written.rows.len - 1
     if last != m.tree.rows.len - 1 || written.rows[last].sha256 != m.tree.rows[last].sha256 {
         return refused("site-changed")
     }
-    Output { files: written.rows.len, error: "" }
+    var kept = 0
+    for r in written.rows { if r.kept { kept += 1 } }
+    Output { files: written.rows.len, kept, error: "" }
 }
 
 /// Both in turn. A refusal from any check leaves nothing on disk.
