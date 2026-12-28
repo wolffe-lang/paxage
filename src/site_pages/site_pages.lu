@@ -1035,7 +1035,7 @@ fn divide(groups: List[Group], from: int, to: int, n: int, mut out: List[Part]) 
 /// The parts of the catalogue, or none when it is one page: a short one, and any without an index.
 fn parts(input: Input, s: Survey) -> List[Part] {
     var out = List[Part]()
-    if input.index != "" && s.groups.len > rows_a_page() {
+    if s.groups.len > rows_a_page() {
         divide(s.groups, 0, s.groups.len, 1, mut out)
     }
     out
