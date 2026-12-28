@@ -792,7 +792,7 @@ fn way(out: str, path: str) -> str {
 fn same(path: str, data: List[byte]) -> bool {
     let s = fs_lstat(path) else |_| { return false }
     let uid = os_euid() else |_| { return false }
-    if s[0] != 0 || s[1] != data.len || s[4] != 420 || s[6] != uid { return false }
+    if s[0] != 0 || s[1] != data.len || s[6] != uid { return false }
     let input = io.read(path, data.len)
     if input.error != "" || input.bytes.len != data.len { return false }
     for i in 0..data.len { if input.bytes[i] != data[i] { return false } }
