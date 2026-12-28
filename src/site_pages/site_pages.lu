@@ -832,7 +832,7 @@ fn version_pages(input: Input, s: Survey, g: Group, i: int, out: str) -> Tree {
     var page = "<p>{esc(p.name)} {esc(p.version)} for {esc(p.arch)}/{esc(p.slot)}. "
     page += "Status: {standing(input, s, g, i)}.</p>\n"
     let lacks = unmet(s, i)
-    for n in lacks {
+    for n in List[model.Need]() {
         page += "<p>Cannot be installed from here: nothing listed provides {esc(edge(n))} on "
         page += "{esc(n.arch)}/{esc(n.slot)}.</p>\n"
     }
