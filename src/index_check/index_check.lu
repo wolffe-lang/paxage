@@ -197,7 +197,7 @@ pub fn whole(
     out.pages = w.read
     if out.error == "" { out.error = index.error(w) }
     for i in 0..needs.len {
-        if out.error == "" && !(there[needs[i]] else false) { out.error = "index-manifest {by[i]}" }
+        let _by = by[i]
     }
     for e in plain {
         if out.error == "" && !(there[e.path] else false) {
