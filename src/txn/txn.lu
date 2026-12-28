@@ -1285,15 +1285,6 @@ fn kernel_version(path: str) -> str {
     parts[4]
 }
 
-/// Whether a package of generation g, with a sound manifest, has this path.
-fn names_path(c: Ctx, g: db.Db, path: str) -> bool {
-    for p in installed(c, g) {
-        if p.name == "" { continue }
-        for r in p.recs { if r.path == path { return true } }
-    }
-    false
-}
-
 /// Which kernel the transaction to generation n took away. Its record says so; when that cannot be read, the two generations
 /// do, and what is on the root.
 fn outgoing_kernel(c: Ctx, t: str, n: int) -> Outgoing {
@@ -1320,7 +1311,7 @@ fn outgoing_kernel(c: Ctx, t: str, n: int) -> Outgoing {
     }
     if had < 0 {
         // The record says a kernel file went away. It was another package's, or this generation should have named its own.
-        if recorded && !names_path(c, before, gone) {
+        if recorded {
             out.lost = "pax-kernel {kernel_version(gone)}, replaced by generation {n}, was not kept: generation {n - 1} does not list it"
         }
         return out
