@@ -222,6 +222,11 @@ attached, then placed.
   signed list names into the cache, so a short or altered object refuses `target-hash` or `target-length`.
   Each site-data sidecar is fetched through the same cache check and verified as the index verifies it
   ([Site data](SITE-DATA.md)), then counted in `verified targets N`.
+  When the list has a package index, every page of it and every file of every version in it is read too, and each
+  entry is held against its manifest ([Trust](TRUST.md) T27). `verified index versions V pages P` says how much that was.
+  With `--changed-from N` it reads only what the list with version N did not name, and compares the two lists as
+  `repo commit` does. List N must be in the docroot and signed, so this form works only on a `file://` repository.
+  It does not look at older files: the whole check does, and has to be run now and then.
   `file://` and `https://` repositories both work; the state and cache directories are scratch ones.
   `--tls-roots FILE` applies to the update, every target fetch and the site-data fetch alike. For an
   `https://` repository it also prints `network dials=D gets=G absent=A retries=R`: the connections it
