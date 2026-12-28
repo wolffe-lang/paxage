@@ -4130,6 +4130,9 @@ def client_full(r):
                     check(131072 <= room <= 393216, f'client-full-{label}-room', f'{room} bytes can be written')
                     p = running('rescue', root, place=starting)
                     check(p.returncode == 0 and line in p.stderr and swapped(root)[:2] == before, f'client-full-{label}', describe(p))
+                    # A part of the copy must not stay and hold the room of the record: a client that passed would count as failed.
+                    record, part = swapped(root)[3], [x for x in ('bin/.pxg-next', 'usr/lib/pax-recovery/.pxg-next') if (root / x).exists()]
+                    check(record[3] == ('attempt 0' if label == 'follow' else 'attempt 1') and not part, f'client-full-{label}-written', f'{record} {part}')
                     fill.unlink()
                     p = running('rescue', root, place=starting)
                     c, h, _, record = swapped(root)
