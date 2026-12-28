@@ -556,8 +556,9 @@ def small(s):
 
 
 def measure(o, k, case):
-    """The two cases on roots with many files, on the first file system and firmware alone."""
-    fs, leg = o.fs.split(',')[0], o.leg.split(',')[0]
+    """The two cases on roots with many packages, on one firmware and on ext3. Such an install puts more than 56 names into the
+    cache's directory, which is one block; mke2fs gives an ext4 disk directories that PAX cannot grow, and PAX's formatter does not."""
+    fs, leg = 'ext3', o.leg.split(',')[0]
     for count, files, mib, inodes, memory in SIZES if case == 'time' else ((100, 100, 192, ('-N', '20000'), 768),):
         name = f'time-{count}' if case == 'time' else case
         s, work = None, o.out / f'site-{name}'
