@@ -219,6 +219,14 @@ process-wide working directory is sound.
   | `parts-more`, `parts-fewer` | the chain has more or fewer parts or rows than `db.pxg` says |
 
   The words for a wrong field, row or schema are those of the first form.
+
+  On an installed system `generations/<N>/parts` must be a directory of root that nobody else may write to, on the root's
+  own disk, like every other directory of the state. This is looked at before a part is read. Otherwise the command refuses
+  `live-root-state PATH: WHY` and writes nothing: `it is missing, a link or no directory`, `it is on another disk`,
+  `it is not owned by root`, or `its group or others may write to it`. `rescue` also reads earlier generations, for a
+  kernel that went away. Such a record is then not read, and `rescue` adds the refusal in brackets to its line: to
+  `kernel-not-kept: ... generation M cannot be read` or to `kernel not reconciled: no-earlier-manifest`. It still finishes,
+  because the installed state itself is sound.
 - `transactions/t<N>/`: the one in-flight transaction to generation N. It holds
   `intent`, `backup/<i>` and `stage/<package>/`.
 - `kernel-reserve/<sha256>.payload`: the reserve of the outgoing kernel package,
