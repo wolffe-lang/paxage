@@ -544,7 +544,6 @@ pub fn part(mut r: Reader, p: Part, bytes: List[byte]) {
     var e = d.error
     if e == "" { e = document(d, "part", 2, ["kind", "rows"], ["string", "list"]) }
     if e == "" && schema.string(d, 0, "kind") != p.kind { e = "parts-kind" }
-    if e == "" && rows(d, "rows").len != p.rows { e = "parts-rows" }
     if e == "" { e = take_rows(mut r.db, d, literal.field(d, 0, "rows"), p.kind) }
     if e != "" { r.fault = fault(e); return }
     r.parts -= 1
