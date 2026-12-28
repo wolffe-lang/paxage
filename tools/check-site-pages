@@ -467,6 +467,13 @@ def main():
                 good = good and len(files) >= 2
         check(good, row, repr(p.stderr[:200]))
 
+    def row_byte_order(row):
+        names = ['usr/z', 'usr/\u00e9', 'usr/Z', 'usr/\U0001f600', 'usr/\uffee', 'usr/a/b', 'usr/a+b', 'usr/ab']
+        pkg = Package('order', '1-1', files=tuple(regular(n, b'o') for n in names))
+        p, out = render(row, [pkg])
+        rows = [r[0] for r in first_table(out / version_dir(pkg) / 'files/0001/index.html')[1:]] if p.returncode == 0 else []
+        check(rows == sorted(names, key=str.encode), row, repr((rows, p.stderr[:200])))
+
     long_path = 'usr/' + 'x' * 4092
 
     def row_setid(row):
@@ -749,7 +756,8 @@ def main():
         ('site-required-dependency-missing-newest', row_missing_newest),
         ('site-optional-missing', row_optional), ('site-reverse-edges', row_reverse),
         ('site-files-empty', row_files_empty), ('site-files-kinds', row_kinds), ('site-files-pages', row_pages),
-        ('site-files-long-path', row_long_path), ('site-files-setid', row_setid), ('site-escape', row_escape),
+        ('site-files-long-path', row_long_path), ('site-files-setid', row_setid), ('site-files-byte-order', row_byte_order),
+        ('site-escape', row_escape),
         ('site-links-all', row_links),
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
