@@ -809,3 +809,9 @@ A record that a later client wrote refuses changes with `client-record-version` 
 **What the client runs.** Only the module `start` starts, waits for or stops another program, and only these two:
 `/usr/lib/paxage/pxg self-test --expect RELEASE` and `/bin/pxg trial --root /`. The paths and the arguments are fixed. There is
 no shell, no search path, an empty environment and an empty input. No package, repository, option or setting names a program or an argument.
+
+**When it is copied.** On PAX a program that starts another one is copied whole first, and `install` holds the manifests of everything
+that is installed. So on the running system `install` and `upgrade`, and `rescue` where there is a record, make a helper as their
+first step, before they open anything of the root or take a lock. The helper waits for one order and becomes the new client. Without an
+order it ends with the command, and the command waits for it. When there can be no helper the command goes on, and only starting a client is
+refused: `client-self-test` with the reason, or a failed trial with it.
