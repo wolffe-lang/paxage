@@ -15,6 +15,8 @@ that carries PAX's update lock, as in target_lock.py.
     exit, crash, hang   a signed client whose trial ends with 3, by a trap or never: login is reached with the old one
     bad-client    bin/pxg is overwritten on the stopped disk: put back from the recovery copy before login
     bad-recovery  the recovery copy is overwritten: no login, and nothing changes
+    small         a guest with 768 MB and 10,000 installed files: a program that starts another is copied whole there, and
+                  `install` fits once and not twice
     time          only when named: how long after `rescue` the client's line comes with 3, 100 and 254 packages installed
 
 Every row reads the console and then the stopped disk; the disk decides.
@@ -48,7 +50,7 @@ MADE = {'new': ('0.9.1', ''), 'older': ('0.9.0', ''),
         'crash': ('0.9.2', '    if opts.root == "/" { assert(false, "a client that crashes") }\n'),
         'hang': ('0.9.2', '    while opts.root == "/" { time_sleep_ms(1000) }\n')}
 WHY = {'exit': 'exit-3', 'crash': 'exit-134', 'hang': 'time'}
-CASES = ('self', 'restart', 'indexed', *WHY, 'bad-client', 'bad-recovery')
+CASES = ('self', 'restart', 'indexed', *WHY, 'bad-client', 'bad-recovery', 'small')
 # Packages installed before the new client, files in each, MiB of the root partition, its inodes, and the guest's memory. A root holds
 # 256 packages, and one publish takes as many. An install needs some 50 KiB for each installed file, and PAX copies all of it to start
 # another program.
@@ -546,20 +548,28 @@ def site_of(k, case, work):
     return plain(ct, work, [paper, *(k.clients.package(ct, kind) for kind in kinds)])
 
 
-def measure(o, k):
-    """The time case, on the first file system and firmware alone."""
+def small(s):
+    """The new client is asked and tried by programs that have read what is installed, in a guest without room for two of them."""
+    place(s, 'new', generation=s.generation)
+    s.says('start', s.ordinary(), IDLE, passed('0.9.1'), ENTERED, LOGIN)
+    s.holds('start', 'new', 'new', *accepted(s))
+
+
+def measure(o, k, case):
+    """The two cases on roots with many files, on the first file system and firmware alone."""
     fs, leg = o.fs.split(',')[0], o.leg.split(',')[0]
-    for count, files, mib, inodes, memory in SIZES:
-        s, work = None, o.out / f'site-time-{count}'
+    for count, files, mib, inodes, memory in SIZES if case == 'time' else ((100, 100, 192, ('-N', '20000'), 768),):
+        name = f'time-{count}' if case == 'time' else case
+        s, work = None, o.out / f'site-{name}'
         sized(k, mib, inodes)
         try:
             paper = k.ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, FX['PAPER'])})
             site = many(k.ct, work, [paper, k.clients.package(k.ct, 'new')], count, files)
-            s = System(o, k, site, f'time-{count}', fs, leg)
+            s = System(o, k, site, name, fs, leg)
             s.generation, s.memory, s.patience = site.generation, memory, 800
-            timed(s, count)
+            timed(s, count) if case == 'time' else small(s)
         except (OSError, ValueError, SystemExit, subprocess.SubprocessError) as e:
-            say(f'{fs}-{leg} time-{count} setup', False, f'{type(e).__name__} {e}')
+            say(f'{fs}-{leg} {name} setup', False, f'{type(e).__name__} {e}')
         finally:
             if s:
                 s.close()
@@ -595,8 +605,8 @@ def main():
     o = p.parse_args()
     k = ready(o)
     for case in o.case or CASES:
-        if case == 'time':
-            measure(o, k)
+        if case in ('time', 'small'):
+            measure(o, k, case)
             continue
         try:
             site = site_of(k, case, o.out / f'site-{case}')

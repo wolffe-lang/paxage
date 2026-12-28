@@ -174,7 +174,8 @@ python3 -I tests/live/self_upgrade.py --stick "$STICK" --pax "$PAX" --bin "$BIN"
 
 It needs a loopback-only container, KVM, OpenSSL 3, the toolchain in `.wolf-bin`, and what `target_lock.py` needs. After each start
 the disk is read with its journal replayed: both copies of the client by their digests, the record of the replacement, and what
-is left over. `--case`, `--fs` and `--leg` select rows. `FOUND` lines say how long after `rescue` the client's line came. That
+is left over. `--case`, `--fs` and `--leg` select rows. The case
+`small` has 10,000 installed files and 768 MB of memory, where `install` fits once and not twice. `FOUND` lines say how long after `rescue` the client's line came. That
 is measured, not judged; `--case time` does it five times each with 3, 100 and 254 packages installed.
 
 `tests/live/self_cut.py` takes the same options and cuts the power instead. It records every write of one start with
