@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -181,6 +182,39 @@ def index_rows(env, docroot, root1, tg, list2):
           'scripts-index-client-installs', ct.describe(p))
 
 
+def check_rows(env, docroot, state):
+    """The daily check of everything, and the one line it leaves beside the repository."""
+    doc = WORK / 'docroot-checked'
+    shutil.copytree(docroot, doc)
+    env = dict(env, DOCROOT=str(doc))
+    line = doc / 'checked.txt'
+    form = r'checked \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ '
+    p = run('pxg-verify', env=env)
+    good = line.read_text() if line.exists() else ''
+    check(p.returncode == 0 and re.fullmatch(form + r'ok targets 2 snapshot \d+ versions 0 files 6\n', good), 'scripts-verify', text(p) + good)
+    check(line.exists() and line.stat().st_mode & 0o777 == 0o644, 'scripts-verify-line-is-world-readable')
+    check(text(p) == good, 'scripts-verify-prints-the-line', text(p))
+    # An older payload is damaged: the check fails, says so in the line, and leaves the repository as it is.
+    some = sorted((doc / 'targets').glob('*.alpha-1-1.payload.tar'))[0]
+    kept = some.read_bytes()
+    some.write_bytes(kept[:-1] + bytes([kept[-1] ^ 1]))
+    before = {f: f.read_bytes() for f in doc.rglob('*') if f.is_file() and f != line}
+    p = run('pxg-verify', env=env)
+    said = line.read_text() if line.exists() else ''
+    check(p.returncode == 1 and re.fullmatch(form + r'failed target-hash\n', said), 'scripts-verify-damaged', text(p) + said)
+    check(before == {f: f.read_bytes() for f in doc.rglob('*') if f.is_file() and f != line}, 'scripts-verify-changes-nothing-else')
+    some.write_bytes(kept)
+    p = run('pxg-verify', env=dict(env, PXG=str(WORK / 'no-such-program')))
+    said = line.read_text() if line.exists() else ''
+    check(p.returncode == 1 and re.fullmatch(form + r'failed [ -~]{1,200}\n', said), 'scripts-verify-no-program', text(p) + said)
+    # While a batch is being placed the check goes on, and it holds nobody up.
+    (state / 'publish.lock').mkdir()
+    p = run('pxg-verify', env=env)
+    check(p.returncode == 0 and ' ok ' in line.read_text(), 'scripts-verify-beside-a-publisher', text(p))
+    (state / 'publish.lock').rmdir()
+    check(not list(state.glob('verify.*')) and not list(doc.glob('*.next.*')), 'scripts-verify-leaves-no-scratch')
+
+
 def rows():
     names = ('r1', 'r2', 'r3', 'tg', 'sn', 'ts')
     k = {n: oc.Key(n) for n in names}
@@ -334,6 +368,7 @@ def rows():
     os.chmod(keys / 'timestamp.key', 0o600)
 
     index_rows(env, docroot, root1, tg, out / 'b2.targets.json')
+    check_rows(env, docroot, state)
 
     # --- install, under a scratch prefix with the system steps off
     prefix = WORK / 'prefix'
@@ -352,7 +387,9 @@ def rows():
     for rel, mode in (('usr/local/libexec/pxg-publish', 0o755), ('usr/local/libexec/pxg-resign', 0o755),
                       ('usr/local/libexec/pxg-settings', 0o644), ('etc/pxg-publish.env', None),
                       ('etc/systemd/system/pxg-resign-timestamp.timer', 0o644),
-                      ('etc/systemd/system/pxg-resign-snapshot.service', 0o644), ('home/pxgpub/keys', 0o700),
+                      ('etc/systemd/system/pxg-resign-snapshot.service', 0o644), ('usr/local/libexec/pxg-verify', 0o755),
+                      ('etc/systemd/system/pxg-verify.service', 0o644), ('etc/systemd/system/pxg-verify.timer', 0o644),
+                      ('home/pxgpub/keys', 0o700),
                       ('home/pxgpub/.ssh/authorized_keys', 0o600), ('var/www/pkg.lupp.us/site/pax/targets', 0o755)):
         path = prefix / rel
         good = path.exists() and (mode is None or (path.stat().st_mode & 0o777) == mode)
@@ -394,7 +431,7 @@ def rows():
     p = run('install', '--check', '--enable-timers', env=dict(penv, PXG_INSTALL_ROOT=str(fresh)))
     lines = text(p).splitlines()
     check(p.returncode == 0 and 'would: systemctl daemon-reload' in lines
-          and 'would: enable and start the two timers' in lines and not any('systemctl is not present' in l for l in lines),
+          and 'would: enable and start the three timers' in lines and not any('systemctl is not present' in l for l in lines),
           'scripts-install-would-run-systemd-where-present', text(p))
     # Where systemd and SELinux both exist, a second run changes nothing and says so: stand-ins for id, useradd, chown,
     # systemctl and restorecon keep their state in a directory, so the rows run on any machine.
@@ -412,8 +449,9 @@ def rows():
         'useradd': '#!/bin/sh\nexit 0\n',
         'chown': '#!/bin/sh\nexit 0\n',
         'systemctl': '#!/bin/sh\necho "systemctl $*" >> "$FARM_STATE/calls"\n'
-                     'case "$1" in is-enabled|is-active) [ -f "$FARM_STATE/enabled" ]; exit $?;;\n'
-                     'enable) touch "$FARM_STATE/enabled";; esac\nexit 0\n',
+                     'verb=$1; shift; case "$verb" in\n'
+                     'is-enabled|is-active) for u; do [ -f "$FARM_STATE/on.$u" ] && exit 0; done; exit 1;;\n'
+                     'enable) for u; do case $u in -*) ;; *) touch "$FARM_STATE/on.$u";; esac; done;; esac\nexit 0\n',
         'restorecon': '#!/bin/sh\necho "restorecon $*" >> "$FARM_STATE/calls"\n'
                       'case " $* " in *" -n "*) [ -f "$FARM_STATE/labelled" ] || echo "Would relabel the tree";;\n'
                       '*) touch "$FARM_STATE/labelled";; esac\nexit 0\n',
@@ -432,7 +470,7 @@ def rows():
 
     p = run('install', *sargs, env=senv)
     first = text(p).splitlines()
-    check(p.returncode == 0 and 'do: systemctl daemon-reload' in first and 'do: enable and start the two timers' in first
+    check(p.returncode == 0 and 'do: systemctl daemon-reload' in first and 'do: enable and start the three timers' in first
           and any(l.startswith('do: relabel') for l in first), 'scripts-install-first-run-with-systemd-and-selinux', text(p))
     before_calls = calls()
     p = run('install', *sargs, env=senv)
@@ -447,6 +485,11 @@ def rows():
     p = run('install', '--check', *sargs, env=senv)
     check(p.returncode == 0 and not any(l.startswith('would:') for l in text(p).splitlines()),
           'scripts-install-check-after-second-run-has-nothing-to-do', text(p))
+    # A machine set up before the daily check has two of the three timers on: the third is not taken for on as well.
+    (fstate / 'on.pxg-verify.timer').unlink(missing_ok=True)
+    p = run('install', *sargs, env=senv)
+    check(p.returncode == 0 and 'do: enable and start the three timers' in text(p).splitlines() and (fstate / 'on.pxg-verify.timer').exists(),
+          'scripts-install-starts-a-timer-that-is-new', text(p))
     # a changed unit file is written and the daemon told; nothing else is redone
     other = WORK / 'publish-changed'
     shutil.copytree(PUBLISH, other)
@@ -463,14 +506,15 @@ def rows():
     check(p.returncode == 2, 'scripts-install-unknown-option', text(p))
 
     # --- what each script says it changes, and the units
-    for script, needle in (('pxg-publish', 'What it changes:'), ('pxg-resign', 'What it changes:'),
+    for script, needle in (('pxg-publish', 'What it changes:'), ('pxg-resign', 'What it changes:'), ('pxg-verify', 'What it changes:'),
                            ('install', 'What it changes on the system')):
         head = '\n'.join((PUBLISH / script).read_text().splitlines()[:30])
         check(needle in head and head.lstrip().startswith('#!'), f'scripts-{script}-says-what-it-changes')
-    for unit in ('timestamp', 'snapshot'):
-        service = (PUBLISH / f'pxg-resign-{unit}.service').read_text()
-        timer = (PUBLISH / f'pxg-resign-{unit}.timer').read_text()
-        check('User=pxgpub' in service and f'ExecStart=/usr/local/libexec/pxg-resign {unit}' in service
+    for unit, name, command in (('timestamp', 'pxg-resign-timestamp', 'pxg-resign timestamp'),
+                                ('snapshot', 'pxg-resign-snapshot', 'pxg-resign snapshot'), ('verify', 'pxg-verify', 'pxg-verify')):
+        service = (PUBLISH / f'{name}.service').read_text()
+        timer = (PUBLISH / f'{name}.timer').read_text()
+        check('User=pxgpub' in service and f'ExecStart=/usr/local/libexec/{command}\n' in service
               and 'Type=oneshot' in service, f'scripts-unit-{unit}-service')
         check('OnCalendar=' in timer and 'Persistent=true' in timer and 'WantedBy=timers.target' in timer,
               f'scripts-unit-{unit}-timer')

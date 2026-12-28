@@ -116,6 +116,14 @@ def self_test():
     emit(judge_verify(-9) is not None, 'canary-verify-killed-is-red')
     emit(judge_skip(SKIP_UNTIL) is None, 'canary-skip-allowed-on-the-day')
     emit(judge_skip(SKIP_UNTIL + datetime.timedelta(days=1)) is not None, 'canary-skip-refused-after-the-day')
+    for row, line, good in (
+            ('ok', 'checked 2026-12-01T05:41:00Z ok targets 5 snapshot 9 versions 43 files 6\n', True),
+            ('two-days', 'checked 2026-11-29T12:00:00Z ok targets 5 snapshot 9 versions 43 files 6\n', True),
+            ('too-old', 'checked 2026-11-29T11:59:59Z ok targets 5 snapshot 9 versions 43 files 6\n', False),
+            ('failed', 'checked 2026-12-01T05:41:00Z failed target-hash\n', False),
+            ('from-tomorrow', 'checked 2026-12-02T05:41:00Z ok targets 5 snapshot 9 versions 43 files 6\n', False),
+            ('empty', '', False), ('other', '<html>\n', False), ('two-lines', 'checked 2026-12-01T05:41:00Z ok\nx\n', False)):
+        emit((judge_checked(line, now) is None) == good, f'canary-checked-{row}', repr(judge_checked(line, now)))
     own = Sent()
     own.connect()
     own.connect(); own.get(200)
