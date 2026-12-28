@@ -885,6 +885,43 @@ pub fn read_rel(c: Ctx, rel: str, cap: int) -> List[byte] {
     data
 }
 
+/// The file part p of generation n's record names, one byte more when it is longer, or nothing when it cannot be read.
+fn part_file(c: Ctx, n: int, p: db.Part) -> List[byte] {
+    var data = List[byte]()
+    let d = walk.dir(c.root, "{state()}/generations/{n}/parts")
+    if d.error != "" { return data }
+    let fd = fs_open_at(d.fd, p.sha256, 21, 0) else |_| {
+        walk.close(d)
+        return data
+    }
+    while data.len <= p.length {
+        var want = p.length + 1 - data.len
+        if want > 65536 { want = 65536 }
+        let chunk = fs_read_chunk(fd, want) else |_| { break }
+        if chunk.len == 0 { break }
+        for x in chunk { (mut data).push(x) }
+    }
+    fs_close(fd) else |_| {}
+    walk.close(d)
+    data
+}
+
+/// The record whose first file these bytes are, with the rows of its parts if it has any. Memory holds one piece, one part and
+/// the rows read so far, however long the chain of pieces is.
+fn record_of(c: Ctx, n: int, bytes: List[byte]) -> db.Db {
+    var r = db.open(bytes)
+    while db.wants(r).sha256 != "" {
+        region piece {
+            let parts = db.piece(mut r, part_file(c, n, db.wants(r)))
+            for p in parts {
+                if !db.expects(mut r, p) { break }
+                region rows { db.part(mut r, p, part_file(c, n, p)) }
+            }
+        }
+    }
+    db.close(r)
+}
+
 /// Load generation n and check it against the commit record's digest.
 pub fn load(c: Ctx, cur: db.Current) -> db.Db {
     let bytes = read_rel(c, "{state()}/generations/{cur.generation}/db.pxg", 1048576)
@@ -893,7 +930,7 @@ pub fn load(c: Ctx, cur: db.Current) -> db.Db {
         bad.error = "database-invalid generation {cur.generation}"
         return bad
     }
-    let out = db.parse(bytes)
+    let out = record_of(c, cur.generation, bytes)
     if out.error == "" && out.generation != cur.generation {
         bad.error = "database-invalid generation {cur.generation}"
         return bad
@@ -1204,7 +1241,7 @@ pub fn reserve() -> str { "{state()}/kernel-reserve" }
 
 /// Generation n's database, read as the immutable record it is.
 fn generation_db(c: Ctx, n: int) -> db.Db {
-    var out = db.parse(read_rel(c, "{state()}/generations/{n}/db.pxg", 1048576))
+    var out = record_of(c, n, read_rel(c, "{state()}/generations/{n}/db.pxg", 1048576))
     if out.error == "" && out.generation != n { out.error = "database-invalid generation {n}" }
     out
 }
