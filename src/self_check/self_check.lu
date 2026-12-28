@@ -242,7 +242,7 @@ pub fn reads() -> List[str] {
 pub fn needed(marked: bool, features: List[str]) -> List[str] {
     var out = List[str]()
     for line in reads() {
-        if text.starts_with(line, "reads feature ") || line == "reads index 1" { continue }
+        if text.starts_with(line, "reads feature ") { continue }
         let lock = line == "reads target-lock 1" || line == "reads package-state 1"
         if lock && !marked { continue }
         (mut out).push(line)
