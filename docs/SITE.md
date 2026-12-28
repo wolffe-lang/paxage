@@ -120,6 +120,8 @@ the same but for this:
   follows the number of packages, not that of all their versions.
 - **Providers.** Any version in the index counts as a provider, whatever its label, when it is decided whether a required
   dependency is missing. A version with a label is not the current one, so it does not refuse the site.
+- **The time** the site was checked is not on the pages under `packages/NAME/`. They link to the status page, which has
+  it. So such a page stays the same, byte for byte, until something it shows changes.
 - **Counts.** The start and status pages also say how many versions are withdrawn, removed, or need a later pxg, where
   there are any.
 - **Receipt.** It has the signed list's `index` field, which covers every page of the index by its hash. `targets` holds
@@ -137,6 +139,27 @@ version, expiry, SHA-256, length), every target the signed targets list names (p
 SHA-256 of the receipt's bytes. Neither file is signed; both describe one rendering.
 
 `site-inventory.json` lists every other file of the tree with its size and SHA-256, sorted by path bytes.
+
+## From one site to the next
+
+`--previous DIR` names a finished site that this command made earlier. The new site is the same, byte for byte, as it
+would be without it. What differs is how it gets on the disk:
+
+- Every file is still made. If DIR has a file at the same path with the same bytes, mode 0644 and the same owner, the new
+  tree gets a second name for that file (a hard link), and nothing is written. Every other file is written.
+- Nothing in DIR is trusted or changed. A file there that was altered, or is a link, is not the same and is not kept.
+- The base, the list and the program may be others than those DIR was made with: only the bytes count.
+- `kept K of N` says how many files were kept.
+- The room that is asked for (`no-space`) is that of the files that are not kept.
+- DIR must be on the same disk as the new site. On another one nothing is kept, and everything is written.
+
+A directory without a `site-inventory.json` is not a finished site, and refuses `previous-site`.
+
+Two sites made this way share files. So never change a file of a site in place: make a new site. Either of the two may be
+deleted at any time.
+
+Without a package index the option works too, but every page has the time of the check on it. Then only sites with the
+same `--now` have pages in common.
 
 ## Not here yet
 
