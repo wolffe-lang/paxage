@@ -119,7 +119,8 @@ fn compatible(s: model.Snapshot, chosen: List[int], candidate: int) -> str {
 /// nothing for a node. Every list of packages is in S2's candidate order, and place[i] is package i's place in it.
 ///
 /// Equal needs share one number, and the packages that meet a need are found once, when the search first asks. A need
-/// with own set is a replacement's: it means packages of that name, not those that provide it.
+/// with own set is a replacement's: it means packages of that name, not those that provide it. never[i] says that package i
+/// is in no plan, once settled is set.
 struct Index {
     names: Map[str, int],
     offers: List[List[int]],
@@ -144,6 +145,8 @@ struct Index {
     ends: List[End],
     heirs: List[bool],
     keep_ends: List[End],
+    settled: bool,
+    never: List[bool],
 }
 
 /// Where a list of candidates stops being known: at place `at` in it, rest `rest` may have a package that comes before
@@ -353,12 +356,15 @@ fn index(s: model.Snapshot, partial: bool, p: Partial) -> Index {
         ends: List[End](),
         heirs: List[bool](),
         keep_ends: List[End](),
+        settled: false,
+        never: List[bool](),
     }
     var ids = Map[str, int]()
     var slots = Map[str, int]()
     var count = 0
     for p in s.packages {
         (mut x.was).push(false)
+        (mut x.never).push(false)
         (mut x.place).push(0)
         let slot = "{p.name}@{p.arch}/{p.slot}"
         let known = slots[slot] else -1
@@ -430,6 +436,50 @@ fn index(s: model.Snapshot, partial: bool, p: Partial) -> Index {
     }
     for h in s.holds { (mut x.holds).push(ids[h] else -1) }
     x
+}
+
+/// What the caller must add to a list of candidates that stops at `end`.
+fn older(ix: Index, n: int, end: End) -> Ask {
+    // Who provides a name may do so at any version of its own, so all of its versions count.
+    var need = nothing().need
+    if n >= 0 && !holds(ix.p.rests[end.rest].provides, ix.needs[n].name) { need = copy ix.needs[n] }
+    Ask { kind: "more", at: end.rest, need }
+}
+
+/// Finds the packages that are in no plan because a request names one version: when all that meets it is of one name,
+/// architecture and slot, one of those is in every plan, and so no other version there. Without this a search that takes the
+/// newest version for one request, and learns from a later one that it must be another, begins almost anew for each such name.
+/// Asks when it cannot tell yet; the kind is empty when it is done.
+fn settle(s: model.Snapshot, asked: List[int], mut ix: Index) -> Ask {
+    for n in asked {
+        if ix.needs[n].op != "=" { continue }
+        find(s, mut ix, n)
+        if !ix.asked[n] { return Ask { kind: "need", at: -1, need: copy ix.needs[n] } }
+        var slot = -1
+        var several = false
+        var unread = -1
+        for k in 0..ix.meets[n].len {
+            let i = ix.meets[n][k]
+            if ix.partial && ix.p.unread[i] && !direct(s.packages[i], ix.needs[n]) {
+                if unread < 0 { unread = i }
+            } else if slot < 0 {
+                slot = ix.slots[i]
+            } else if ix.slots[i] != slot {
+                several = true
+            }
+        }
+        if several { continue }
+        if unread >= 0 { return Ask { kind: "package", at: unread, need: nothing().need } }
+        if ix.ends[n].at >= 0 { return older(ix, n, ix.ends[n]) }
+        if slot < 0 { continue }
+        let name = ix.names[s.packages[ix.meets[n][0]].name] else -1
+        for k in 0..ix.offers[name].len {
+            let i = ix.offers[name][k]
+            if ix.slots[i] == slot && !meeting(s, mut ix, n, i) { ix.never[i] = true }
+        }
+    }
+    ix.settled = true
+    nothing()
 }
 
 /// Where the search stands. `chosen` and `blame` grow to the deepest node reached and are used again after that, so a
@@ -578,12 +628,7 @@ fn walk(
     var tried = false
     for o in 0..list + 1 {
         if o == end.at {
-            // Who provides a name may do so at any version of its own, so all of its versions count.
-            var need = nothing().need
-            if asks >= 0 && !holds(ix.p.rests[end.rest].provides, ix.needs[asks].name) {
-                need = copy ix.needs[asks]
-            }
-            w.ask = Ask { kind: "more", at: end.rest, need }
+            w.ask = older(ix, asks, end)
             return
         }
         if o == list { break }
@@ -596,6 +641,12 @@ fn walk(
             candidate = ix.meets[asks][o]
         }
         if candidate < 0 { continue }
+        // Not before something was rejected: a refusal names the first rejection, which skipping would change.
+        if w.first != "" && !ix.settled {
+            let ask = settle(s, asked, mut ix)
+            if ask.kind != "" { w.ask = ask; return }
+        }
+        if ix.settled && ix.never[candidate] { continue }
         if ix.partial && ix.p.unread[candidate] {
             w.ask = Ask { kind: "package", at: candidate, need: nothing().need }
             return
