@@ -234,7 +234,7 @@ fn resolve(args: List[str]) -> int {
             return bad_usage("unknown or incomplete resolve option")
         }
     }
-    if dir == "" || wants.len == 0 {
+    if dir == "" || wants.len == 0 || wants.len > 128 {
         return bad_usage("resolve needs --snapshot and --want specifications")
     }
     let input = read_input("{dir}/snapshot.pxg")
