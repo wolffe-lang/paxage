@@ -547,6 +547,8 @@ fn versions_line(input: Input) -> str {
     "Timestamp version {stamp}, valid until {until}. Snapshot version {snapshot}, targets version {targets}."
 }
 
+fn target_before(a: meta.Entry, b: meta.Entry) -> bool { before(a.path, b.path) }
+
 fn receipt(input: Input) -> List[byte] {
     // Sorted by their places: tools/check-sort-types says why not the entries themselves.
     var order = List[Named]()
@@ -554,6 +556,7 @@ fn receipt(input: Input) -> List[byte] {
         (mut order).push(Named { path: copy input.targets[i].path, node: i })
     }
     list.sort_by(mut order, named_before)
+    let _again = list.sorted_by(input.targets, target_before)
     var out = List[byte]()
     append(mut out, "{{\"base\":{json_text(input.base)},")
     if input.index != "" { append(mut out, "\"index\":{input.index},") }
