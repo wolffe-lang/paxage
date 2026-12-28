@@ -59,7 +59,7 @@ fn armed(point: str) -> failpoint.Fail { failpoint.parse("{point}:eio", "") }
 
 fn go(r: walk.Root, me: swap.Owner, n: swap.New, point: str, request: str) -> activation.Outcome {
     var h = start.helper()
-    let o = activation.run(mut h, r, armed(point), me, n, request, List[str](), agrees)
+    let o = activation.run(mut h, r, armed(point), me, n, request, false, List[str](), agrees)
     start.dismiss(mut h)
     o
 }
@@ -347,7 +347,7 @@ fn main() -> int {
     walk.close_root(r)
     r = fresh(top, "moved", fit)
     var h = start.helper()
-    o = activation.run(mut h, r, failpoint.none(), me, n, "", List[str](), refuses)
+    o = activation.run(mut h, r, failpoint.none(), me, n, "", false, List[str](), refuses)
     start.dismiss(mut h)
     if !row(
         !o.placed &&

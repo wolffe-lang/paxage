@@ -58,6 +58,7 @@ pub fn asked(
     mut helper: start.Helper,
     r: walk.Root,
     new: client_swap.New,
+    parted: bool,
     features: List[str],
 ) -> str {
     let release = release_of(new.version)
@@ -69,14 +70,14 @@ pub fn asked(
     }
     if end.status < 0 { return "client-self-test: signal {0 - end.status}" }
     if end.status != 0 { return "client-self-test: exit {end.status}" }
-    let missing = self_check.lacks(end.said, release, self_check.needed(r.marked, features))
+    let missing = self_check.lacks(end.said, release, self_check.needed(r.marked, parted, features))
     if missing != "" { return "client-self-test: {missing}" }
     ""
 }
 
 /// Put the package's client in place. still: what must hold right before the client changes, "" when it does; it is
 /// asked once more after everything else is ready. The caller holds the locks, and after a placed client it ends.
-/// helper is the process that becomes the new client for its self-test.
+/// helper is the process that becomes the new client for its self-test. parted: the installed record is in parts.
 pub fn run(
     mut helper: start.Helper,
     r: walk.Root,
@@ -84,6 +85,7 @@ pub fn run(
     me: client_swap.Owner,
     new: client_swap.New,
     request: str,
+    parted: bool,
     features: List[str],
     still: fn(walk.Root) -> str,
 ) -> Outcome {
@@ -112,7 +114,7 @@ pub fn run(
     if !client_swap.sound(r, me, new) {
         return stays("client-file: {start.source()} is not the file its package recorded")
     }
-    let bad = asked(mut helper, r, new, features)
+    let bad = asked(mut helper, r, new, parted, features)
     if bad != "" { return stays(bad) }
     var e = client_swap.prepare(r, fp, me, rec, new)
     if e == "" { e = still(r) }

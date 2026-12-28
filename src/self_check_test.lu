@@ -49,6 +49,12 @@ fn main() -> int {
     k.pointer = text.replace(good.pointer, "current", "currant")
     if !expect(failed(k), "database", "SELF-pointer") { ok = false }
     k = copy good
+    k.parted = text.replace(good.parted, "rows: 1", "rows: 2")
+    if !expect(failed(k), "database", "SELF-parts-count") { ok = false }
+    k = copy good
+    k.part = text.replace(good.part, "known", "knows")
+    if !expect(failed(k), "database", "SELF-parts-part") { ok = false }
+    k = copy good
     k.intent = text.replace(good.intent, "to\t1", "to\t2")
     if !expect(failed(k), "intent", "SELF-intent") { ok = false }
     k = copy good
@@ -70,6 +76,25 @@ fn main() -> int {
         text.join(";", self_check.reads()),
         "reads manifest 1;reads feature index;reads feature setid;reads metadata 1.0.37;reads database 1;reads database 2;reads intent 1;reads client-record 1;reads target-lock 1;reads package-state 1;reads index 1",
         "SELF-reads",
+    ) {
+        ok = false
+    }
+    // The second form of the installed record is needed only where the record has it.
+    let first = text.replace(text.join("\n", self_check.reads()), "reads database 2\n", "")
+    let other = "9.9.9"
+    let said = "self-test paxage {other}\n{first}\nself-test ok\n"
+    let none = List[str]()
+    if !expect(
+        self_check.lacks(said, other, self_check.needed(true, false, none)),
+        "",
+        "SELF-needed-one-document",
+    ) {
+        ok = false
+    }
+    if !expect(
+        self_check.lacks(said, other, self_check.needed(true, true, none)),
+        "it does not say `reads database 2`, which this system needs",
+        "SELF-needed-parts",
     ) {
         ok = false
     }

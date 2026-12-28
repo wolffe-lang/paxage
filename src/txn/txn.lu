@@ -957,6 +957,15 @@ pub fn current(c: Ctx) -> db.Current {
     db.parse_current(bytes)
 }
 
+/// Whether the current generation's record is in parts (X4), which a client that reads only the first form cannot work with.
+/// Read again here: the command may just have written another generation than the one it began with.
+pub fn in_parts(c: Ctx) -> bool {
+    let cur = current(c)
+    if cur.error != "" { return false }
+    let bytes = read_rel(c, "{state()}/generations/{cur.generation}/db.pxg", 1048576)
+    bytes.len != 0 && db.wants(db.open(bytes)).sha256 != ""
+}
+
 /// The installed packages' manifests from generation g, decoded.
 pub fn installed(c: Ctx, g: db.Db) -> List[Pkg] {
     var out = List[Pkg]()

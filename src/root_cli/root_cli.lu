@@ -1720,7 +1720,17 @@ fn client_follows(
     }
     if new.version == "" { return finish_open(o, code, "") }
     let me = client_swap.Owner { uid: 0, gid: 0 }
-    let done = activation.run(mut helper, c.root, c.fail, me, new, request, features, unmoved)
+    let done = activation.run(
+        mut helper,
+        c.root,
+        c.fail,
+        me,
+        new,
+        request,
+        txn.in_parts(c),
+        features,
+        unmoved,
+    )
     if done.line != "" {
         if done.code == 0 { print(done.line) } else { eprint("paxage: {done.line}") }
     }
