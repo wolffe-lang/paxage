@@ -521,7 +521,7 @@ pub fn piece(mut r: Reader, bytes: List[byte]) -> List[Part] {
         if after.len == 1 {
             let (following, wrong) = piece_at(d, after[0])
             e = wrong
-            if e == "" { (mut r.next).push(copy following) }
+            let _more = following
         }
     }
     if e != "" { r.fault = fault(e); return List[Part]() }
