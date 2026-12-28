@@ -188,16 +188,7 @@ fn utc(seconds: int) -> str {
 }
 
 /// Byte order, the one order every list on the site uses for text.
-fn before(a: str, b: str) -> bool {
-    let x = a.bytes()
-    let y = b.bytes()
-    var i = 0
-    while i < x.len && i < y.len {
-        if x[i] != y[i] { return x[i] as int < y[i] as int }
-        i += 1
-    }
-    x.len < y.len
-}
+fn before(a: str, b: str) -> bool { a < b }
 
 fn up(depth: int) -> str {
     var out = ""
@@ -642,6 +633,16 @@ fn look(input: Input, at: int) -> Offer {
     out
 }
 
+/// These offers, newest first.
+fn ranked(offers: List[Offer], some: List[int]) -> List[int] {
+    var ranks = List[Rank]()
+    for i in some { (mut ranks).push(Rank { version: copy offers[i].pkg.version, i }) }
+    list.sort_by(mut ranks, newest_first)
+    var out = List[int]()
+    for r in ranks { (mut out).push(r.i) }
+    out
+}
+
 /// Puts the versions of each name, architecture and slot together, newest first; the refusal if two are equal.
 fn grouped(input: Input, offers: List[Offer]) -> List[Group] {
     var found = lists()
@@ -653,9 +654,7 @@ fn grouped(input: Input, offers: List[Offer]) -> List[Group] {
     }
     var out = List[Group]()
     for k in 0..keys.len {
-        var ranks = List[Rank]()
-        for i in found.lists[k + 1] { (mut ranks).push(Rank { version: copy offers[i].pkg.version, i }) }
-        list.sort_by(mut ranks, newest_first)
+        let ranks = copy region { ranked(offers, found.lists[k + 1]) }
         let p = copy offers[keys[k]].pkg
         var g = Group {
             name: p.name,
@@ -665,13 +664,13 @@ fn grouped(input: Input, offers: List[Offer]) -> List[Group] {
             current: -1,
             previous: -1,
         }
-        for r in ranks {
-            (mut g.ranked).push(r.i)
-            if mark(input.listed[offers[r.i].at]) != "" { continue }
+        for i in ranks {
+            (mut g.ranked).push(i)
+            if mark(input.listed[offers[i].at]) != "" { continue }
             if g.current < 0 {
-                g.current = r.i
+                g.current = i
             } else if g.previous < 0 {
-                g.previous = r.i
+                g.previous = i
             }
         }
         (mut out).push(g)
@@ -1195,7 +1194,37 @@ fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     t
 }
 
-fn row_before(a: Row, b: Row) -> bool { before(a.path, b.path) }
+/// The rows by their paths. The library's sort copies every string at every step, so here only places are moved.
+fn by_path(rows: List[Row]) -> List[Row] {
+    var order = List[int]()
+    for i in 0..rows.len { (mut order).push(i) }
+    var width = 1
+    while width < rows.len {
+        var next = List[int]()
+        var start = 0
+        while start < rows.len {
+            let mid = if start + width < rows.len then start + width else rows.len
+            let end = if mid + width < rows.len then mid + width else rows.len
+            var a = start
+            var b = mid
+            while a < mid || b < end {
+                if b == end || a < mid && !before(rows[order[b]].path, rows[order[a]].path) {
+                    (mut next).push(order[a])
+                    a += 1
+                } else {
+                    (mut next).push(order[b])
+                    b += 1
+                }
+            }
+            start = end
+        }
+        order = next
+        width += width
+    }
+    var out = List[Row]()
+    for i in order { (mut out).push(copy rows[i]) }
+    out
+}
 
 /// Makes every page, the inventory last.
 fn make(input: Input, s: Survey, to: Target) -> Tree {
@@ -1229,7 +1258,7 @@ fn make(input: Input, s: Survey, to: Target) -> Tree {
             join(mut t, made)
         }
     }
-    list.sort_by(mut t.rows, row_before)
+    t.rows = copy region { by_path(t.rows) }
     var inventory = List[byte]()
     append(mut inventory, "{{\"files\":[")
     for k in 0..t.rows.len {
