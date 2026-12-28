@@ -361,7 +361,7 @@ fn once(input: Input, s: Survey, hits: List[int]) -> List[Once] {
             if q.name == p.name && q.arch == p.arch && q.slot == p.slot {
                 let better = mark(input.listed[s.offers[i].at]) == "" ||
                     mark(input.listed[s.offers[out[k].i].at]) != ""
-                if better { out[k].i = i }
+                if better || i >= 0 { out[k].i = i }
                 out[k].more += 1
                 continue
             }
