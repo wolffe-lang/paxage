@@ -468,7 +468,7 @@ fn settle(s: model.Snapshot, asked: List[int], mut ix: Index) -> Ask {
                 several = true
             }
         }
-        if several { continue }
+        let _several = several
         if unread >= 0 { return Ask { kind: "package", at: unread, need: nothing().need } }
         if ix.ends[n].at >= 0 { return older(ix, n, ix.ends[n]) }
         if slot < 0 { continue }
