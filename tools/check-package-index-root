@@ -16,6 +16,7 @@ import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -876,7 +877,7 @@ def verify_changed(name):
     back()
 
 
-def site(s, label, base='/pax/', *args):
+def site(s, label, base='/pax/', *args, now=NOW):
     """`repo index` from a fresh state: the command's result, and the directory of the site."""
     work = WORK / f'site-{s.name}-{label}'
     work.mkdir()
@@ -885,7 +886,7 @@ def site(s, label, base='/pax/', *args):
         raise SystemExit(f'FAIL index-root-setup bootstrap {ct.describe(p)}')
     out = work / 'out'
     return pxg('repo', 'index', '--repo', s.doc.as_uri(), '--state', work / 'state', '--cache', work / 'cache', '--out', out,
-               '--base', base, '--now', NOW, *args), out
+               '--base', base, '--now', now, *args), out
 
 
 def of(name, version):
@@ -1021,6 +1022,68 @@ def site_dependency(name):
     page = said(shown(out, of('c', '3-1')))
     check(p.returncode == 0 and 'nothing listed provides nowhere on x86_64/default.' in page and
           'Status: Current.' in said(shown(out, of('c', '2-1'))), f'{name}-missing-withdrawn', page[-300:] + ct.describe(p))
+
+
+@row('index-site-kept')
+def site_kept(name):
+    # The same bytes as without --previous, and only what changed is written.
+    later = '2026-11-10T00:00:00Z'
+    s = Shelf('site-kept')
+    s.put(ct.simple('a'), ct.simple('a', '2-1'), ct.simple('b', requires=[ct.dep('a')]), ct.simple('c'), ct.simple('d'))
+    s.publish()
+    _, first = site(s, 'first')
+
+    def files(out):
+        return {x: (out / x).read_bytes() for x in pages.tree(out)} if out.exists() else {}
+
+    def both(case, now=later, base='/pax/', previous=first):
+        """One site made with and one without the one before it: they are the same. Gives back what was kept, by its inode."""
+        _, plain = site(s, f'{case}-plain', base, now=now)
+        p, out = site(s, case, base, '--previous', previous, now=now)
+        have = files(out)
+        check(p.returncode == 0 and have == files(plain) != {}, f'{name}-{case}-same', ct.describe(p))
+        kept = {x for x in have if (previous / x).is_file() and (out / x).stat().st_ino == (previous / x).stat().st_ino}
+        said = [x for x in p.stdout.splitlines() if x.startswith('kept ')]
+        check(said == [f'kept {len(kept)} of {len(have)}'], f'{name}-{case}-count', f'{said} {len(kept)} of {len(have)}')
+        return kept, out
+    before = files(first)
+    stamps = [x for x in before if b'2026-11-09T00:00:00Z' in before[x]]
+    check(before != {} and stamps and not [x for x in stamps if re.match('packages/[^/]+/', x)], f'{name}-time', repr(stamps))
+    kept, _ = both('later')
+    single = {x for x in before if not re.match('packages/[^/]+/', x)}
+    check(kept == set(before) - single | {'assets/site.css'} and len(kept) > 10, f'{name}-only-the-time', repr(set(before) - single - kept))
+    # A new version of a changes its own pages and those that name it; c and d are untouched.
+    s.put(ct.simple('a', '3-1'))
+    s.mark('d', '1-1', withdrawn='It is faulty.')
+    s.publish()
+    kept, out = both('changed')
+    gone = {x.split('/')[1] for x in before if re.match('packages/[^/]+/', x) and x not in kept}
+    check(gone == {'a', 'b', 'd'} and {x for x in before if x.startswith('packages/c/')} <= kept, f'{name}-changed', repr(gone))
+    check(files(first) == before, f'{name}-previous-untouched')
+    both('other-base', base='/other/')
+
+    def spoil(case, change):
+        copy_ = WORK / f'site-kept-{case}'
+        shutil.copytree(first, copy_)
+        path = 'packages/c/index.html'
+        change(copy_ / path)
+        kept, out = both(case, previous=copy_)
+        new = out / path
+        check(path not in kept and new.is_file() and not new.is_symlink() and new.stat().st_mode & 0o7777 == 0o644 and len(kept) > 5,
+              f'{name}-{case}-not-kept', repr(sorted(kept)[:3]))
+
+    def linked(path):
+        path.rename(path.with_name('other'))
+        path.symlink_to('other')
+    spoil('altered', lambda x: x.write_bytes(x.read_bytes()[:-2] + b'?\n'))
+    spoil('mode', lambda x: x.chmod(0o600))
+    spoil('link', linked)
+    for case, path in (('nothing', WORK / 'site-kept-nowhere'), ('unfinished', WORK / 'site-kept-unfinished')):
+        if case == 'unfinished':
+            shutil.copytree(first, path)
+            (path / 'site-inventory.json').unlink()
+        p, out = site(s, case, '/pax/', '--previous', path)
+        check(p.returncode == 1 and p.stderr == 'paxage: previous-site\n' and not out.exists(), f'{name}-{case}', ct.describe(p))
 
 
 @row('index-site-many')

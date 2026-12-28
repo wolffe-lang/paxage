@@ -688,6 +688,27 @@ def main():
             check(other != kept and p.returncode == 1 and p.stderr == f'site-probe: {want}\n'.encode()
                   and out.exists() == (when == 'measure') and not (out / 'site-inventory.json').exists(), f'{row}-{case}', repr((p.returncode, p.stderr[:200])))
 
+    def row_kept_room(row):
+        # A site that has everything already asks for its directories alone, and is written with exactly that.
+        p, old = render(row + '-first', pair)
+        def again(name, room):
+            place = work / f'{row}-{name}'
+            place.mkdir(mode=0o700)
+            bundle(place / 'bundle', pair, room=room)
+            told = json.loads((place / 'bundle/site.json').read_text())
+            (place / 'bundle/site.json').write_text(json.dumps({**told, 'previous': str(old)}))
+            out = place / 'out'
+            return subprocess.run([str(probe), str(place / 'bundle'), str(out)], capture_output=True, timeout=120, cwd=place), out
+        p, out = again('none', 0)
+        said = re.fullmatch(rb'site-probe: no-space: need ([0-9]+) bytes, 0 available\n', p.stderr)
+        block = os.statvfs(work).f_frsize
+        need = (1 + sum(1 for d in old.rglob('*') if d.is_dir())) * block if old.exists() else -1
+        check(said is not None and int(said[1]) == need and not out.exists(), row, repr((need, p.stderr[:200])))
+        p, out = again('all', max(need, 0))
+        files = tree(old) if old.exists() else []
+        check(p.returncode == 0 and f'kept {len(files)} of {len(files)}\n'.encode() in p.stdout and tree(out) == files != [] and
+              all((out / f).samefile(old / f) for f in files), row + '-all', repr((p.returncode, p.stdout[-100:], p.stderr[:200])))
+
     def row_path(row):
         refused(row, [Package('alpha', '1-1')], 'site-path', names={('alpha', '1-1'): '..'})
 
@@ -727,7 +748,8 @@ def main():
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
         ('site-determinism', row_determinism), ('site-many-packages', row_many_packages),
-        ('site-no-space', row_no_space), ('site-memory', row_memory), ('site-altered', row_altered), ('site-path', row_path),
+        ('site-no-space', row_no_space), ('site-memory', row_memory), ('site-altered', row_altered), ('site-kept-room', row_kept_room),
+        ('site-path', row_path),
         ('site-producer-plan', row_plan),
     ]
     if args.large:
