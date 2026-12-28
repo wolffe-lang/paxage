@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `repo verify` also reads the package index, all its versions and their files, and `repo verify --changed-from N` only what list N did not name ([Trust](docs/TRUST.md) T27). A version whose payload was removed no longer makes it fail.
 - `pxg-publish` accepts the pages of a package index in an upload ([Publishing](publish/README.md)). A page that is not named by its own SHA-256 refuses `page-hash`, one that differs from the page already there `page-differs`, before anything is placed.
 - `install`, `remove`, `upgrade` on a running system, and `resolve` take any number of names. They refused more than 128 ([CLI](docs/CLI.md) C13).
 - Asking for exact versions of many installed packages is planned at once. On a root of 200 packages, 100 of them named with a version, it took 15 seconds, and longer with each name ([Solver](docs/SOLVER.md) S2). Plans and refusals are the same.
