@@ -200,6 +200,7 @@ fn kinds() -> List[str] { ["need", "installed", "package", "more", "exact"] }
 /// How the searches in parts went, over all graphs.
 struct Tally {
     solved: int,
+    exact: int,
     short: int,
     runs: int,
     steps: int,
@@ -493,7 +494,70 @@ fn same_plan(graph: int, seed: int, mut rng: int, mut t: Tally) -> bool {
     ) {
         return false
     }
+    // The same for two names that are asked for twice, first in any version and then in one: what installing an older
+    // version of an installed package asks. The plan must still be the plain search's.
+    let twice = [
+        any(0),
+        any(1),
+        any(2),
+        exact(draw(mut rng, 2), draw(mut rng, 3) + 1),
+        exact(draw(mut rng, 2) + 1, draw(mut rng, 3) + 1),
+    ]
+    var plainly = List[int]()
+    let there = plain(s, twice, order, List[int](), mut plainly)
+    let both = solver.resolve(s, twice)
+    same = (both.status == "solved") == there && both.selected.len == plainly.len
+    if same { for i in 0..plainly.len { if both.selected[i] != plainly[i] { same = false } } }
+    if !check_row(same, "S2-exact-names graph={graph} seed={seed} status={both.status}") {
+        return false
+    }
+    if there { t.exact += 1 }
+    t.whole += both.nodes
+    let apart = in_parts(s, twice, graph % 2 + 1, mut t)
+    if !check_row(
+        agrees(both, apart),
+        "S2-exact-names-in-parts graph={graph} seed={seed} {both.status}/{apart.status} nodes={both.nodes}/{apart.nodes} {both.explanation}/{apart.explanation}",
+    ) {
+        return false
+    }
     true
+}
+
+/// 200 packages of five versions, all asked for in any version, and then the last `count` of them in their oldest one.
+fn many(count: int) -> solver.Plan {
+    var s = model.Snapshot {
+        packages: List[model.Package](),
+        installed: List[str](),
+        holds: List[str](),
+        arch: "x86_64",
+        slot: "s0",
+        budget: 1000000,
+    }
+    var wants = List[model.Need]()
+    for f in 0..200 {
+        for v in 0..5 {
+            let p = package(Vertex {
+                family: f,
+                revision: 5 - v,
+                abi: 0,
+                foreign: false,
+                dependency: -1,
+                minimum: 0,
+                offer: -1,
+                offered: 0,
+                conflict: -1,
+                replacement: -1,
+            })
+            (mut s.packages).push(p)
+        }
+        (mut wants).push(any(f))
+    }
+    for f in 200 - count..200 { (mut wants).push(exact(f, 1)) }
+    solver.resolve(s, wants)
+}
+
+fn exact(family: int, version: int) -> model.Need {
+    model.Need { name: "p{family}", op: "=", version: "{version}-1", arch: "x86_64", slot: "s0" }
 }
 
 /// 10,000 larger graphs, with several wants, dependencies and versions a name, against plain().
@@ -503,6 +567,7 @@ fn same_plans() -> bool {
     var rng = seed
     var t = Tally {
         solved: 0,
+        exact: 0,
         short: 0,
         runs: 0,
         steps: 0,
@@ -525,9 +590,60 @@ fn same_plans() -> bool {
     print(
         "PASS solver-in-parts-10000 budget-exceeded={t.short} runs={t.runs} steps={t.steps} whole={t.whole} read={t.read} of {t.all}",
     )
+    print("PASS solver-exact-names-10000 solved={t.exact}")
+    if !check_row(t.exact > 1500 && t.exact < 8500, "S2-exact-names-mix solved={t.exact}") {
+        return false
+    }
     // Both answers must be common, or the comparison says little.
     print("PASS solver-same-plan-10000 solved={t.solved}")
     check_row(t.solved > 2000 && t.solved < 8000, "S2-same-plan-mix solved={t.solved}")
+}
+
+/// A refusal names the first rejection of the search as S2 describes it, whatever is passed over after that.
+fn first_rejection() -> bool {
+    var s = model.Snapshot {
+        packages: List[model.Package](),
+        installed: List[str](),
+        holds: List[str](),
+        arch: "x86_64",
+        slot: "s0",
+        budget: 1000,
+    }
+    for v in 1..4 {
+        (mut s.packages).push(package(Vertex {
+                family: 0,
+                revision: v,
+                abi: 0,
+                foreign: false,
+                dependency: -1,
+                minimum: 0,
+                offer: -1,
+                offered: 0,
+                conflict: -1,
+                replacement: -1,
+            }))
+    }
+    let p = solver.resolve(s, [any(0), exact(0, 1), exact(1, 9)])
+    check_row(
+        p.status == "unsatisfiable" && p.explanation == "exhaustive proof; slot p0@x86_64/s0=1-1",
+        "S2-first-rejection {p.status} {p.explanation}",
+    )
+}
+
+/// The steps grow with the packages, not with their number times the names asked for in one version.
+fn many_exact() -> bool {
+    var good = true
+    for count in [1, 50, 100, 200] {
+        let p = many(count)
+        print("solver many-exact names={count} status={p.status} nodes={p.nodes}")
+        if !check_row(
+            p.status == "solved" && p.selected.len == 200 && p.nodes < 700,
+            "S2-many-exact-{count} nodes={p.nodes}",
+        ) {
+            good = false
+        }
+    }
+    good
 }
 
 fn main() -> int {
@@ -676,6 +792,9 @@ fn main() -> int {
         return 1
     }
     if !same_plans() { return 1 }
+    if !first_rejection() { return 1 }
+    print("PASS S2-first-rejection")
+    if !many_exact() { return 1 }
     print("PASS solver-exhaustive-10000 exit=0")
     print("PASS held-package-refused exit=0")
     0
