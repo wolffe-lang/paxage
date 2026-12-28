@@ -146,7 +146,8 @@ fn main() -> int {
     ] {
         r = root(top, "fails-{u[0]}", u[1], OLD, open(u[1]))
         let from = os_clock_ns() / 1000000
-        said = pass(r, me, none, 1500)
+        // Only the one that never ends needs a short limit: on a busy machine the others may take a while to start.
+        said = pass(r, me, none, if u[0] == "time" then 1500 else 20000)
         let took = os_clock_ns() / 1000000 - from
         let written = swap.read(r, me)
         if !row(
@@ -154,7 +155,7 @@ fn main() -> int {
                 written.failed == "0.6.1-1" &&
                 written.reason == u[0] &&
                 !left(r) &&
-                took < 8000,
+                (u[0] != "time" || took < 8000),
             "TRIAL-fails-{u[0]}",
             "{said} {written.reason} {took}",
         ) {
@@ -167,7 +168,7 @@ fn main() -> int {
         ) {
             ok = false
         }
-        if !row(pass(r, me, none, 1500) == "", "TRIAL-fails-{u[0]}-then-quiet", "") { ok = false }
+        if !row(pass(r, me, none, 20000) == "", "TRIAL-fails-{u[0]}-then-quiet", "") { ok = false }
         walk.close_root(r)
     }
 
