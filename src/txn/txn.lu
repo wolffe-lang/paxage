@@ -1282,7 +1282,7 @@ fn generation_db(c: Ctx, n: int) -> db.Db {
 }
 
 /// Whether a record was not read because of the directory its parts are in.
-fn refused_parts(error: str) -> bool { text.starts_with(error, "live-root-state ") }
+fn refused_parts(error: str) -> bool { error == "live-root-state" }
 
 /// Why the parts of generation n's record are not read, or "" when nothing is wrong with their directory.
 pub fn parts_refused(c: Ctx, n: int) -> str {
