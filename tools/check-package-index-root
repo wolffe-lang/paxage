@@ -1244,10 +1244,11 @@ def site_many(name):
     # Ten times the versions of as many names. What a version needs in memory is bounded; its pages are not kept.
     peaks, sizes, checks = {}, {}, {}
 
-    def lowest(floor, bound, args, runs=3):
-        """The result, and every peak in KiB: read again, twice at most, while it is `bound` or more above `floor`. macOS reports too much at times."""
+    def lowest(floor, bound, args):
+        """The result, and every peak in KiB. The lowest is judged: of three for the few versions, which have no `floor`, and for the many
+        of as many as it takes to come within `bound` of the floor, up to READINGS. macOS reports too much at times."""
         got = []
-        while not got or len(got) < runs and min(got) - floor >= bound:
+        while len(got) < (pages.READINGS if floor else 3) and not (floor and got and min(got) - floor < bound):
             shutil.rmtree(out, ignore_errors=True)
             shutil.rmtree(work / 'verify', ignore_errors=True)
             (work / 'verify').mkdir()
@@ -1266,10 +1267,10 @@ def site_many(name):
         pxg('bootstrap', '--repo', s.doc.as_uri(), '--root', s.site.root, '--state', work / 'state', '--now', NOW)
         out = work / 'out'
         p, checks[count] = lowest(min(checks.get(300, [0])), CHECKED, ['repo', 'verify', '--repo', s.doc.as_uri(), '--root', s.site.root, '--state',
-                                                                      work / 'verify/state', '--cache', work / 'verify/cache'], 3 if checks else 1)
+                                                                      work / 'verify/state', '--cache', work / 'verify/cache'])
         check(p.returncode == 0, f'{name}-{count}-verify', p.stderr[-300:])
         p, peaks[count] = lowest(min(peaks.get(300, [0])), SHOWN, ['repo', 'index', '--repo', s.doc.as_uri(), '--state', work / 'state', '--cache',
-                                                                  work / 'cache', '--out', out], 3 if peaks else 1)
+                                                                  work / 'cache', '--out', out])
         have = pages.tree(out) if out.exists() else []
         sizes[count] = sum((out / x).stat().st_size for x in have)
         check(p.returncode == 0 and all((out / of(*k)).is_file() for k in s.on) and
