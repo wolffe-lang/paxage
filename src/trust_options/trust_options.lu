@@ -82,6 +82,7 @@ pub fn parse(args: List[str], start: int) -> Options {
             "--withdrawn",
             "--removed",
             "--lift",
+            "--changed-from",
         ] {
             if name == allowed { known = true }
         }
