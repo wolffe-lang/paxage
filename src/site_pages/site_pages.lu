@@ -1034,7 +1034,7 @@ fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     put_text(mut t, "get-started/index.html", shell("Get started", 1, s.now, s.deadline, started))
     var status = "<p>Signed time: not recorded.</p>\n<p>Generation: {generation}</p>\n"
     status += "<p>Verification time: {s.now}. Earliest expiry: {s.deadline}.</p>\n<p>{s.counts}</p>\n"
-    if input.since != "" {
+    if input.since == "-" {
         status += "<p>Payloads and build records that targets list {esc(input.since)} named were not read again for "
         status += "this site.</p>\n"
     }
