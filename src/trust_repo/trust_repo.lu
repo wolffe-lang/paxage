@@ -1463,7 +1463,6 @@ fn site_versions(
         if meta.known_kind(e.kind) || e.kind == site_data.kind() { (mut plain).push(copy e) }
     }
     let w = index_check.whole(top, plain, mut r, objects, now, known)
-    out.error = copy w.error
     if out.error != "" { return out }
     let lock = io.lock(objects)
     if lock < 0 { out.error = "cache-locked"; return out }
