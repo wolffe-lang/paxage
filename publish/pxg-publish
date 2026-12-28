@@ -1,10 +1,11 @@
 #!/bin/bash
 # pxg-publish: the one command the publish user's ssh key may run (`restrict,command="…/pxg-publish"` in
 # authorized_keys). It reads one tar stream from standard input holding a batch: metadata/N.targets.json (already
-# signed by the targets key) and the objects it names under targets/. Nothing else is accepted.
+# signed by the targets key), the objects it names under targets/ and, when the list has a package index, the new pages of
+# the index under index/. Nothing else is accepted. A page is named by its own SHA-256, and one that is not refuses.
 #
-# What it changes: it adds the batch's objects to DOCROOT/targets (create-only: an object already there must have the
-# same bytes), commits the targets file, signs and commits the next snapshot and timestamp with the online keys (the
+# What it changes: it adds the batch's objects to DOCROOT/targets and its pages to DOCROOT/index (create-only: a file
+# already there must have the same bytes), commits the targets file, signs and commits the next snapshot and timestamp with the online keys (the
 # timestamp last), verifies the whole repository the way a client would, and relabels the tree for the web server where
 # SELinux is in use. Every file it places is world-readable (0644), so the web server's user can serve it. It runs as the
 # publish user and writes only under DOCROOT and STATE. Any failure before the commit leaves the repository as it was;
@@ -27,16 +28,17 @@ head -c "$((UPLOAD_MAX_BYTES + 1))" > "$stage/upload.tar"
 size=$(wc -c < "$stage/upload.tar" | tr -d ' ')
 [ "$size" -le "$UPLOAD_MAX_BYTES" ] || die "upload-too-large"
 
-# What the archive holds, checked before anything is extracted: directories and plain files under two names only.
+# What the archive holds, checked before anything is extracted: directories and plain files under three names only.
 tar -tf "$stage/upload.tar" > "$stage/names" 2>/dev/null || die "upload-unreadable"
 tar -tvf "$stage/upload.tar" 2>/dev/null | cut -c1 | grep -qv '^[-d]$' && die "upload-member-type"
 count=0
 while IFS= read -r name; do
   case $name in
-    metadata/|targets/|./|./metadata/|./targets/) ;;
+    metadata/|targets/|index/|./|./metadata/|./targets/|./index/) ;;
     *) name=${name#./}
        if echo "$name" | grep -Eq '^metadata/[0-9]+\.targets\.json$'; then count=$((count + 1))
        elif echo "$name" | grep -Eq '^targets/[0-9a-f]{64}\.[A-Za-z0-9._+~-]+$'; then :
+       elif echo "$name" | grep -Eq '^index/[0-9a-f]{64}$'; then :
        else die "upload-member-name"; fi ;;
   esac
 done < "$stage/names"
@@ -45,6 +47,16 @@ mkdir "$stage/x"
 tar -xf "$stage/upload.tar" -C "$stage/x"
 targets_file=$(ls "$stage"/x/metadata/*.targets.json "$stage"/x/./metadata/*.targets.json 2>/dev/null | head -1)
 [ -f "$targets_file" ] || die "upload-needs-one-targets-file"
+
+# Every page of the index before anything is placed: its name is its hash, and one that exists must be the same.
+if [ -d "$stage/x/index" ]; then
+  for page in "$stage"/x/index/*; do
+    [ -e "$page" ] || continue
+    base=$(basename "$page")
+    [ "$("$OPENSSL" dgst -sha256 -r "$page" | cut -d' ' -f1)" = "$base" ] || die "page-hash $base"
+    [ ! -e "$DOCROOT/index/$base" ] || cmp -s "$page" "$DOCROOT/index/$base" || die "page-differs $base"
+  done
+fi
 
 # Objects first, create-only: an object that exists must be byte for byte the same.
 mkdir -p "$DOCROOT/targets" "$DOCROOT/metadata"
@@ -59,6 +71,19 @@ if [ -d "$stage/x/targets" ]; then
       chmod 0644 "$DOCROOT/targets/.incoming.$$"
       mv "$DOCROOT/targets/.incoming.$$" "$DOCROOT/targets/$base"
     fi
+  done
+fi
+
+# Then the pages, so that no list is ever there before the pages it names.
+if [ -d "$stage/x/index" ]; then
+  mkdir -p "$DOCROOT/index"
+  for page in "$stage"/x/index/*; do
+    [ -e "$page" ] || continue
+    base=$(basename "$page")
+    [ ! -e "$DOCROOT/index/$base" ] || continue
+    cp "$page" "$DOCROOT/index/.incoming.$$"
+    chmod 0644 "$DOCROOT/index/.incoming.$$"
+    mv "$DOCROOT/index/.incoming.$$" "$DOCROOT/index/$base"
   done
 fi
 

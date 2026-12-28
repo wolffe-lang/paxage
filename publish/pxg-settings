@@ -3,7 +3,7 @@
 #
 #   PXG       the paxage binary
 #   OPENSSL   the OpenSSL 3 command line that makes the signatures (default: openssl)
-#   DOCROOT   the directory the web server serves as the repository (holds metadata/ and targets/)
+#   DOCROOT   the directory the web server serves as the repository (holds metadata/, targets/ and index/)
 #   STATE     scratch space and the publish lock, owned by the publish user
 #   KEYS      the online signing keys: snapshot.key, snapshot.pub.pem, timestamp.key, timestamp.pub.pem
 #   ROOT_PIN  the pinned root that `repo verify` starts from (default: the first root in DOCROOT)
