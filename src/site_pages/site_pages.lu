@@ -1254,7 +1254,7 @@ fn make(input: Input, s: Survey, to: Target) -> Tree {
         join(mut t, landing)
         for i in g.ranked {
             if t.error != "" { return t }
-            let made = copy region { version_pages(input, s, g, i, to) }
+            let made = version_pages(input, s, g, i, to)
             join(mut t, made)
         }
     }
