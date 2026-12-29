@@ -350,10 +350,11 @@ def upgraded(s, o, image):
         line = f'UPGRADE /dev/nvme0n1 {TARGET[6:].replace(" serial=", " ")} rehearsal'
         said = con.command(f'pax-install --upgrade --allow-list /tmp/allow --seed rehearsal --confirm "{line}" < /dev/null; echo UPGRADE-EXIT-$?', 5, 1800)
         need(said is not None, f'the upgrade did not end: {con.text(1500)}')
-    end = re.search(r'^UPGRADE-EXIT-(\d+)$', said, re.M)
+    # After an upgrade the installer asks whether to restart, and the exit stands behind its prompt.
+    end = re.search(r'UPGRADE-EXIT-(\d+)$', said, re.M)
     need(end, f'the upgrade has no exit: {said[-600:]}')
     for x in said.splitlines():
-        if re.search(r'pxg|^pax-install: |^client: |^Upgrade complete|^Nothing to change|^UPGRADE-EXIT', x):
+        if re.search(r'pxg|^pax-install: |^client: |^Upgrade complete|^Nothing to change|UPGRADE-EXIT', x):
             print(f'STICK {s.tag} {out.name}: {x.rstrip()}', flush=True)
     return int(end[1]), said
 
