@@ -126,7 +126,7 @@ def resources(exe, here, timed):
         else:
             print(f'MEASURE manifest-{n}-time {figures} (not gated)', flush=True)
     root = here / 'root'
-    INPUT['make_rescue'](root)
+    last = INPUT['make_rescue'](root)
     code, out, err, wall, cpu, mib = measure([exe, 'rescue', '--root', root])
     ok = (code, out, err) == (0, b'rescue: nothing to do\n', b'')
     red += row(ok, 'manifest-rescue-valid', f'exit={code} stdout={out!r} stderr={err!r}')
@@ -137,6 +137,14 @@ def resources(exe, here, timed):
             red += row(cpu <= 2.0, 'manifest-rescue-time', figures)
         else:
             print(f'MEASURE manifest-rescue-time {figures} (not gated)', flush=True)
+    if ok and not timed:
+        # A successfully parsed last manifest must still match the database's
+        # exact bytes. An idle rescue can't validate just the first package.
+        last.write_bytes(last.read_bytes() + b' ')
+        code, out, err, *_ = measure([exe, 'rescue', '--root', root])
+        want = b'paxage: rescue-ambiguous-generation (database-invalid manifest)\n'
+        red += row((code, out, err) == (9, b'', want), 'manifest-rescue-checks-last',
+                   f'exit={code} stdout={out!r} stderr={err!r}')
     return red
 
 

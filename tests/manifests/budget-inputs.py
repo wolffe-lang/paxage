@@ -49,7 +49,8 @@ def make_rescue(root):
         name = f'p{i:03d}'
         raw = regular(200, name)
         digest = sha(raw)
-        (gen / 'manifests' / digest).write_bytes(raw)
+        last = gen / 'manifests' / digest
+        last.write_bytes(raw)
         packages.append(f'installed {{ name: "{name}", version: "1-1", arch: "x86_64", slot: "default", '
                         f'reason: "explicit", manifest: "{digest}" }}')
     lists = ', '.join(f'{key}: [{", ".join(packages) if key == "packages" else ""}]' for key in LISTS)
@@ -59,3 +60,4 @@ def make_rescue(root):
     (gen / 'db.pxg').write_bytes(db)
     (state / 'current').write_text(f'current {{ schema: 1, features: [], generation: 1, '
                                    f'database: "{sha(db)}", transaction: "t1" }}\n')
+    return last

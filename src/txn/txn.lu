@@ -992,26 +992,44 @@ pub fn in_parts(c: Ctx) -> bool {
     bytes.len != 0 && db.wants(db.open(bytes)).sha256 != ""
 }
 
+fn installed_bytes(c: Ctx, generation: int, p: db.Installed) -> List[byte] {
+    read_rel(c, "{state()}/generations/{generation}/manifests/{p.manifest}", 1048576)
+}
+
+/// Check one stored manifest for a caller that needs its literal fields but
+/// not an owned package, model, copy of the bytes, or decoded inventory.
+pub fn installed_manifest(c: Ctx, generation: int, p: db.Installed) -> literal.Data {
+    let bytes = installed_bytes(c, generation, p)
+    var d = literal.parse(bytes)
+    if d.error != "" || schema.manifest(d, 0) != "" ||
+        sha2.to_hex(sha2.sum256(bytes)) != p.manifest ||
+        schema.string(d, 0, "name") != p.name ||
+        schema.string(d, 0, "version") != p.version ||
+        schema.string(d, 0, "arch") != p.arch ||
+        schema.string(d, 0, "slot") != p.slot {
+        d.error = "database-invalid manifest"
+    }
+    d
+}
+
+fn installed_pkg(c: Ctx, generation: int, p: db.Installed) -> Pkg {
+    let bytes = installed_bytes(c, generation, p)
+    var pkg = decode(bytes, p.reason)
+    if bytes.len == 0 ||
+        pkg.digest != p.manifest ||
+        pkg.name != p.name ||
+        pkg.version != p.version ||
+        pkg.arch != p.arch ||
+        pkg.slot != p.slot {
+        pkg.name = ""
+    }
+    pkg
+}
+
 /// The installed packages' manifests from generation g, decoded.
 pub fn installed(c: Ctx, g: db.Db) -> List[Pkg] {
     var out = List[Pkg]()
-    for p in g.packages {
-        let bytes = read_rel(
-            c,
-            "{state()}/generations/{g.generation}/manifests/{p.manifest}",
-            1048576,
-        )
-        var pkg = decode(bytes, p.reason)
-        if bytes.len == 0 ||
-            pkg.digest != p.manifest ||
-            pkg.name != p.name ||
-            pkg.version != p.version ||
-            pkg.arch != p.arch ||
-            pkg.slot != p.slot {
-            pkg.name = ""
-        }
-        (mut out).push(pkg)
-    }
+    for p in g.packages { (mut out).push(installed_pkg(c, g.generation, p)) }
     out
 }
 
@@ -1297,8 +1315,10 @@ pub fn kernel_in(c: Ctx, n: int) -> Pkg {
     if n < 0 { return none }
     let g = generation_db(c, n)
     if g.error != "" { return none }
-    for p in installed(c, g) {
-        if p.name == "pax-kernel" { return copy p }
+    for row in g.packages {
+        if row.name != "pax-kernel" { continue }
+        let p = installed_pkg(c, g.generation, row)
+        if p.name == "pax-kernel" { return p }
     }
     none
 }

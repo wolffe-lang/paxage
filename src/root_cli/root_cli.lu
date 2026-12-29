@@ -378,8 +378,8 @@ fn live_state(c: txn.Ctx) -> str {
     ""
 }
 
-/// Load current, its generation and its packages; refuse a mode mismatch.
-fn load(mut o: Open) {
+/// Load current and its generation; refuse a mode mismatch.
+fn load_record(mut o: Open) {
     o.cur = txn.current(o.c)
     if o.cur.error != "" {
         o.code = 1
@@ -413,6 +413,12 @@ fn load(mut o: Open) {
         o.error = "live-root-repository"
         return
     }
+}
+
+/// Load packages for callers that need the whole decoded inventory.
+fn load(mut o: Open) {
+    load_record(mut o)
+    if o.code != 0 { return }
     o.pkgs = txn.installed(o.c, o.g)
     for p in o.pkgs {
         if p.name == "" {
@@ -425,6 +431,56 @@ fn load(mut o: Open) {
         o.error = package_policy(o.pkgs)
         if o.error != "" { o.code = 1 }
     }
+}
+
+struct RecoveryKernel { version: str, sha256: str, reason: str }
+
+fn recovery_policy(d: literal.Data, name: str) -> str {
+    if literal.children(d, literal.field(d, 0, "actions")).len != 0 {
+        return "live-root-policy {name} actions"
+    }
+    for r in literal.children(d, literal.field(d, 0, "files")) {
+        let path = schema.string(d, r, "path")
+        if !gate.allowed(path, schema.string(d, r, "type"), schema.integer(d, r, "mode"), schema.string(d, r, "target")) {
+            return "live-root-policy {path}"
+        }
+    }
+    ""
+}
+
+// The idle recovery path and the trial need the answer, not a list of all
+// package bytes and decoded inventories. Keep only the kernel reconciliation
+// facts and the first policy refusal. A later invalid manifest still takes
+// precedence over the policy, just as when all packages were loaded first.
+fn load_recovery(mut o: Open) -> RecoveryKernel {
+    var kernel = RecoveryKernel { version: "", sha256: "", reason: "explicit" }
+    load_record(mut o)
+    if o.code != 0 { return kernel }
+    let policy_applies = walk.installed(o.c.root)
+    var why = ""
+    for p in o.g.packages {
+        region one_manifest {
+            let d = txn.installed_manifest(o.c, o.g.generation, p)
+            if d.error != "" {
+                o.code = 1
+                o.error = "database-invalid manifest"
+                return kernel
+            }
+            if policy_applies && why == "" { why = copy recovery_policy(d, p.name) }
+            if p.name == "pax-kernel" {
+                kernel.version = copy p.version
+                kernel.reason = copy p.reason
+                let leaf = "usr/lib/pax/kernel/{p.version}/pax"
+                for r in literal.children(d, literal.field(d, 0, "files")) {
+                    if schema.string(d, r, "type") == "file" && schema.string(d, r, "path") == leaf {
+                        kernel.sha256 = copy schema.string(d, r, "sha256")
+                    }
+                }
+            }
+        }
+    }
+    if why != "" { o.error = why; o.code = 1 }
+    kernel
 }
 
 fn check_state(c: txn.Ctx) -> str {
@@ -2111,8 +2167,12 @@ fn unsettled(c: txn.Ctx, generation: int) -> str {
     }
     let g = txn.load(c, cur)
     if g.error != "" { return "rescue-ambiguous-generation ({g.error})" }
-    for p in txn.installed(c, g) {
-        if p.name == "" { return "rescue-ambiguous-generation (database-invalid manifest)" }
+    for p in g.packages {
+        region one_manifest {
+            if txn.installed_manifest(c, g.generation, p).error != "" {
+                return "rescue-ambiguous-generation (database-invalid manifest)"
+            }
+        }
     }
     ""
 }
@@ -2151,26 +2211,13 @@ fn rescued(o: Open, c: txn.Ctx) -> int {
 /// After PAX rolled back a failed kernel trial (R-1221-kernel-reconcile), put the database back on the running
 /// kernel from the reserve, or say in one line why not. A decline that changed nothing never fails the boot; a
 /// transaction this leaves unresolved does.
-fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
-    var installed = ""
-    var file_sha = ""
-    var reason = "explicit"
-    for p in o.pkgs {
-        if p.name != "pax-kernel" { continue }
-        installed = p.version
-        reason = p.reason
-        for r in p.recs {
-            if r.kind == "file" && r.path == "usr/lib/pax/kernel/{p.version}/pax" {
-                file_sha = r.sha256
-            }
-        }
-    }
+fn reconcile_kernel(o: Open, c: txn.Ctx, kernel: RecoveryKernel) -> int {
     let state_path = walk.absolute(c.root, "var/lib/pax-boot/state")
     let present = fs_exists(state_path)
     var record = ""
     if present { record = fs_read_text(state_path) else |_| { "" } }
     let attempts = fs_exists(walk.absolute(c.root, "var/lib/pax-boot/attempts"))
-    var d = gate.reconcile(installed, file_sha, measured_kernel(c), record, present, attempts)
+    var d = gate.reconcile(kernel.version, kernel.sha256, measured_kernel(c), record, present, attempts)
     if d.action == "none" {
         print("rescue: nothing to do")
         return rescued(o, c)
@@ -2221,20 +2268,23 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
         return rescued(o, c)
     }
     var back = copy earlier
-    back.reason = reason
+    back.reason = kernel.reason
     back.payload = walk.absolute(c.root, rel)
     back.payload_length = length
     back.payload_sha256 = digest
+    // Only an actual reconciliation needs unchanged packages for its plan.
+    let old_pkgs = txn.installed(c, o.g)
     var news = List[txn.Pkg]()
-    for p in o.pkgs {
+    for p in old_pkgs {
+        if p.name == "" { return finish_open(o, 9, "rescue-ambiguous-generation (database-invalid manifest)") }
         if p.name == "pax-kernel" { (mut news).push(copy back) } else { (mut news).push(copy p) }
     }
-    let plan = txn.plan(c, o.g, o.pkgs, news, List[str]())
+    let plan = txn.plan(c, o.g, old_pkgs, news, List[str]())
     var denied = plan.error
     if denied == "" && c.root.running {
         denied = gate.changes(plan.ops)
         if denied == "" && gate.official_origin(o.g.repository) {
-            denied = gate.network_changes(plan.ops, kernel_of(o.pkgs), kernel_of(news))
+            denied = gate.network_changes(plan.ops, kernel_of(old_pkgs), kernel_of(news))
         }
     }
     if denied == "" {
@@ -2245,7 +2295,7 @@ fn reconcile_kernel(o: Open, c: txn.Ctx) -> int {
                 o,
                 c,
                 done.generation,
-                "rescue: reconciled pax-kernel {installed} to {d.version} at generation {done.generation}: " +
+                "rescue: reconciled pax-kernel {kernel.version} to {d.version} at generation {done.generation}: " +
                     "PAX rolled back the kernel trial (/var/log/pax-boot.log)",
                 denied,
             )
@@ -2365,7 +2415,7 @@ fn trial(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
     let pend = txn.pending(c)
     if pend.error != "" { return finish_open(o, 1, pend.error) }
     if pend.name != "" { return finish_open(o, 8, "recovery-needed: {pend.name} pending") }
-    load(mut o)
+    let _kernel = load_recovery(mut o)
     if o.error != "" { return finish_open(o, 1, o.error) }
     finish_open(o, 0, "")
 }
@@ -2395,12 +2445,12 @@ fn recover(opts: Opts, fp: failpoint.Fail, place: admission.Place) -> int {
         if journal.error != "" { return finish_open(o, 1, journal.error) }
     }
     // Even an idle or already committed root needs a complete generation.
-    load(mut o)
+    let kernel = load_recovery(mut o)
     if o.error != "" { return finish_open(o, 9, "rescue-ambiguous-generation ({o.error})") }
     let pend = txn.pending(c)
     if pend.error != "" { return finish_open(o, 9, pend.error) }
     let waiting = pend.name
-    if waiting == "" { return reconcile_kernel(o, c) }
+    if waiting == "" { return reconcile_kernel(o, c, kernel) }
     if text.contains(waiting, ",") {
         return finish_open(o, 9, "rescue-ambiguous-generation (transactions {waiting})")
     }
