@@ -20,7 +20,7 @@ fn expect(got: str, want: str, name: str) -> bool {
 }
 
 fn doc(trial: str, attempt: str, failed: str) -> str {
-    "paxage-client 1\nactive 0.6.0 {A}\ntrial {trial}\nattempt {attempt}\nfailed {failed}\n"
+    "paxage-client 1\nactive 1.6.0 {A}\ntrial {trial}\nattempt {attempt}\nfailed {failed}\n"
 }
 
 /// A digest by its letter: `-` is a file that is absent or not a plain root-owned program.
@@ -36,8 +36,8 @@ fn error_of(s: str) -> str { client.parse(s.bytes()).error }
 /// What is on the disk, letter by letter, and what the next recovery pass does about it.
 fn table() -> bool {
     var ok = true
-    let open = doc("0.6.1-1 {B}", "0", "-")
-    let begun = doc("0.6.1-1 {B}", "1", "-")
+    let open = doc("1.6.1-1 {B}", "0", "-")
+    let begun = doc("1.6.1-1 {B}", "1", "-")
     let idle = doc("-", "0", "-")
     // NAME, the record, bin/pxg, the recovery copy, the action.
     let cases = [
@@ -75,12 +75,12 @@ fn table() -> bool {
 /// Only the one spelling is read; a later version is told apart from damage.
 fn grammar() -> bool {
     var ok = true
-    let good = doc("0.6.1-1 {B}", "1", "0.5.9-1 {C} exit-1")
+    let good = doc("1.6.1-1 {B}", "1", "0.5.9-1 {C} exit-1")
     let cases = [
         ["whole", good, ""],
         ["idle", doc("-", "0", "-"), ""],
         ["empty", "", "client-record-absent"],
-        ["newer", "paxage-client 2\nactive 0.6.0 {A}\n", "client-record-version"],
+        ["newer", "paxage-client 2\nactive 1.6.0 {A}\n", "client-record-version"],
         ["newer-long", "paxage-client 10\n", "client-record-version"],
         ["version-zero", "paxage-client 0\n", "client-record-malformed"],
         ["version-padded", "paxage-client 01\n", "client-record-malformed"],
@@ -89,7 +89,7 @@ fn grammar() -> bool {
         ["other-file", "pax-target-lock 1\n", "client-record-malformed"],
         ["unended", text.strip_suffix(good, "\n") else "", "client-record-malformed"],
         ["trailing", good + "x\n", "client-record-malformed"],
-        ["cut", "paxage-client 1\nactive 0.6.0 {A}\n", "client-record-malformed"],
+        ["cut", "paxage-client 1\nactive 1.6.0 {A}\n", "client-record-malformed"],
         [
             "no-active",
             "paxage-client 1\nactive -\ntrial -\nattempt 0\nfailed -\n",
@@ -97,20 +97,20 @@ fn grammar() -> bool {
         ],
         [
             "order",
-            "paxage-client 1\ntrial -\nactive 0.6.0 {A}\nattempt 0\nfailed -\n",
+            "paxage-client 1\ntrial -\nactive 1.6.0 {A}\nattempt 0\nfailed -\n",
             "client-record-malformed",
         ],
-        ["two-spaces", doc("0.6.1-1  {B}", "0", "-"), "client-record-malformed"],
-        ["short-digest", doc("0.6.1-1 bbbb", "0", "-"), "client-record-malformed"],
-        ["upper-digest", doc("0.6.1-1 {text.upper(B)}", "0", "-"), "client-record-malformed"],
+        ["two-spaces", doc("1.6.1-1  {B}", "0", "-"), "client-record-malformed"],
+        ["short-digest", doc("1.6.1-1 bbbb", "0", "-"), "client-record-malformed"],
+        ["upper-digest", doc("1.6.1-1 {text.upper(B)}", "0", "-"), "client-record-malformed"],
         ["bad-version", doc("0.6/1 {B}", "0", "-"), "client-record-malformed"],
-        ["attempt-two", doc("0.6.1-1 {B}", "2", "-"), "client-record-malformed"],
+        ["attempt-two", doc("1.6.1-1 {B}", "2", "-"), "client-record-malformed"],
         ["attempt-without-trial", doc("-", "1", "-"), "client-record-malformed"],
-        ["trial-is-active", doc("0.6.1-1 {A}", "0", "-"), "client-record-malformed"],
+        ["trial-is-active", doc("1.6.1-1 {A}", "0", "-"), "client-record-malformed"],
         ["failed-is-active", doc("-", "0", "0.5.9-1 {A} exit-1"), "client-record-malformed"],
         [
             "failed-is-trial",
-            doc("0.6.1-1 {B}", "0", "0.6.1-1 {B} exit-1"),
+            doc("1.6.1-1 {B}", "0", "1.6.1-1 {B} exit-1"),
             "client-record-malformed",
         ],
         ["failed-without-reason", doc("-", "0", "0.5.9-1 {C}"), "client-record-malformed"],
@@ -150,26 +150,26 @@ fn file() -> bool {
 /// One whole replacement, step by step, each written record read back and judged.
 fn steps() -> bool {
     var ok = true
-    let first = client.adopted("0.6.0", A)
+    let first = client.adopted("1.6.0", A)
     if !expect(client.render(first), doc("-", "0", "-"), "CLIENT-step-adopted") { ok = false }
-    let open = client.opened(first, "0.6.1-1", B)
-    if !expect(client.render(open), doc("0.6.1-1 {B}", "0", "-"), "CLIENT-step-opened") {
+    let open = client.opened(first, "1.6.1-1", B)
+    if !expect(client.render(open), doc("1.6.1-1 {B}", "0", "-"), "CLIENT-step-opened") {
         ok = false
     }
     let begun = client.started(open)
-    if !expect(client.render(begun), doc("0.6.1-1 {B}", "1", "-"), "CLIENT-step-started") {
+    if !expect(client.render(begun), doc("1.6.1-1 {B}", "1", "-"), "CLIENT-step-started") {
         ok = false
     }
     let taken = client.render(client.accepted(begun))
     if !expect(
         taken,
-        "paxage-client 1\nactive 0.6.1-1 {B}\ntrial -\nattempt 0\nfailed -\n",
+        "paxage-client 1\nactive 1.6.1-1 {B}\ntrial -\nattempt 0\nfailed -\n",
         "CLIENT-step-accepted",
     ) {
         ok = false
     }
     let lost = client.rejected(begun, "exit-1")
-    if !expect(client.render(lost), doc("-", "0", "0.6.1-1 {B} exit-1"), "CLIENT-step-rejected") {
+    if !expect(client.render(lost), doc("-", "0", "1.6.1-1 {B} exit-1"), "CLIENT-step-rejected") {
         ok = false
     }
     if !expect(client.render(client.cleared(open)), doc("-", "0", "-"), "CLIENT-step-cleared") {
@@ -177,15 +177,15 @@ fn steps() -> bool {
     }
     // A failed client asked for again by name is tried again; another one leaves the failure on record.
     if !expect(
-        client.render(client.opened(lost, "0.6.1-1", B)),
-        doc("0.6.1-1 {B}", "0", "-"),
+        client.render(client.opened(lost, "1.6.1-1", B)),
+        doc("1.6.1-1 {B}", "0", "-"),
         "CLIENT-step-again",
     ) {
         ok = false
     }
     if !expect(
-        client.render(client.opened(lost, "0.6.2-1", C)),
-        doc("0.6.2-1 {C}", "0", "0.6.1-1 {B} exit-1"),
+        client.render(client.opened(lost, "1.6.2-1", C)),
+        doc("1.6.2-1 {C}", "0", "1.6.1-1 {B} exit-1"),
         "CLIENT-step-other",
     ) {
         ok = false
@@ -206,36 +206,36 @@ fn steps() -> bool {
 /// What status says and which copies are accounted for, for every answer of decide.
 fn words() -> bool {
     var ok = true
-    let first = client.adopted("0.6.0", A)
-    let open = client.opened(first, "0.6.1-1", B)
+    let first = client.adopted("1.6.0", A)
+    let open = client.opened(first, "1.6.1-1", B)
     let begun = client.started(open)
     for u in [
-        ("none", copy first, "client 0.6.0", "both"),
+        ("none", copy first, "client 1.6.0", "both"),
         (
             "none",
             client.rejected(begun, "exit-3"),
-            "client 0.6.0; 0.6.1-1 failed its trial: exit-3",
+            "client 1.6.0; 1.6.1-1 failed its trial: exit-3",
             "both",
         ),
         (
             "trial",
             copy open,
-            "client 0.6.0; 0.6.1-1 is on trial: exit, then retry, or restart",
+            "client 1.6.0; 1.6.1-1 is on trial: exit, then retry, or restart",
             "both",
         ),
         (
             "restore",
             copy begun,
-            "client 0.6.0; 0.6.1-1 did not finish its trial, and the next start puts 0.6.0 back",
+            "client 1.6.0; 1.6.1-1 did not finish its trial, and the next start puts 1.6.0 back",
             "both",
         ),
-        ("clear", copy open, "client 0.6.0; 0.6.1-1 was not put in place", "both"),
-        ("record-failed", copy begun, "client 0.6.0; 0.6.1-1 failed its trial", "both"),
-        ("accept", copy begun, "client 0.6.1-1", "both"),
+        ("clear", copy open, "client 1.6.0; 1.6.1-1 was not put in place", "both"),
+        ("record-failed", copy begun, "client 1.6.0; 1.6.1-1 failed its trial", "both"),
+        ("accept", copy begun, "client 1.6.1-1", "both"),
         (
             "repair",
             copy first,
-            "client 0.6.0; bin/pxg is missing or damaged, and the next start puts it back",
+            "client 1.6.0; bin/pxg is missing or damaged, and the next start puts it back",
             "recovery",
         ),
         (
