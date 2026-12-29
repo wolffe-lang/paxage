@@ -34,15 +34,46 @@ DEADLINE = '2026-11-10T00:00:00Z'
 # What the row site-determinism's bundle has always given. A change of any page's markup changes it, and the template
 # revision with it (docs/SITE.md).
 INVENTORY = '17ba12c6cc9be37e05aee2afc41bc10a8521bb428a8fcd278fbd48d7613a387f'
-# How often a peak that is too high is read at most. On Linux it hardly differs from one run to the next.
-READINGS = 10 if sys.platform == 'darwin' else 3
-# A small parent, so that nothing of this process is counted: the child's peak resident memory in KiB.
-PEAK = '''
-import resource, subprocess, sys
-code = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL).returncode
-print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // (1024 if sys.platform == 'darwin' else 1))
-sys.exit(code)
-'''
+
+
+# Observe the production page loop in a test-only copy of the source. Counts
+# come from inside `make`, in the region for the whole measurement or write.
+# They exclude RSS decisions by the OS and all unrelated parsing and survey
+# work. Account for the returned inventory rows but not the rendered bodies.
+PAGE_LOOP = '            join(mut t, made)'
+PAGE_RENDER = re.compile(r'^            let made = (?:copy region \{ )?version_pages\(input, s, g, i, to\)(?: \})?$', re.M)
+PAGE_CHARGE = """            let ledger_after = live_region_bytes()
+            var ledger_body = 0
+            var ledger_meta = 0
+            for r in made.rows {
+                ledger_body += r.size
+                ledger_meta += r.path.len + r.sha256.len + 16
+            }
+            eprint("site-memory-version {ledger_after - ledger_before} {ledger_meta} {ledger_body}")"""
+
+
+def bounded(args, mib, seconds):
+    cap = os.environ.get('PAXAGE_ROW_CAP')
+    return ['/bin/bash', cap, str(mib), str(seconds), '--', *args] if cap else args
+
+
+def ledger_probe(work, wolf):
+    source = work / 'src'
+    shutil.copytree(ROOT / 'src', source, ignore=shutil.ignore_patterns('.lu-cache'))
+    renderer = source / 'site_pages/site_pages.lu'
+    contents = renderer.read_text()
+    if len(PAGE_RENDER.findall(contents)) != 1 or contents.count(PAGE_LOOP) != 1:
+        raise RuntimeError('site-memory: version loop moved')
+    contents = PAGE_RENDER.sub(lambda m: '            let ledger_before = live_region_bytes()\n' + m[0], contents)
+    renderer.write_text(contents.replace(PAGE_LOOP, PAGE_LOOP + '\n' + PAGE_CHARGE))
+    binary = work / 'site-ledger-probe'
+    env = dict(os.environ)
+    env.setdefault('WOLF_STD', str(ROOT / '.wolf-bin/std'))
+    cmd = [str(wolf), 'build', '--deny-warnings', str(source / 'site_probe.lu'), '-o', str(binary)]
+    compiled = subprocess.run(bounded(cmd, 1024, 150), env=env, capture_output=True, text=True, timeout=165)
+    if compiled.returncode:
+        raise RuntimeError(f'site-memory: probe build exit={compiled.returncode}: {compiled.stderr[-2000:]}')
+    return binary
 
 
 def sha(data):
@@ -247,6 +278,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--probe', type=Path, default=ROOT / 'target/bin/site-probe')
     parser.add_argument('--work', type=Path, default=ROOT / 'target/site-pages')
+    parser.add_argument('--memory-wolf', type=Path, default=Path(os.environ.get('WOLF_BIN', ROOT / '.wolf-bin/wolf')),
+                        help='the pinned compiler used for the test-only memory probe')
     parser.add_argument('--row', help='run only one named row')
     parser.add_argument('--large', action='store_true', help='also render a site of more than 1 GiB; needs 3 GiB of disk')
     args = parser.parse_args()
@@ -714,24 +747,30 @@ def main():
                 for n in range(count)]
 
     def row_memory(row):
-        # Ten times the site, and less than twice the memory: a page is gone once it is written. Pages that are kept take seven
-        # times as much or more. One reading may be too high, on macOS above all, so the lowest is judged: of three for the
-        # small site, and of as many for the large one as it needs to come under the bound, up to READINGS.
-        peaks = []
-        for count in (3, 30):
-            place = work / f'{row}-{count}'
-            place.mkdir(mode=0o700)
-            bundle(place / 'bundle', wide_site(count, 'x'))
-            runs = []
-            while len(runs) < (READINGS if peaks else 3) and not (peaks and runs and min(runs) < 2 * min(peaks[0])):
-                p = subprocess.run([sys.executable, '-I', '-c', PEAK, str(probe), str(place / 'bundle'), str(place / 'out')],
-                                   capture_output=True, text=True, timeout=600)
-                runs.append(int(p.stdout) if p.returncode == 0 else -1)
-                shutil.rmtree(place / 'out', ignore_errors=True)
-            peaks.append(runs)
-            shutil.rmtree(place)
-        print(f'INFO {row} KiB {peaks}', flush=True)
-        check(min(peaks[0]) > 0 and 0 < min(peaks[1]) < 2 * min(peaks[0]), row, repr(peaks))
+        # Charge immediately before/after one version is measured or written;
+        # only its small row descriptions should survive for the inventory.
+        # Reserve room for ledger headers, copies and list growth, not bodies.
+        place = work / row
+        place.mkdir(mode=0o700)
+        ledger = ledger_probe(place, args.memory_wolf.resolve(strict=True))
+        small = place / 'wide-3'
+        bundle(small, wide_site(3, 'x'))
+        output = place / 'out'
+        env = {**os.environ, 'HOME': str(place), 'SHELL': '/bin/sh'}
+        p = subprocess.run(bounded([str(ledger), str(small), str(output)], 1024, 120), env=env,
+                           capture_output=True, text=True, timeout=135)
+        pattern = re.compile(r'site-memory-version (-?\d+) (\d+) (\d+)')
+        lines = [pattern.fullmatch(line) for line in p.stderr.splitlines()]
+        readings = [tuple(map(int, m.groups())) for m in lines if m]
+        good = p.returncode == 0 and len(lines) == len(readings) == 6
+        good = good and (output / 'site-inventory.json').is_file()
+        # The wire paths total more than 850 KiB per version. A retained body
+        # alone overwhelms its inventory rows, even before scratch is counted.
+        good = good and all(0 <= kept <= 16 * meta < body and body >= 230 * 3900
+                            for kept, meta, body in readings)
+        print(f'INFO {row} live-region-bytes (kept, inventory, emitted) {readings}', flush=True)
+        check(good, row, repr((p.returncode, p.stderr[-1200:])))
+        shutil.rmtree(place)
 
     def row_large(row):
         # There was a bound of 1 GiB on the whole tree.

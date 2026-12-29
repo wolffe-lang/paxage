@@ -1236,7 +1236,9 @@ def site_parts(name):
     check(p.returncode == 0 and len(pages.first_table(out / 'packages/index.html')) == 253 and parts(out) == {}, f'{name}-plain-list', ct.describe(p))
 
 
+# These are additional RSS budgets for the full indexed publisher, not page-lifetime ratios.
 SHOWN, CHECKED = 36864, 8192  # KiB that 2,700 more versions may take, to show them and to check them
+SITE_RSS_READINGS = 10 if sys.platform == 'darwin' else 3
 
 
 @row('index-site-many')
@@ -1246,9 +1248,9 @@ def site_many(name):
 
     def lowest(floor, bound, args):
         """The result, and every peak in KiB. The lowest is judged: of three for the few versions, which have no `floor`, and for the many
-        of as many as it takes to come within `bound` of the floor, up to READINGS. macOS reports too much at times."""
+        of as many as it takes to come within `bound` of the floor, up to SITE_RSS_READINGS. macOS reports too much at times."""
         got = []
-        while len(got) < (pages.READINGS if floor else 3) and not (floor and got and min(got) - floor < bound):
+        while len(got) < (SITE_RSS_READINGS if floor else 3) and not (floor and got and min(got) - floor < bound):
             shutil.rmtree(out, ignore_errors=True)
             shutil.rmtree(work / 'verify', ignore_errors=True)
             (work / 'verify').mkdir()
