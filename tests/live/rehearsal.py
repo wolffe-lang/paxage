@@ -15,17 +15,20 @@ package `pxg` on the public site, and molt. The site is asked first; while somet
 network fails later, it exits 75, which is no verdict. All requests are GET.
 
     image     both copies are there, equal, root's, 0755, with one link; the anchor; one maintenance entry, not the default
-    before    an ordinary start of a system without packages ends at login
-    up        enrolled, install pxg, on trial, exit, retry: accepted; then another package
+    first     a machine that never recorded a package: an ordinary start ends at login, `status` at the maintenance prompt
+              says what is missing, `init` sets packages up, and the next start makes both copies the accepted client
+    before    the ordinary start after that has nothing to say
+    up        install pxg, on trial, exit, retry: accepted; then another package
     quiet     the next ordinary start has nothing to say
     floor     a client from before the trial is refused by name, and nothing changes
     back      to the image's own release by name, tried by an ordinary start
     again     upgrade pxg, tried by an ordinary start
 
 Every step reads the console and then the stopped disk; the disk decides. --ahead takes a named later version instead of
-the newest. --stand-in tries this program itself before there is such an image or a second release: a test certificate
-and generation 0 of a test repository are put into the copy, and that repository is all the network there is. Both copies of this
-tree's client and a maintenance entry are put there only when the image has not its own. Each thing put there has a line PLANTED,
+the newest. --stand-in tries this program itself before there is such an image or a second release. `first` is the same
+there: `init` takes PAX's own anchor and asks no repository. For the rest a new copy gets a test certificate
+and generation 0 of a test repository, and that repository is all the network there is. Both copies of this
+tree's client, their lines in the installer's manifest and a maintenance entry are put there only when the image has not its own. Each thing put there has a line PLANTED,
 each kept one a line KEPT, and what the image had before has lines AS-SHIPPED. It says STAND-IN on every row, and it proves nothing about an image.
 """
 import argparse
@@ -57,6 +60,7 @@ IDLE, ENTERED, LOGIN = (S[n] for n in ('IDLE', 'ENTERED', 'LOGIN'))
 SiteUnusable = P['SiteUnusable']
 PIN, ANCHOR, INIT, NET = (P[n] for n in ('PIN', 'ANCHOR', 'INIT', 'NET'))
 WORD, CA, MENU = 'pax.maintenance=pxg', 'etc/ssl/certs/ca-roots.der', '/boot/limine/limine.conf'
+MANIFEST = 'etc/pax-install/manifest'
 TOO_OLD, OTHER = '0.5.0-1', 'molt'
 ESP = bytes.fromhex('28732ac11ff8d211ba4b00a0c93ec93b')
 MIB = 12288
@@ -181,7 +185,7 @@ def chosen(client, files, other, ahead):
     lost += [] if other else [OTHER]
     if lost:
         raise SiteUnusable(f'the public list has no {", no ".join(lost)}')
-    return SimpleNamespace(own=own, new=new, other=OTHER, files=files, enroll=True, floor=True)
+    return SimpleNamespace(own=own, new=new, other=OTHER, files=files, floor=True)
 
 
 def private(o, ct, release):
@@ -192,7 +196,7 @@ def private(o, ct, release):
     new = clients.package(ct, 'new')
     paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, FX['PAPER'])})
     made = S['plain'](ct, o.out / 'site', [paper, own, new])
-    return SimpleNamespace(own=f'{release}-1', new=S['MADE']['new'][0] + '-1', other='paper', enroll=False, floor=False, made=made,
+    return SimpleNamespace(own=f'{release}-1', new=S['MADE']['new'][0] + '-1', other='paper', floor=False, made=made,
                            files={f'{release}-1': sha(ct.BIN.read_bytes()), S['MADE']['new'][0] + '-1': clients.digest('new')})
 
 
@@ -326,6 +330,7 @@ class Installed(S['System']):
         self.copied()
 
     def copied(self):
+        self.planted = False
         run('cp', '--sparse=always', self.o.disk, self.img)
         self.esp, self.at = partitions(self.img)
         cut_out(self.img, self.at, self.part)
@@ -434,7 +439,7 @@ class Installed(S['System']):
     def ask(self, con, row, line, code, *words, absent=()):
         at = con.cursor
         ok = super().ask(con, row, line, code, *words, absent=absent)
-        if not ok and self.server is None and NET.search(G['normalized'](con.seen[at:con.cursor])):
+        if not ok and not self.o.stand_in and NET.search(G['normalized'](con.seen[at:con.cursor])):
             raise SiteUnusable(f'the network failed during {line!r}, so the row before this one is no verdict')
         return ok
 
@@ -462,7 +467,11 @@ class Installed(S['System']):
     def paired(self, own):
         """Whether the image brings the release the test repository has, in both places."""
         both = [read(self.part, p) for p in (CLIENT, RECOVERY)]
-        said = subprocess.run([self.top / 'client', 'version'], capture_output=True, text=True, timeout=60).stdout.split() if both[0] else []
+        asked = self.top / 'asked'
+        asked.write_bytes(both[0])
+        asked.chmod(0o755)
+        said = subprocess.run([asked, 'version'], capture_output=True, text=True, timeout=60).stdout.split() if both[0] else []
+        asked.unlink()
         return bool(both[0]) and both[0] == both[1] and said[1:2] == [own.removesuffix('-1')]
 
     def close(self):
@@ -472,30 +481,51 @@ class Installed(S['System']):
             shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
 
 
-def stand_in(s, o, ct, site):
-    """What the image would bring, and a test repository in the place of the public one."""
-    ca = H['TLS']['Authority'](H['TLS']['openssl_binary']()[0], o.out / 'ca', 'private-test')
-    shutil.copytree(site.made.repo, s.top / 'www/pax')
-    s.server, s.port = H['TLS']['serve'](s.top / 'www', *ca.leaf('test', ['DNS:pkg.lupp.us']))
-    tree = s.top / 'tree'
-    (tree / 'etc').mkdir(parents=True)
-    H['prepare'](tree, o, SimpleNamespace(pinned=None), 'install', ca, site.made.trust)
-    if s.paired(site.own):
-        print(f'KEPT {s.tag}: the image\'s own client and recovery copy', flush=True)
-    else:
-        for p in (CLIENT, RECOVERY):
-            (tree / p).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ct.BIN, tree / p)
-            (tree / p).chmod(0o755)
+def planted(s, tree):
     plant(s.part, tree)
     for p in sorted(tree.rglob('*')):
         if p.is_file():
             print(f'PLANTED {s.tag}: /{p.relative_to(tree)}', flush=True)
     shutil.rmtree(tree)
+
+
+def listed_as(text, client):
+    """The installer's manifest with both copies as this client: what it says when the image brought them."""
+    for path in (CLIENT, RECOVERY):
+        text, n = re.subn(rf'(?m)^(f 0755 0 0) \d+ [0-9a-f]{{64}} /{re.escape(path)}$', rf'\1 {len(client)} {sha(client)} /{path}', text)
+        need(n == 1, f'the installer\'s manifest has {n} lines for /{path}')
+    return text
+
+
+def brought(s, ct, own):
+    """What the image would bring."""
+    if s.paired(own):
+        print(f'KEPT {s.tag}: the image\'s own client and recovery copy', flush=True)
+    else:
+        tree = s.top / 'tree'
+        for p in (CLIENT, RECOVERY):
+            (tree / p).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ct.BIN, tree / p)
+            (tree / p).chmod(0o755)
+        (tree / MANIFEST).parent.mkdir(parents=True)
+        (tree / MANIFEST).write_text(listed_as(read(s.part, MANIFEST).decode(), ct.BIN.read_bytes()))
+        planted(s, tree)
     if any(WORD in words for _, words in entries(s.menu())):
         print(f'KEPT {s.tag}: the image\'s own maintenance entry', flush=True)
     else:
         s.entry()
+
+
+def repository(s, o, site):
+    """A test repository in the place of the public one, trusted at generation 0."""
+    if not s.server:
+        s.ca = H['TLS']['Authority'](H['TLS']['openssl_binary']()[0], o.out / 'ca', 'private-test')
+        shutil.copytree(site.made.repo, s.top / 'www/pax')
+        s.server, s.port = H['TLS']['serve'](s.top / 'www', *s.ca.leaf('test', ['DNS:pkg.lupp.us']))
+    tree = s.top / 'tree'
+    (tree / 'etc').mkdir(parents=True)
+    H['prepare'](tree, o, SimpleNamespace(pinned=None), 'install', s.ca, site.made.trust)
+    planted(s, tree)
 
 
 # ------------------------------------------------------------------ the rows
@@ -508,6 +538,23 @@ def passed(new):
     return f'client: {new} passed its trial and is the recovery copy too'
 
 
+def first(s, release, client):
+    """The machine as its owner has it: a client, and never a package."""
+    s.says('first-start', s.ordinary(), LOGIN)
+
+    def session(con):
+        s.enter(con)
+        s.ask(con, 'first-status', 'status', 1, 'paxage: pending-unreadable var/lib/paxage/transactions (absent: var/lib/paxage)')
+        if not s.ask(con, 'first-init', INIT, 0, 'init ok'):
+            raise ValueError('not enrolled, so nothing more can be asked')
+        s.ask(con, 'first-state', 'status', 0, 'generation 0 (privileged)', absent=['client', 'installed'])
+        s.ask(con, 'first-verify', 'verify', 0, 'verify ok')
+    s.start(session)
+    s.holds('first-init', client, client)
+    s.says('first-next', s.ordinary(), IDLE, ENTERED, LOGIN)
+    s.holds('first-next', client, client, f'active {release} {client}', 'trial -', 'attempt 0', 'failed -', left=False)
+
+
 def rehearse(s, site, release):
     new, own = site.new, site.own
 
@@ -516,12 +563,10 @@ def rehearse(s, site, release):
 
     def done(v):
         return f'active {v} {label(v)}', 'trial -', 'attempt 0', 'failed -'
-    s.says('before', s.ordinary(), *([LOGIN] if site.enroll else [IDLE, ENTERED, LOGIN]))
+    s.says('before', s.ordinary(), IDLE, ENTERED, LOGIN)
 
     def up(con):
         s.enter(con)
-        if site.enroll and not s.ask(con, 'enroll', INIT, 0, 'init ok'):
-            raise ValueError('not enrolled, so nothing more can be asked')
         if not s.ask(con, 'up', 'install pxg', 0, 'install ok generation=1', waiting(new, release)):
             raise ValueError('the new client was not put in place')
         s.ask(con, 'up-on-trial', 'status', 1, f'client {release}; {new} is on trial: exit, then retry, or restart')
@@ -572,7 +617,7 @@ def go(o, s):
         said = subprocess.run([ct.BIN, 'version'], capture_output=True, text=True, timeout=60).stdout.split()
         site = private(o, ct, said[1])
         s.shipped()
-        stand_in(s, o, ct, site)
+        brought(s, ct, site.own)
     s.image()
     o.roots = read(s.part, CA)
     client = s.ready()
@@ -580,7 +625,18 @@ def go(o, s):
         site = public(o, client)
     print(f'VERSIONS {s.tag} image={client.release} own={site.own} new={site.new}', flush=True)
     # The image's build and the package's build of one release need not have the same bytes.
-    s.names.update({client.digest: 'image', site.files[site.own]: 'own', site.files[site.new]: 'new'})
+    s.names[client.digest] = 'image'
+    first(s, client.release, 'image')
+
+    def fresh():
+        s.copied()
+        if o.stand_in:
+            brought(s, ct, site.own)
+            repository(s, o, site)
+        s.ready()
+    if o.stand_in:
+        fresh()
+    s.names.update({site.files[site.own]: 'own', site.files[site.new]: 'new'})
     rehearse(s, site, client.release)
 
 
