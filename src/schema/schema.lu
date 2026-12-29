@@ -211,11 +211,17 @@ fn repeated(keys: List[PathKey], at: int) -> bool {
 }
 
 struct FileOwner { mode: int, owner: int, group: int }
+
 struct RawFile { kind: str, owns: FileOwner }
+
 struct Target { wire: int, clash: bool }
 
 fn file_owner(d: literal.Data, n: int) -> FileOwner {
-    FileOwner { mode: integer(d, n, "mode"), owner: integer(d, n, "owner"), group: integer(d, n, "group") }
+    FileOwner {
+        mode: integer(d, n, "mode"),
+        owner: integer(d, n, "owner"),
+        group: integer(d, n, "group"),
+    }
 }
 
 fn same_owner(a: FileOwner, b: FileOwner) -> bool {
@@ -261,7 +267,9 @@ fn config_files(d: literal.Data, configs: int, keys: List[PathKey], by_path: Lis
         let v = d.nodes[cs[i]].text
         if !text.starts_with(v, "etc/") || repeated(sorted, rank[i]) { return "bad-config" }
         let at = lower(keys, v)
-        if at >= keys.len || !same_path(keys[at].path, v) || by_path[at].wire < 0 { return "bad-config" }
+        if at >= keys.len || !same_path(keys[at].path, v) || by_path[at].wire < 0 {
+            return "bad-config"
+        }
     }
     ""
 }

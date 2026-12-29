@@ -1001,7 +1001,8 @@ fn installed_bytes(c: Ctx, generation: int, p: db.Installed) -> List[byte] {
 pub fn installed_manifest(c: Ctx, generation: int, p: db.Installed) -> literal.Data {
     let bytes = installed_bytes(c, generation, p)
     var d = literal.parse(bytes)
-    if d.error != "" || schema.manifest(d, 0) != "" ||
+    if d.error != "" ||
+        schema.manifest(d, 0) != "" ||
         sha2.to_hex(sha2.sum256(bytes)) != p.manifest ||
         schema.string(d, 0, "name") != p.name ||
         schema.string(d, 0, "version") != p.version ||

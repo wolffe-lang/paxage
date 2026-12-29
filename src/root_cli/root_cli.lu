@@ -441,7 +441,12 @@ fn recovery_policy(d: literal.Data, name: str) -> str {
     }
     for r in literal.children(d, literal.field(d, 0, "files")) {
         let path = schema.string(d, r, "path")
-        if !gate.allowed(path, schema.string(d, r, "type"), schema.integer(d, r, "mode"), schema.string(d, r, "target")) {
+        if !gate.allowed(
+            path,
+            schema.string(d, r, "type"),
+            schema.integer(d, r, "mode"),
+            schema.string(d, r, "target"),
+        ) {
             return "live-root-policy {path}"
         }
     }
@@ -472,7 +477,8 @@ fn load_recovery(mut o: Open) -> RecoveryKernel {
                 kernel.reason = copy p.reason
                 let leaf = "usr/lib/pax/kernel/{p.version}/pax"
                 for r in literal.children(d, literal.field(d, 0, "files")) {
-                    if schema.string(d, r, "type") == "file" && schema.string(d, r, "path") == leaf {
+                    if schema.string(d, r, "type") == "file" &&
+                        schema.string(d, r, "path") == leaf {
                         kernel.sha256 = copy schema.string(d, r, "sha256")
                     }
                 }
@@ -2217,7 +2223,14 @@ fn reconcile_kernel(o: Open, c: txn.Ctx, kernel: RecoveryKernel) -> int {
     var record = ""
     if present { record = fs_read_text(state_path) else |_| { "" } }
     let attempts = fs_exists(walk.absolute(c.root, "var/lib/pax-boot/attempts"))
-    var d = gate.reconcile(kernel.version, kernel.sha256, measured_kernel(c), record, present, attempts)
+    var d = gate.reconcile(
+        kernel.version,
+        kernel.sha256,
+        measured_kernel(c),
+        record,
+        present,
+        attempts,
+    )
     if d.action == "none" {
         print("rescue: nothing to do")
         return rescued(o, c)
@@ -2276,7 +2289,9 @@ fn reconcile_kernel(o: Open, c: txn.Ctx, kernel: RecoveryKernel) -> int {
     let old_pkgs = txn.installed(c, o.g)
     var news = List[txn.Pkg]()
     for p in old_pkgs {
-        if p.name == "" { return finish_open(o, 9, "rescue-ambiguous-generation (database-invalid manifest)") }
+        if p.name == "" {
+            return finish_open(o, 9, "rescue-ambiguous-generation (database-invalid manifest)")
+        }
         if p.name == "pax-kernel" { (mut news).push(copy back) } else { (mut news).push(copy p) }
     }
     let plan = txn.plan(c, o.g, old_pkgs, news, List[str]())
