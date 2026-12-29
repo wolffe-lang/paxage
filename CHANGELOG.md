@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 — 2026-12-29
+
+- Experimental preview: a faster 0.6.0. No command, exit code, message, limit or file format changes.
+- What to do: on Linux and macOS, use this version in place of 0.6.0. On an installed PAX there is nothing to do yet: it needs an image whose client can replace itself, and such an image can then take this version with `install pxg`.
+- Packages with many files are checked at once. The time grew with the square of the number of files: the check of a manifest with 1,597 files took 9.5 seconds and now takes 4 milliseconds (#79). `install`, `upgrade`, `verify`, `rescue` and the publishing commands all make this check. What is accepted, what is refused and the words of each refusal are the same.
+- `rescue`, which PAX runs at every start once packages are set up, no longer keeps the file list of every installed package in memory. With 254 packages of 200 files each it took 5.7 seconds and 573 MiB, and now takes 0.3 seconds and 18 MiB. The trial of a new client reads the same lists.
+
 ## 0.6.0 — 2026-12-29
 
 - Experimental preview: the first release whose client can replace itself on a running PAX, from the package `pxg` of `https://pkg.lupp.us/pax/`, with a trial and a way back. It needs a PAX image that has the client's recovery copy and a maintenance entry in its boot menu. An older client cannot go to this one by `upgrade`: it only stores the package. No change to the package format.
