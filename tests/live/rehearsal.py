@@ -23,10 +23,10 @@ network fails later, it exits 75, which is no verdict. All requests are GET.
     again     upgrade pxg, tried by an ordinary start
 
 Every step reads the console and then the stopped disk; the disk decides. --ahead takes a named later version instead of
-the newest. --stand-in tries this program itself before there is such an image or a second release: the client of this
-tree, both copies, a maintenance entry, a test certificate and generation 0 of a test repository are put into the copy,
-and that repository is all the network there is. Each thing put there has a line PLANTED, and what the image had before has lines
-AS-SHIPPED. It says STAND-IN on every row, and it proves nothing about an image.
+the newest. --stand-in tries this program itself before there is such an image or a second release: a test certificate
+and generation 0 of a test repository are put into the copy, and that repository is all the network there is. Both copies of this
+tree's client and a maintenance entry are put there only when the image has not its own. Each thing put there has a line PLANTED,
+each kept one a line KEPT, and what the image had before has lines AS-SHIPPED. It says STAND-IN on every row, and it proves nothing about an image.
 """
 import argparse
 from contextlib import contextmanager
@@ -141,10 +141,12 @@ def entries(text):
 
 
 def with_maintenance(text):
-    """The menu with one entry more, last: the first one again, in maintenance."""
+    """The menu with one entry more, last: the first one again, in maintenance, in the words of PAX's own installer."""
     first = re.search(r'^/.*\n(?:[ \t]+.*\n?)+', text, re.M)[0].rstrip('\n')
     rest = re.sub(r'(?m)^(\s*cmdline:.*)$', rf'\1 {WORD}', first.split('\n', 1)[1])
-    return text.rstrip('\n') + '\n\n/PAX maintenance\n' + rest + '\n'
+    if 'default_entry:' not in text:
+        text = re.sub(r'(?m)^(timeout: .*)$', r'\1\ndefault_entry: 1', text, count=1)
+    return text.rstrip('\n') + '\n\n/PAX package maintenance\n' + rest + '\n'
 
 
 # ------------------------------------------------------------------ the repository
@@ -196,16 +198,59 @@ def private(o, ct, release):
 
 # ------------------------------------------------------------------ the machine
 
-def press(con, *names):
-    """A person's keys, through QEMU's monitor."""
-    for name in names:
-        s = socket.socket(socket.AF_UNIX)
-        s.connect(str(con.mon))
-        s.settimeout(5)
-        s.recv(4096)
-        s.sendall(f'sendkey {name}\n'.encode())
-        s.recv(4096)
-        s.close()
+KEYS = {'down': b'\x1b[B', 'ret': b'\r'}
+
+
+def press(con, name, line=True):
+    """One key of a person's: on the serial line, or on the keyboard through QEMU's monitor."""
+    if line:
+        os.write(con.wfd, KEYS[name])
+        return
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(str(con.mon))
+    said = b''
+    # Closed too early, the connection takes the command with it.
+    for ask in (b'', f'sendkey {name}\n'.encode()):
+        s.sendall(ask)
+        said = b''
+        while not re.search(rb'(^|\n)\(qemu\) \Z', said):
+            said += s.recv(4096)
+    s.close()
+
+
+def selected(seen):
+    """The title the boot menu shows in reverse: the last one drawn. BIOS reverses it, UEFI writes black on white."""
+    out, now, on = '', '', False
+    for m in re.finditer(rb'\x1b\[([0-9;?=<>]*)([A-Za-z])|([^\x1b])', seen):
+        if m[3]:
+            now += m[3].decode('latin-1') if on else ''
+        elif m[2] == b'm':
+            words = m[1].split(b';')
+            was, on = on, (on or b'7' in words or b'47' in words) and not {b'', b'0', b'27', b'40'} & set(words)
+            if was and not on and now.strip():
+                out = now.strip()
+            now = now if on else ''
+    return out
+
+
+def choose(con, title):
+    """Select the entry and start it. Enter comes only once the menu shows that title selected. The first key that arrives stops
+    the menu's countdown; the serial line is tried first, then the keyboard."""
+    was, line, moved = selected(con.seen), True, False
+    for _ in range(12):
+        if was == title:
+            press(con, 'ret', line)
+            return 'the serial line' if line else 'the keyboard'
+        press(con, 'down', line)
+        end = time.monotonic() + 1.2
+        while selected(con.seen) == was and time.monotonic() < end:
+            con.pump(0.05)
+        now = selected(con.seen)
+        if now == was and not moved:
+            line = not line
+        moved, was = moved or now != was, now
+    raise ValueError(f'the menu took no key: {was!r} stayed selected, wanted {title!r}')
 
 
 @contextmanager
@@ -276,7 +321,7 @@ class Installed(S['System']):
         self.tag, self.patience, self.waited, self.server = f'{"STAND-IN " if o.stand_in else ""}{o.leg}', 300, None, None
         self.top, self.password, self.names = o.out / 'guest', secrets.token_hex(16), {}
         self.k = SimpleNamespace(clients=SimpleNamespace(name=self.name, names=self.names))
-        self.img, self.part = self.top / 'disk.img', self.top / 'root.part'
+        self.img, self.part, self.planted = self.top / 'disk.img', self.top / 'root.part', False
         self.top.mkdir()
         self.copied()
 
@@ -349,7 +394,7 @@ class Installed(S['System']):
         out = self.top / f'start-{self.n}'
         out.mkdir()
         listed = entries(self.menu())
-        if self.o.stand_in and not any(WORD in words for _, words in listed):
+        if self.planted and not any(WORD in words for _, words in listed):
             print(f'MENU {self.tag}: the system took the planted entry away before start-{self.n}', flush=True)
             self.entry()
             listed = entries(self.menu())
@@ -360,7 +405,8 @@ class Installed(S['System']):
             if maintenance:
                 at = next(i for i, (_, words) in enumerate(listed) if WORD in words)
                 need(shown(con, listed[at][0], 180), 'the menu never showed the maintenance entry')
-                press(con, *['down'] * at, 'ret')
+                how = choose(con, listed[at][0])
+                print(f'MENU {self.tag} start-{self.n}: {listed[at][0]!r} selected and started by {how}', flush=True)
             answer = session(con)
         finally:
             con.quit()
@@ -379,6 +425,12 @@ class Installed(S['System']):
                 print(f'NETWORK start-{self.n}: {c["sni"] or c["to"]} {c["bytes_in"]} bytes in', flush=True)
         return answer, text
 
+    def enter(self, con):
+        found = con.wait('Maintenance root password: |' + G['LOGIN'] + '|' + G['RESCUE'], self.patience)
+        need(found and found[0].startswith(b'Maintenance'), f'no question for the maintenance password, but {found and found[0]}')
+        con.type(self.password)
+        need(con.wait(G['MAINT'], 60), 'authentication did not open maintenance')
+
     def ask(self, con, row, line, code, *words, absent=()):
         at = con.cursor
         ok = super().ask(con, row, line, code, *words, absent=absent)
@@ -394,6 +446,7 @@ class Installed(S['System']):
         """One menu entry more, on the boot partition of the copy."""
         (self.top / 'menu').write_text(with_maintenance(self.menu()))
         run('mcopy', '-o', '-i', f'{self.img}@@{self.esp[0]}', self.top / 'menu', '::' + MENU)
+        self.planted = True
         print(f'PLANTED {self.tag}: a maintenance entry, last in the boot menu', flush=True)
 
     def shipped(self):
@@ -405,6 +458,12 @@ class Installed(S['System']):
         said = subprocess.run([program, 'version'], capture_output=True, text=True, timeout=60).stdout.strip() if both[0] else 'no client'
         print(f'AS-SHIPPED {self.tag}: {said}; recovery copy {"absent" if not both[1] else "equal" if both[0] == both[1] else "another program"}', flush=True)
         print(f'AS-SHIPPED {self.tag}: menu {entries(self.menu())}', flush=True)
+
+    def paired(self, own):
+        """Whether the image brings the release the test repository has, in both places."""
+        both = [read(self.part, p) for p in (CLIENT, RECOVERY)]
+        said = subprocess.run([self.top / 'client', 'version'], capture_output=True, text=True, timeout=60).stdout.split() if both[0] else []
+        return bool(both[0]) and both[0] == both[1] and said[1:2] == [own.removesuffix('-1')]
 
     def close(self):
         if self.server:
@@ -421,16 +480,21 @@ def stand_in(s, o, ct, site):
     tree = s.top / 'tree'
     (tree / 'etc').mkdir(parents=True)
     H['prepare'](tree, o, SimpleNamespace(pinned=None), 'install', ca, site.made.trust)
-    for p in (CLIENT, RECOVERY):
-        (tree / p).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ct.BIN, tree / p)
-        (tree / p).chmod(0o755)
+    if s.paired(site.own):
+        print(f'KEPT {s.tag}: the image\'s own client and recovery copy', flush=True)
+    else:
+        for p in (CLIENT, RECOVERY):
+            (tree / p).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ct.BIN, tree / p)
+            (tree / p).chmod(0o755)
     plant(s.part, tree)
     for p in sorted(tree.rglob('*')):
         if p.is_file():
             print(f'PLANTED {s.tag}: /{p.relative_to(tree)}', flush=True)
     shutil.rmtree(tree)
-    if not any(WORD in words for _, words in entries(s.menu())):
+    if any(WORD in words for _, words in entries(s.menu())):
+        print(f'KEPT {s.tag}: the image\'s own maintenance entry', flush=True)
+    else:
         s.entry()
 
 
