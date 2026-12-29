@@ -20,7 +20,7 @@ const OLD: str = "#!/bin/sh\necho the old client\n"
 
 const GOOD: str = "#!/bin/sh\nexport -p > \"$0.env\"\nprintf '%s\\n' \"$@\" > \"$0.args\"\nread line\nprintf '%s' \"$line\" > \"$0.input\"\nexit 0\n"
 
-const MENDED: str = "client: bin/pxg was missing or damaged; 0.6.0 is back from the recovery copy"
+const MENDED: str = "client: bin/pxg was missing or damaged; 1.6.0 is back from the recovery copy"
 
 fn sha(s: str) -> str { sha2.to_hex(sha2.sum256(s.bytes())) }
 
@@ -46,10 +46,10 @@ fn root(top: str, name: str, client: str, recovery: str, rec: client_record.Reco
     r
 }
 
-fn accepted() -> client_record.Record { client_record.adopted("0.6.0", sha(OLD)) }
+fn accepted() -> client_record.Record { client_record.adopted("1.6.0", sha(OLD)) }
 
 fn open(body: str) -> client_record.Record {
-    client_record.opened(accepted(), "0.6.1-1", sha(body))
+    client_record.opened(accepted(), "1.6.1-1", sha(body))
 }
 
 fn armed(point: str) -> failpoint.Fail { failpoint.parse("{point}:eio", "") }
@@ -79,7 +79,7 @@ fn left(r: walk.Root) -> bool {
 /// One start: what the recovery copy says, over both halves.
 fn pass(r: walk.Root, me: swap.Owner, fp: failpoint.Fail, limit: int) -> str {
     var h = start.helper()
-    let next = client_trial.before(r, fp, me, "0.6.0", true)
+    let next = client_trial.before(r, fp, me, "1.6.0", true)
     if !next.trial {
         start.dismiss(mut h)
         return next.line
@@ -104,7 +104,7 @@ fn main() -> int {
     var said = pass(r, me, none, 20000)
     if !row(
         picture(r, me, GOOD) == "new new none" &&
-            said == "client: 0.6.1-1 passed its trial and is the recovery copy too",
+            said == "client: 1.6.1-1 passed its trial and is the recovery copy too",
         "TRIAL-passes",
         said,
     ) {
@@ -112,7 +112,7 @@ fn main() -> int {
     }
     let rec = swap.read(r, me)
     if !row(
-        rec.active == "0.6.1-1" && rec.trial == "" && rec.failed == "",
+        rec.active == "1.6.1-1" && rec.trial == "" && rec.failed == "",
         "TRIAL-passes-record",
         client_record.render(rec),
     ) {
@@ -156,7 +156,7 @@ fn main() -> int {
         let written = swap.read(r, me)
         if !row(
             picture(r, me, u[1]) == "old old none" &&
-                written.failed == "0.6.1-1" &&
+                written.failed == "1.6.1-1" &&
                 written.reason == u[0] &&
                 !left(r) &&
                 (u[0] != "time" || took < 8000),
@@ -166,7 +166,7 @@ fn main() -> int {
             ok = false
         }
         if !row(
-            said == "client: 0.6.1-1 failed its trial ({u[0]}); 0.6.0 is back",
+            said == "client: 1.6.1-1 failed its trial ({u[0]}); 1.6.0 is back",
             "TRIAL-fails-{u[0]}-said",
             said,
         ) {
@@ -181,14 +181,14 @@ fn main() -> int {
     let states = [
         ("none", OLD, OLD, accepted(), "old old none", ""),
         ("failed-before", OLD, OLD, failed, "old old none", ""),
-        ("clear", OLD, OLD, open(GOOD), "old old none", "client: 0.6.1-1 was not put in place"),
+        ("clear", OLD, OLD, open(GOOD), "old old none", "client: 1.6.1-1 was not put in place"),
         (
             "restore",
             GOOD,
             OLD,
             copy begun,
             "old old none",
-            "client: 0.6.1-1 failed its trial (no-result); 0.6.0 is back",
+            "client: 1.6.1-1 failed its trial (no-result); 1.6.0 is back",
         ),
         (
             "record-failed",
@@ -196,9 +196,9 @@ fn main() -> int {
             OLD,
             copy begun,
             "old old none",
-            "client: 0.6.1-1 failed its trial (no-result)",
+            "client: 1.6.1-1 failed its trial (no-result)",
         ),
-        ("accept", GOOD, GOOD, copy begun, "new new none", "client: 0.6.1-1 passed its trial"),
+        ("accept", GOOD, GOOD, copy begun, "new new none", "client: 1.6.1-1 passed its trial"),
         ("adopt", GOOD, GOOD, accepted(), "new new none", ""),
         ("unpaired", OLD, GOOD, accepted(), "old new unpaired", "warning: client-unpaired"),
         (
@@ -217,7 +217,7 @@ fn main() -> int {
     for s in states {
         let (name, client, recovery, before, want, line) = s
         r = root(top, "state-{name}", client, recovery, before)
-        let next = client_trial.before(r, none, me, "0.6.0", true)
+        let next = client_trial.before(r, none, me, "1.6.0", true)
         if !row(
             !next.trial &&
                 picture(r, me, GOOD) == want &&
@@ -232,7 +232,7 @@ fn main() -> int {
     // Repaired whatever stands there, but never over a directory, and the trial that was open is closed with the right word.
     r = root(top, "mode", OLD, OLD, accepted())
     fs_set_mode("{r.path}/bin/pxg", 420) else |_| {}
-    var said_of = client_trial.before(r, none, me, "0.6.0", true).line
+    var said_of = client_trial.before(r, none, me, "1.6.0", true).line
     if !row(
         said_of == MENDED && picture(r, me, GOOD) == "old old none",
         "TRIAL-mend-mode",
@@ -243,7 +243,7 @@ fn main() -> int {
     walk.close_root(r)
     r = root(top, "linked", "", OLD, accepted())
     fs_symlink("../usr/lib/pax-recovery/pxg", "{r.path}/bin/pxg") else |_| {}
-    said_of = client_trial.before(r, none, me, "0.6.0", true).line
+    said_of = client_trial.before(r, none, me, "1.6.0", true).line
     if !row(
         said_of == MENDED && picture(r, me, GOOD) == "old old none",
         "TRIAL-mend-link",
@@ -254,7 +254,7 @@ fn main() -> int {
     walk.close_root(r)
     r = root(top, "directory", "", OLD, accepted())
     fs_create_dir_all("{r.path}/bin/pxg") else |_| {}
-    said_of = client_trial.before(r, none, me, "0.6.0", true).line
+    said_of = client_trial.before(r, none, me, "1.6.0", true).line
     if !row(
         text.starts_with(said_of, "warning: client-not-back") &&
             picture(r, me, GOOD) == "other old repair",
@@ -264,14 +264,14 @@ fn main() -> int {
         ok = false
     }
     walk.close_root(r)
-    for u in [("placed", open(GOOD), ""), ("tried", copy begun, "0.6.1-1 no-result")] {
+    for u in [("placed", open(GOOD), ""), ("tried", copy begun, "1.6.1-1 no-result")] {
         let (name, before, want) = u
         r = root(top, "mend-{name}", "", OLD, before)
-        let _line = client_trial.before(r, none, me, "0.6.0", true)
+        let _line = client_trial.before(r, none, me, "1.6.0", true)
         let now = swap.read(r, me)
         let is = if now.failed == "" then "" else "{now.failed} {now.reason}"
         if !row(
-            now.trial == "" && now.active == "0.6.0" && is == want,
+            now.trial == "" && now.active == "1.6.0" && is == want,
             "TRIAL-mend-{name}-record",
             client_record.render(now),
         ) {
@@ -280,7 +280,7 @@ fn main() -> int {
         walk.close_root(r)
     }
     r = root(top, "mend-mounted", "", OLD, accepted())
-    said_of = client_trial.before(r, none, me, "0.6.0", false).line
+    said_of = client_trial.before(r, none, me, "1.6.0", false).line
     if !row(
         said_of == MENDED && picture(r, me, GOOD) == "old old none",
         "TRIAL-mend-mounted",
@@ -318,7 +318,7 @@ fn main() -> int {
     r = root(top, "never", OLD, OLD, absent)
     if !row(
         !swap.recorded(r.path) &&
-            client_trial.before(r, none, me, "0.6.0", false).line == "" &&
+            client_trial.before(r, none, me, "1.6.0", false).line == "" &&
             !swap.recorded(r.path),
         "TRIAL-never",
         "",
@@ -328,7 +328,7 @@ fn main() -> int {
     walk.close_root(r)
     // A mounted disk: nothing of it is started, and what a cut left is settled by the digests.
     r = root(top, "mounted", GOOD, OLD, open(GOOD))
-    var next = client_trial.before(r, none, me, "0.6.0", false)
+    var next = client_trial.before(r, none, me, "1.6.0", false)
     if !row(
         !next.trial &&
             picture(r, me, GOOD) == "new old trial" &&
