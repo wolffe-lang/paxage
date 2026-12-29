@@ -3,7 +3,7 @@
 Linux/KVM, as root in a container.
 
     rehearsal.py (--image IMAGE [--keep DISK] | --disk DISK) --pax PAX --out OUT [--root ext3|ext4] [--leg bios|uefi]
-                 [--ahead VERSION] [--stand-in]
+                 [--over STICK] [--ahead VERSION] [--stand-in]
 
 DISK is a whole disk that the image's own installer made, set up so that an ordinary start ends at `pax login:`, and
 stopped cleanly. It is copied and never written. With --image the disk is made first: the live system of IMAGE, a whole
@@ -24,6 +24,8 @@ network fails later, it exits 75, which is no verdict. All requests are GET.
     floor     a client from before the trial is refused by name, and nothing changes
     back      to the image's own release by name, tried by an ordinary start
     again     upgrade pxg, tried by an ordinary start
+    over      with --over STICK, on a new copy: that stick's upgrade is refused while the client is on trial, and nothing is
+              written; after one start it is done, and both copies are one client
 
 Every step reads the console and then the stopped disk; the disk decides. --ahead takes a named later version instead of
 the newest. --stand-in tries this program itself before there is such an image or a second release. `first` is the same
@@ -62,8 +64,12 @@ SiteUnusable = P['SiteUnusable']
 PIN, ANCHOR, INIT, NET = (P[n] for n in ('PIN', 'ANCHOR', 'INIT', 'NET'))
 WORD, CA, MENU = 'pax.maintenance=pxg', 'etc/ssl/certs/ca-roots.der', '/boot/limine/limine.conf'
 MANIFEST = 'etc/pax-install/manifest'
+# What an installer says that knows of a client on trial.
+ONCE = re.compile(r'^pax-install: upgrade refused: .*start the installed system once', re.M)
 TOO_OLD, OTHER = '0.5.0-1', 'molt'
 ESP = bytes.fromhex('28732ac11ff8d211ba4b00a0c93ec93b')
+# The machine's NVMe disk as the installer's allow-list names it, and where a stick's boot partition begins.
+TARGET, STICK_ESP = 'model=QEMU NVMe Ctrl serial=paxnvme0', 2097152
 MIB = 12288
 # The live system's shell prompt, after whatever the shell sends to the screen first, or its login.
 SHELL = r'^(?:\x1b\[[0-9;?]*[A-Za-z])*[#$] \Z'
@@ -270,16 +276,16 @@ def machine(out, *extra):
         yield
 
 
-def install(o, rows, disk):
-    """The disk, from the image's live system and its own installer: the plan is asked for its token, and the install is given it."""
-    out = o.out / 'install'
+@contextmanager
+def live(o, rows, out, disk, image, prepare=None):
+    """The live system of a stick beside the disk, at its shell. The stick is a copy."""
     out.mkdir()
     stick = out / 'stick.img'
-    run('cp', '--sparse=always', o.image, stick)
+    run('cp', '--sparse=always', image, stick)
     stick.chmod(0o600)
-    with open(disk, 'wb') as f:
-        f.truncate(MIB << 20)
-    rows.ROOT = runner(o, 'installer', '--boot-ahci', '--nvme', str(disk))
+    if prepare:
+        prepare(stick)
+    was, rows.ROOT = getattr(rows, 'ROOT', None), runner(o, out.name, '--boot-ahci', '--nvme', str(disk))
     rows.ARGS = SimpleNamespace(leg=o.leg, accel=o.accel)
     with machine(out, '-m', '8192M'):
         con = rows.Console(out, stick)
@@ -292,8 +298,21 @@ def install(o, rows, disk):
             need(con.wait(SHELL, 60), 'no live shell')
         time.sleep(1)
         # What is typed while the shell still asks where the cursor is can be lost, so the first command may be given again.
-        allow = "echo 'model=QEMU NVMe Ctrl serial=paxnvme0' > /tmp/allow"
+        allow = f"echo '{TARGET}' > /tmp/allow"
         need(any(con.command(allow, n, 20) is not None for n in (11, 12, 13)), f'the live shell does not answer: {con.text()}')
+        yield con
+        need(con.command('sync', 4, 120) is not None, 'no answer at the end')
+    finally:
+        con.quit()
+        stick.unlink()
+        rows.ROOT = was
+
+
+def install(o, rows, disk):
+    """The disk, from the image's live system and its own installer: the plan is asked for its token, and the install is given it."""
+    with open(disk, 'wb') as f:
+        f.truncate(MIB << 20)
+    with live(o, rows, o.out / 'install', disk, o.image) as con:
         print('LIVE system at its shell', flush=True)
         common = '--target nvme0n1 --seed rehearsal --user pax --games no --allow-list /tmp/allow' + {'ext3': '', 'ext4': ' --ext4-preview'}[o.root]
         plan = con.command(f'pax-install --dry-run {common}', 2, 600) or ''
@@ -302,11 +321,40 @@ def install(o, rows, disk):
         need(token[1].endswith(' ' + o.root), f'the installer plans another root than {o.root}: {token[1]}')
         said = con.command(f'pax-install --install {common} --confirm "{token[1]}"; echo INSTALL-EXIT-$?', 3, 3000) or ''
         need('INSTALL-EXIT-0' in said.splitlines(), f'the installer did not finish: {(said or con.text(1500))[-1500:]}')
-        need(con.command('sync', 4, 120) is not None, 'no answer after the install')
-    finally:
-        con.quit()
-        stick.unlink()
     print(f'INSTALLED by the image\'s own installer: {token[1]}', flush=True)
+
+
+def upgrade_menu(text):
+    """A stick's upgrade entry alone, started at once, and whether it is the stick's own. One without gets the entry PAX's images have."""
+    own = [m[0] for m in re.finditer(r'(?m)^/.*\n(?:[ \t]+.*\n?)+', text) if re.search(r'(?m)^\s*cmdline:.*\bpax\.upgrade\b', m[0])]
+    entry = own[0] if own else ('/PAX: upgrade the installed system\n    protocol: limine\n    path: boot():/boot/pax\n    cmdline: quiet pax.upgrade\n'
+                                '    module_path: boot():/boot/initramfs.cpio\n    module_path: boot():/pax/install-targets\n')
+    return 'timeout: 0\nverbose: yes\nserial: yes\n\n' + entry, bool(own)
+
+
+def upgraded(s, o, image):
+    """The upgrade by a stick, as a person does it: its upgrade entry, then `pax-install --upgrade`. The exit, and what it said."""
+    s.n += 1
+    out = s.top / f'stick-{s.n}'
+
+    def prepare(stick):
+        at = f'{stick}@@{STICK_ESP}'
+        menu = subprocess.run(['mtype', '-i', at, '::' + MENU], capture_output=True, text=True, timeout=60)
+        text, own = upgrade_menu(menu.stdout)
+        print(f'STICK {s.tag} {out.name}: {"its own upgrade entry" if own else "it has no upgrade entry, so one is put there"}', flush=True)
+        for path, what in ((MENU, text), ('/pax/install-targets', TARGET + '\n')):
+            (out / 'text').write_text(what)
+            run('mcopy', '-o', '-i', at, out / 'text', '::' + path)
+    with live(o, s.rows, out, s.img, image, prepare) as con:
+        line = f'UPGRADE /dev/nvme0n1 {TARGET[6:].replace(" serial=", " ")} rehearsal'
+        said = con.command(f'pax-install --upgrade --allow-list /tmp/allow --seed rehearsal --confirm "{line}" < /dev/null; echo UPGRADE-EXIT-$?', 5, 1800)
+        need(said is not None, f'the upgrade did not end: {con.text(1500)}')
+    end = re.search(r'^UPGRADE-EXIT-(\d+)$', said, re.M)
+    need(end, f'the upgrade has no exit: {said[-600:]}')
+    for x in said.splitlines():
+        if re.search(r'pxg|^pax-install: |^client: |^Upgrade complete|^Nothing to change|^UPGRADE-EXIT', x):
+            print(f'STICK {s.tag} {out.name}: {x.rstrip()}', flush=True)
+    return int(end[1]), said
 
 
 def shown(con, title, seconds):
@@ -448,6 +496,25 @@ class Installed(S['System']):
     def offline(self, change=None):
         with patch.dict(S['T'], out_of=lambda img, part: cut_out(img, self.at, part)):
             return super().offline(change)
+
+    def files(self):
+        """Every file of the stopped root with its owner, mode and content, and the boot partition as it is."""
+        part, to, out = self.top / 'b.part', self.top / 'all', {}
+        cut_out(self.img, self.at, part)
+        run('e2fsck', '-fy', part, codes=(0, 1))
+        to.mkdir()
+        run('debugfs', '-R', f'rdump / {to}', part)
+        part.unlink()
+        for p in sorted(to.rglob('*')):
+            t = p.lstat()
+            what = os.readlink(p) if p.is_symlink() else sha(p.read_bytes()) if p.is_file() else ''
+            out['/' + p.relative_to(to).as_posix()] = (oct(t.st_mode), t.st_uid, t.st_gid, what)
+        shutil.rmtree(to)
+        need('/' + CLIENT in out and len(out) > 100, f'the root was not read: {len(out)} names')
+        cut_out(self.img, self.esp, part)
+        out['the boot partition'] = sha(part.read_bytes())
+        part.unlink()
+        return out
 
     def entry(self):
         """One menu entry more, on the boot partition of the copy."""
@@ -612,6 +679,53 @@ def rehearse(s, site, release):
     s.start(last)
 
 
+def over(s, o, site, release, client):
+    """A stick upgrades this machine while a client is on trial: it must refuse and write nothing. After one start it may."""
+    new = site.new
+    label = s.names[site.files[new]]
+    done = f'active {new} {label}', 'trial -', 'attempt 0', 'failed -'
+
+    def up(con):
+        s.enter(con)
+        if not o.stand_in and not s.ask(con, 'over-init', INIT, 0, 'init ok'):
+            raise ValueError('not enrolled, so nothing more can be asked')
+        if not s.ask(con, 'over-up', f'install pxg={new}', 0, 'install ok generation=1', waiting(new, release)):
+            raise ValueError('the new client was not put in place')
+    s.start(up)
+    s.holds('over-placed', label, client, f'active {release} {client}', f'trial {new} {label}', 'attempt 0', 'failed -')
+    aside = s.top / 'aside.img'
+    run('cp', '--sparse=always', s.img, aside)
+    before = s.files()
+    code, said = upgraded(s, o, o.over)
+    after = s.files()
+    changed = sorted(n for n in {*before, *after} if before.get(n) != after.get(n))
+    say(f'{s.tag} over-refused', code != 0 and bool(ONCE.search(said)), f'exit {code}; no line {ONCE.pattern!r}')
+    say(f'{s.tag} over-untouched', not changed, f'{len(changed)} changed: {changed[:12]}')
+    if changed:
+        d = s.offline()
+        print(f'FOUND {s.tag} after that upgrade: client={d.client} recovery={d.recovery} record={d.record}', flush=True)
+        try:
+            print(f'FOUND {s.tag} at the start after it: {s.ordinary()}', flush=True)
+        except ValueError as e:
+            print(f'FOUND {s.tag} at the start after it: {e}', flush=True)
+        run('cp', '--sparse=always', aside, s.img)
+        print(f'PUT BACK {s.tag}: the disk from before that upgrade, for the rows that follow', flush=True)
+    aside.unlink()
+    s.says('over-start', s.ordinary(), IDLE, passed(new), ENTERED, LOGIN)
+    s.holds('over-start', label, label, *done)
+    code, said = upgraded(s, o, o.over)
+    say(f'{s.tag} over-upgrade', code == 0 and bool(re.search('^(Upgrade complete|Nothing to change): ', said, re.M)), f'exit {code}')
+    d = s.offline()
+    say(f'{s.tag} over-pair', d.client == d.recovery != 'absent', f'client={d.client} recovery={d.recovery} record={d.record}')
+    s.says('over-after', s.ordinary(), IDLE, ENTERED, LOGIN)
+
+    def last(con):
+        s.enter(con)
+        s.ask(con, 'over-status', 'status', 0, 'client …')
+        s.ask(con, 'over-verify', 'verify', 0, 'verify ok')
+    s.start(last)
+
+
 def go(o, s):
     if o.stand_in:
         ct = FX['transactions']()
@@ -640,6 +754,9 @@ def go(o, s):
         fresh()
     s.names.update({site.files[site.own]: 'own', site.files[site.new]: 'new'})
     rehearse(s, site, client.release)
+    if o.over:
+        fresh()
+        over(s, o, site, client.release, s.names[client.digest])
 
 
 def runner(o, name, *words):
@@ -671,6 +788,7 @@ def main():
     given.add_argument('--disk', **path)
     p.add_argument('--keep', **path)
     p.add_argument('--root', choices=['ext3', 'ext4'], default='ext3')
+    p.add_argument('--over', **path)
     p.add_argument('--leg', choices=['bios', 'uefi'], default='uefi')
     p.add_argument('--accel', default='kvm')
     p.add_argument('--ahead', default='')
