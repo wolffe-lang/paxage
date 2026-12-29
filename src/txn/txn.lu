@@ -931,6 +931,9 @@ fn record_of(c: Ctx, n: int, bytes: List[byte]) -> db.Db {
     if db.wants(r).sha256 != "" {
         let why = parts_unsafe(c, n)
         if why != "" {
+            let left = walk.dir(c.root, state())
+            let _ = write_new(left, "left", List[byte](), 384)
+            walk.close(left)
             var bad = db.empty("", "", "", "")
             bad.error = why
             return bad
