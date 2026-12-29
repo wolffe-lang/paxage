@@ -36,6 +36,16 @@ DEADLINE = '2026-11-10T00:00:00Z'
 INVENTORY = '17ba12c6cc9be37e05aee2afc41bc10a8521bb428a8fcd278fbd48d7613a387f'
 
 
+# Each reading comes from a fresh process; the tiny parent reports only its
+# one child's high-water RSS. Keep all three readings to show their spread.
+PEAK = '''
+import resource, subprocess, sys
+code = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL).returncode
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // (1024 if sys.platform == 'darwin' else 1))
+sys.exit(code)
+'''
+
+
 # Observe the production page loop in a test-only copy of the source. Counts
 # come from inside `make`, in the region for the whole measurement or write.
 # They exclude RSS decisions by the OS and all unrelated parsing and survey
@@ -772,6 +782,30 @@ def main():
         check(good, row, repr((p.returncode, p.stderr[-1200:])))
         shutil.rmtree(place)
 
+    def row_memory_peak(row):
+        # The lifetime check above detects retention. Separately guard the
+        # peak memory a reader sees for a substantial site, whatever held it.
+        place = work / row
+        place.mkdir(mode=0o700)
+        fixture = place / 'wide-30'
+        bundle(fixture, wide_site(30, 'x'))
+        output = place / 'out'
+        env = {**os.environ, 'HOME': str(place), 'SHELL': '/bin/sh'}
+        readings = []
+        for _ in range(3):
+            cmd = [sys.executable, '-I', '-c', PEAK, str(probe), str(fixture), str(output)]
+            p = subprocess.run(bounded(cmd, 900, 120), env=env, capture_output=True, text=True, timeout=135)
+            if p.returncode or not p.stdout.strip().isdigit() or not (output / 'site-inventory.json').is_file():
+                check(False, row, repr((p.returncode, p.stdout, p.stderr[-400:])))
+                shutil.rmtree(place)
+                return
+            readings.append(int(p.stdout))
+            shutil.rmtree(output)
+        highest = max(readings)
+        print(f'INFO {row} KiB readings={readings} high={highest} limit=409600', flush=True)
+        check(0 < min(readings) and highest < 400 * 1024, row, repr(readings))
+        shutil.rmtree(place)
+
     def row_large(row):
         # There was a bound of 1 GiB on the whole tree.
         p, out = render(row, wide_site(260, '&'), timeout=3600)
@@ -863,7 +897,8 @@ def main():
         ('site-no-script', row_no_script), ('site-structure', row_structure), ('site-install-text', row_install),
         ('site-status', row_status), ('site-trust', row_trust), ('site-receipt', row_receipt),
         ('site-determinism', row_determinism), ('site-many-packages', row_many_packages),
-        ('site-no-space', row_no_space), ('site-memory', row_memory), ('site-altered', row_altered), ('site-kept-room', row_kept_room),
+        ('site-no-space', row_no_space), ('site-memory', row_memory), ('site-memory-peak', row_memory_peak),
+        ('site-altered', row_altered), ('site-kept-room', row_kept_room),
         ('site-path', row_path),
         ('site-producer-plan', row_plan),
     ]
