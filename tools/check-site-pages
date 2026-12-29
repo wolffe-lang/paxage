@@ -337,6 +337,42 @@ def main():
         check('Cannot be installed from here' in text and 'Older, still listed' in text and 'can be installed' not in text
               and '#go-back' not in text and 'not offered' not in text, row, repr((p.returncode, len(text))))
 
+    def row_running(row):
+        # The one page with commands for a running PAX: what it needs, enrolling, then packages by name. Every install text links to it.
+        p, out = render(row, pair)
+        start = (out / 'get-started/index.html').read_text() if p.returncode == 0 else ''
+        part = start.partition('id="running-pax"')[2].partition('<h2')[0]
+        first = 'init --repo https://pkg.lupp.us/pax/ --pinned-root /usr/share/paxage/pax.root.json --arch x86_64 --slot default\n'
+        words = ('On a running PAX', 'maintenance', '/usr/lib/pax-recovery/pxg', 'changes nothing', first, 'install NAME', 'upgrade NAME')
+        lost = [w for w in words if w not in part]
+        shown = (out / version_dir(alpha) / 'index.html').read_text() if start else ''
+        link = 'get-started/index.html#running-pax'
+        check(not lost and part.find(first) < part.find('install NAME') and link in shown and '--root' not in part, row, repr((lost, link in shown)))
+
+    def row_trial(row):
+        # What "on trial" means, how to finish, what a failure does, and the lowest version to go back to.
+        p, out = render(row, pair)
+        start = (out / 'get-started/index.html').read_text() if p.returncode == 0 else ''
+        part = start.partition('id="own-upgrade"')[2]
+        words = ('on trial', 'exit', 'retry', 'restart', 'put back', 'install pxg=VERSION', '0.6.0 is the lowest')
+        check(not [w for w in words if w not in part], row, repr([w for w in words if w not in part]))
+
+    def row_own_page(row):
+        # A version of the client says whether a running PAX can take it. The first that can is 0.6.0; another package says nothing of it.
+        clients = [Package('pxg', v) for v in ('0.5.0-1', '0.6.0-1', '0.10.0-1')]
+        p, out = render(row, [*clients, alpha])
+        text = lambda x: (out / version_dir(x) / 'index.html').read_text() if p.returncode == 0 else ''
+        can, cannot = 'can become the client of a running PAX', 'cannot become the client of a running PAX'
+        said = [(can in text(x), cannot in text(x), '#own-upgrade' in text(x)) for x in (*clients, alpha)]
+        check(said == [(False, True, True), (True, False, True), (True, False, True), (False, False, False)], row, repr(said))
+
+    def row_own_page_missing(row):
+        # A version whose requirement is not listed cannot be installed, so its page does not say that a running PAX can take it.
+        gone = [Package('pxg', '0.6.0-1', requires=(dep('nowhere'),)), Package('pxg', '0.7.0-1')]
+        p, out = render(row, gone)
+        text = (out / version_dir(gone[0]) / 'index.html').read_text() if p.returncode == 0 else ''
+        check('Cannot be installed from here' in text and 'the client of a running PAX' not in text, row, repr((p.returncode, len(text))))
+
     def row_order(row):
         p, out = render(row, ordered)
         landing = out / 'packages/alpha/x86_64/default/index.html'
@@ -772,6 +808,8 @@ def main():
     rows = [
         ('site-pages-tree', row_tree), ('site-catalogue-rows', row_catalogue),
         ('site-go-back', row_go_back), ('site-go-back-missing', row_go_back_missing),
+        ('site-running-pax', row_running), ('site-client-trial', row_trial), ('site-client-page', row_own_page),
+        ('site-client-page-missing', row_own_page_missing),
         ('site-version-order', row_order), ('site-version-labels', row_labels), ('site-version-token', row_token),
         ('site-duplicate-version', row_duplicate),
         ('site-deps-direct', row_direct), ('site-deps-capability', row_capability),
