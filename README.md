@@ -200,7 +200,10 @@ of 10,000 seeded small graphs, independently comparing the abstract oracle,
 checker and solver; the seed is printed. Hand-derived version vectors have no
 foreign implementation oracle. CLI fixtures exercise both executable names,
 malformed-input rejection, exact-byte SHA-256, snapshots and all mutation
-refusals. Payload rows add independent POSIX-byte valid/hostile vectors, exact
+refusals. Manifest rows compare exact refusal text for each error and each
+pair, count validation work as the file count doubles, and check that rescue
+can validate 254 installed packages without retaining their inventories.
+Payload rows add independent POSIX-byte valid/hostile vectors, exact
 mode/digest/link roundtrips, insertion-order determinism, FIPS known answers,
 100,000 seeded mutations with per-input timeouts on capped Linux, capped Linux digest-free reader
 RSS, and 64 MiB/1 GiB full-reader RSS. Linux also runs digest-pinned GNU tar and
