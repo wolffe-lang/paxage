@@ -3,7 +3,7 @@
 Linux/KVM, as root in a container.
 
     rehearsal.py (--image IMAGE [--keep DISK] | --disk DISK) --pax PAX --out OUT [--root ext3|ext4] [--leg bios|uefi]
-                 [--over STICK] [--rows first,whole] [--ahead VERSION] [--stand-in]
+                 [--over STICK] [--rows first,whole] [--ahead VERSION] [--stand-in [--new CLIENT]]
 
 DISK is a whole disk that the image's own installer made, set up so that an ordinary start ends at `pax login:`, and
 stopped cleanly. It is copied and never written. With --image the disk is made first: the live system of IMAGE, a whole
@@ -34,7 +34,8 @@ the newest. --stand-in tries this program itself before there is such an image o
 there: `init` takes PAX's own anchor and asks no repository. For the rest a new copy gets a test certificate
 and generation 0 of a test repository, and that repository is all the network there is. Both copies of this
 tree's client, their lines in the installer's manifest and a maintenance entry are put there only when the image has not its own. Each thing put there has a line PLANTED,
-each kept one a line KEPT, and what the image had before has lines AS-SHIPPED. It says STAND-IN on every row, and it proves nothing about an image.
+each kept one a line KEPT, and what the image had before has lines AS-SHIPPED. --new takes a finished
+static program as the later client, in place of one built from this tree. It says STAND-IN on every row, and it proves nothing about an image.
 """
 import argparse
 from contextlib import contextmanager
@@ -200,6 +201,13 @@ def chosen(client, files, other, ahead):
 def private(o, ct, release):
     """The same from a test repository made here: this tree's client, a later one, and paper."""
     clients = S['Clients'](o.out, ct.BIN)
+    if o.new:
+        said = subprocess.run([o.new, 'version'], capture_output=True, text=True, timeout=60).stdout.split()
+        need(said[:1] == ['paxage'] and o.new.read_bytes() != ct.BIN.read_bytes(), f'{o.new} is not another client: {said[:2]}')
+        S['MADE']['new'] = said[1], ''
+        clients.made['new'] = o.new.read_bytes()
+        clients.names[sha(clients.made['new'])] = 'new'
+        print(f'LATER {said[1]}, a finished program: {sha(clients.made["new"])}', flush=True)
     own = ct.Package('pxg', release + '-1', {'usr': ('dir', 0o755), 'usr/lib': ('dir', 0o755), 'usr/lib/paxage': ('dir', 0o755),
                                              BROUGHT: ('file', 0o755, ct.BIN.read_bytes())})
     new = clients.package(ct, 'new')
@@ -801,6 +809,7 @@ def main():
     p.add_argument('--accel', default='kvm')
     p.add_argument('--ahead', default='')
     p.add_argument('--stand-in', action='store_true')
+    p.add_argument('--new', **path)
     o = p.parse_args()
     need(os.geteuid() == 0, 'requires an isolated container and its root')
     os.umask(0o022)
