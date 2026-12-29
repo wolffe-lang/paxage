@@ -40,20 +40,20 @@ The name has not been registered in any package registry.
 
 Release preparation targets macOS arm64 (`aarch64-apple-darwin`) and Linux
 x86-64 (`x86_64-unknown-linux-gnu`). A release workflow creates a **draft**;
-these instructions apply only once `v0.6.0` has been published on the
+these instructions apply only once `v0.6.1` has been published on the
 [release page](https://github.com/wolffe-lang/paxage/releases).
 Other platforms have no prebuilt archive in this release.
 
-Download `paxage-0.6.0-TARGET.tar.gz` and its `.sha256` sidecar into an empty
+Download `paxage-0.6.1-TARGET.tar.gz` and its `.sha256` sidecar into an empty
 directory, replacing `TARGET` with your platform above. Before unpacking, run:
 
 ```sh
 # Linux:
-sha256sum -c paxage-0.6.0-TARGET.tar.gz.sha256
+sha256sum -c paxage-0.6.1-TARGET.tar.gz.sha256
 # macOS:
-shasum -a 256 -c paxage-0.6.0-TARGET.tar.gz.sha256
-tar -xzf paxage-0.6.0-TARGET.tar.gz
-cd paxage-0.6.0-TARGET
+shasum -a 256 -c paxage-0.6.1-TARGET.tar.gz.sha256
+tar -xzf paxage-0.6.1-TARGET.tar.gz
+cd paxage-0.6.1-TARGET
 ./paxage --version
 ```
 
