@@ -3,7 +3,7 @@
 Linux/KVM, as root in a container.
 
     rehearsal.py (--image IMAGE [--keep DISK] | --disk DISK) --pax PAX --out OUT [--root ext3|ext4] [--leg bios|uefi]
-                 [--over STICK] [--ahead VERSION] [--stand-in]
+                 [--over STICK] [--rows first,whole] [--ahead VERSION] [--stand-in]
 
 DISK is a whole disk that the image's own installer made, set up so that an ordinary start ends at `pax login:`, and
 stopped cleanly. It is copied and never written. With --image the disk is made first: the live system of IMAGE, a whole
@@ -28,7 +28,8 @@ network fails later, it exits 75, which is no verdict. All requests are GET.
     over      with --over STICK, on a new copy: that stick's upgrade is refused while the client is on trial, and nothing is
               written; after one start it is done, and both copies are one client
 
-Every step reads the console and then the stopped disk; the disk decides. --ahead takes a named later version instead of
+Every step reads the console and then the stopped disk; the disk decides. --rows leaves out `first`, or with `first` alone the
+steps from `before` to `again`. --ahead takes a named later version instead of
 the newest. --stand-in tries this program itself before there is such an image or a second release. `first` is the same
 there: `init` takes PAX's own anchor and asks no repository. For the rest a new copy gets a test certificate
 and generation 0 of a test repository, and that repository is all the network there is. Both copies of this
@@ -744,7 +745,8 @@ def go(o, s):
     print(f'VERSIONS {s.tag} image={client.release} own={site.own} new={site.new}', flush=True)
     # The image's build and the package's build of one release need not have the same bytes.
     s.names[client.digest] = 'image'
-    first(s, 'image')
+    if 'first' in o.rows:
+        first(s, 'image')
 
     def fresh():
         s.copied()
@@ -752,10 +754,13 @@ def go(o, s):
             brought(s, ct, site.own)
             repository(s, o, site)
         s.ready()
-    if o.stand_in:
+    if o.stand_in and 'whole' in o.rows:
         fresh()
     s.names.update({site.files[site.own]: 'own', site.files[site.new]: 'new'})
-    rehearse(s, site, client.release)
+    if 'whole' in o.rows:
+        if not o.stand_in and 'first' not in o.rows:
+            raise ValueError('the whole rehearsal goes on from the rows `first`')
+        rehearse(s, site, client.release)
     if o.over:
         fresh()
         over(s, o, site, client.release, s.names[client.digest])
@@ -791,6 +796,7 @@ def main():
     p.add_argument('--keep', **path)
     p.add_argument('--root', choices=['ext3', 'ext4'], default='ext3')
     p.add_argument('--over', **path)
+    p.add_argument('--rows', type=lambda x: x.split(','), default=['first', 'whole'])
     p.add_argument('--leg', choices=['bios', 'uefi'], default='uefi')
     p.add_argument('--accel', default='kvm')
     p.add_argument('--ahead', default='')
