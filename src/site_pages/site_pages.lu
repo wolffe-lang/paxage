@@ -285,7 +285,45 @@ fn install_text(name: str, arch: str, slot: str, v: str, u: str) -> str {
     out += "<p>On Linux the root must sit on an ext3 or ext4 filesystem with its own active journal; never use "
     out += "<code>/</code>, an alias of it or a system directory. On macOS this is a logical development "
     out += "installation only.</p>\n"
+    out += "<p>A running PAX has <a href=\"{u}get-started/index.html#running-pax\">a way of its own</a>.</p>\n"
     out
+}
+
+/// The oldest version of the package `pxg` whose client has a trial, so the lowest a running PAX takes in.
+const FIRST_TRIED: str = "0.6.0-1"
+
+/// Whether a running PAX can take this version of the client; nothing for any other package.
+fn own_text(name: str, v: str, u: str) -> str {
+    if name != "pxg" { return "" }
+    let can = if version.compare(v, FIRST_TRIED) >= 0 {
+        "can become the client of a running PAX"
+    } else {
+        "cannot become the client of a running PAX, because it has no trial"
+    }
+    "<p>This version {can}. <a href=\"{u}get-started/index.html#own-upgrade\">Get started</a> says how pxg replaces itself.</p>\n"
+}
+
+/// How packages come into a running PAX, and how the client replaces itself there. Only the get-started page has it.
+fn running_text() -> str {
+    var out = "<h2 id=\"running-pax\">5. On a running PAX</h2>\n<p>PAX itself takes packages from "
+    out += "<code>https://pkg.lupp.us/pax/</code>, but only at its maintenance prompt, and only when its image was made for "
+    out += "that: it has the client's recovery copy, <code>/usr/lib/pax-recovery/pxg</code>, and a maintenance entry in "
+    out += "the boot menu. Otherwise pxg refuses and changes nothing.</p>\n<p>Start the maintenance entry and give "
+    out += "root's password. The prompt takes one command at a time. The first time, name the repository:</p>\n"
+    out += "<pre><code>init --repo https://pkg.lupp.us/pax/ --pinned-root /usr/share/paxage/pax.root.json --arch x86_64 "
+    out += "--slot default\n</code></pre>\n<p>After that, install and upgrade by name:</p>\n"
+    out += "<pre><code>install NAME\nupgrade NAME</code></pre>\n<p>Only the packages you name change. When one of them "
+    out += "needs another installed package to change, pxg names that package and stops. Restart when you are done.</p>\n"
+    out += "<h2 id=\"own-upgrade\">6. When pxg replaces itself</h2>\n<p>At the same prompt, <code>install pxg</code> "
+    out += "brings a newer client, and later <code>upgrade pxg</code> does. It takes the old one's place only after it has "
+    out += "passed its own self-test. Then it is on trial: the old client stays as the recovery copy, and "
+    out += "until the trial is over no package can be changed.</p>\n<p>To finish, type <code>exit</code> and then "
+    out += "<code>retry</code>, or restart. The old client then tries the new one. If that passes, it becomes the recovery "
+    out += "copy too. If it fails, hangs or crashes, the old client is put back by itself and PAX starts. A version that "
+    out += "failed is not tried again unless you ask for it by its number.</p>\n<p>To go back, ask for the older version: "
+    out += "<code>install pxg=VERSION</code>. It goes through the same trial. 0.6.0 is the lowest version you can go back "
+    out += "to, because older clients have no trial. For the same reason the first client that can do this comes with a "
+    out + "PAX image: an older one only stores the package.</p>\n"
 }
 
 fn anchor() -> str {
@@ -896,6 +934,7 @@ fn version_pages(input: Input, s: Survey, g: Group, i: int, to: Target) -> Tree 
         page += "<p>Older, still listed: this version is still signed and can be installed. "
         page += "<a href=\"{u}get-started/index.html#go-back\">Get started</a> shows how to go back to it.</p>\n"
     }
+    if mark(l) == "" && lacks.len == 0 { page += own_text(p.name, p.version, u) }
     if l.needs != "" {
         page += objects(input, l)
         put_text(mut t, "{vdir}/index.html", shell(title, 6, stamp(input, s), s.deadline, page))
@@ -1145,8 +1184,9 @@ fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     put_text(mut t, "index.html", shell("PAX packages", 0, s.now, s.deadline, home))
     let missing = "<p>This page is not part of this generation. <a href=\"index.html\">Go to the start page</a>.</p>\n"
     put_text(mut t, "404.html", shell("Not found", 0, s.now, s.deadline, missing))
-    var started = "<p>paxage is experimental. Everything here installs into a disposable root on its own filesystem, "
-    started += "never into the running system.</p>\n<h2>1. Authenticate the repository root</h2>\n"
+    var started = "<p>paxage is experimental. Steps 1 to 4 install into a disposable root on its own filesystem, "
+    started += "never into the running system. <a href=\"#running-pax\">A running PAX</a> has a way of its own.</p>\n"
+    started += "<h2>1. Authenticate the repository root</h2>\n"
     started += "<p>Obtain <code>1.root.json</code> and check it against the independently published trust anchor "
     started += "before using it, by <a href=\"{anchor()}\">the trust-anchor procedure</a>. A fingerprint shown on "
     started += "this site is not enough on its own.</p>\n"
@@ -1166,6 +1206,7 @@ fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     started += "<p>In releases up to 0.5.1 the second command alone can stop with <code>budget-exceeded</code> when many "
     started += "newer versions are listed. The first command moves nothing extra: outside <code>/</code>, an install "
     started += "brings the other packages up to date as well.</p>\n"
+    started += running_text()
     put_text(mut t, "get-started/index.html", shell("Get started", 1, s.now, s.deadline, started))
     var status = "<p>Signed time: not recorded.</p>\n<p>Generation: {generation}</p>\n"
     status += "<p>Verification time: {s.now}. Earliest expiry: {s.deadline}.</p>\n<p>{s.counts}</p>\n"
