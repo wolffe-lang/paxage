@@ -1,6 +1,7 @@
 """Deterministic, bounded format-v1 inputs for the manifest budget rows."""
 
 import hashlib
+import os
 
 DIGEST = '00' * 32
 LISTS = ('packages', 'baselines', 'residuals', 'proposals', 'accounts', 'directories', 'pending')
@@ -42,6 +43,7 @@ def make_rescue(root):
     gen = state / 'generations/1'
     (gen / 'manifests').mkdir(parents=True)
     (state / 'transactions').mkdir()
+    (state / 'lock').touch(mode=0o600)
     packages = []
     for i in range(254):
         name = f'p{i:03d}'
@@ -51,8 +53,9 @@ def make_rescue(root):
         packages.append(f'installed {{ name: "{name}", version: "1-1", arch: "x86_64", slot: "default", '
                         f'reason: "explicit", manifest: "{digest}" }}')
     lists = ', '.join(f'{key}: [{", ".join(packages) if key == "packages" else ""}]' for key in LISTS)
+    ownership = 'privileged' if os.geteuid() == 0 else 'logical'
     db = ('database { schema: 1, features: [], generation: 1, transaction: "t1", arch: "x86_64", '
-          'slot: "default", repository: "/repo", ownership: "logical", ' + lists + ' }\n').encode()
+          f'slot: "default", repository: "/repo", ownership: "{ownership}", ' + lists + ' }\n').encode()
     (gen / 'db.pxg').write_bytes(db)
     (state / 'current').write_text(f'current {{ schema: 1, features: [], generation: 1, '
                                    f'database: "{sha(db)}", transaction: "t1" }}\n')
