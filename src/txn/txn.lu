@@ -899,7 +899,6 @@ fn parts_unsafe(c: Ctx, n: int) -> str {
     if walk.cross_device(c.root, d) != "" { return "{at}: it is on another disk" }
     let st = fs_fstat_record(d.fd) else |_| { return "{at}: it cannot be read" }
     if st[6] != 0 { return "{at}: it is not owned by root" }
-    if st[4] & 18 != 0 { return "{at}: its group or others may write to it" }
     ""
 }
 
