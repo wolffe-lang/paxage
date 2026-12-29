@@ -928,7 +928,7 @@ fn part_file(c: Ctx, n: int, p: db.Part) -> List[byte] {
 /// the rows read so far, however long the chain of pieces is.
 fn record_of(c: Ctx, n: int, bytes: List[byte]) -> db.Db {
     var r = db.open(bytes)
-    if db.wants(r).sha256 != "" {
+    if db.wants(r).sha256 != "" && n == current(c).generation {
         let why = parts_unsafe(c, n)
         if why != "" {
             var bad = db.empty("", "", "", "")
