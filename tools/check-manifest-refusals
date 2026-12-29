@@ -145,15 +145,24 @@ def answer(program, path, name, raw):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('program', type=Path)
+    ap.add_argument('--case', action='append', help='check only the named golden cases')
     ap.add_argument('--capture', type=Path, help='write old answers to a new file instead of checking the committed answers')
     args = ap.parse_args()
     program = args.program.resolve(strict=True)
+    if args.capture and args.case:
+        ap.error('--capture takes the complete corpus')
+    selected = set(args.case or [])
     expected = [] if args.capture else [json.loads(line) for line in GOLDEN.read_text().splitlines()]
+    if selected:
+        expected = [record for record in expected if record[0] in selected]
+        if {record[0] for record in expected} != selected:
+            ap.error('unknown golden case')
     actual, red = [], 0
     (ROOT / 'target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='manifest-refusals-', dir=ROOT / 'target') as temp:
         path = Path(temp) / 'input.manifest'
-        for n, (name, raw, words) in enumerate(cases()):
+        picked = (case for case in cases() if not selected or case[0] in selected)
+        for n, (name, raw, words) in enumerate(picked):
             record = answer(program, path, name, raw)
             if words:
                 possible = [(1, '', f'paxage: {word}\n') for word in words]
@@ -166,6 +175,8 @@ def main():
                 print(f'FAIL manifest-refusals-{name} got={record[2:]!r} '
                       f'want={expected[n][2:] if n < len(expected) else possible!r}', flush=True)
                 red += 1
+            elif selected or name in ('hardlink-late-malformed-mismatch', 'slash-lower-bound-not-adjacent'):
+                print(f'PASS manifest-refusals-{name}', flush=True)
             actual.append(record)
             if (n + 1) % 100 == 0:
                 print(f'checked={n + 1} red={red}', flush=True)
@@ -176,7 +187,7 @@ def main():
         with args.capture.open('x') as out:
             for record in actual:
                 out.write(json.dumps(record, separators=(',', ':')) + '\n')
-    if not red:
+    if not red and not selected:
         pairs = len(KINDS) * (len(KINDS) - 1) // 2
         print(f'PASS manifest-refusals cases={len(actual)} kinds={len(KINDS)} pairs={pairs}', flush=True)
     return int(red > 0)

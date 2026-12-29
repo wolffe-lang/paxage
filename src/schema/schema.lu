@@ -4,6 +4,7 @@ use literal
 use model
 use setid as setid_rule
 use version
+use std.list as list
 use std.str as text
 
 /// A field's string value after shape validation; empty for absence/wrong type.
@@ -174,11 +175,112 @@ fn symlink(pathname: str, target: str) -> bool {
     true
 }
 
+struct PathKey { path: str, wire: int }
+
+// Wolf orders strings lexicographically by their unsigned UTF-8 bytes.
+fn path_less(a: PathKey, b: PathKey) -> bool {
+    // manifest-work inventory
+    a.path < b.path || a.path == b.path && a.wire < b.wire
+}
+
+fn same_path(a: str, b: str) -> bool {
+    // manifest-work inventory
+    a == b
+}
+
+fn lower(keys: List[PathKey], path: str) -> int {
+    var lo = 0
+    var hi = keys.len
+    while lo < hi {
+        let at = lo + (hi - lo) / 2
+        // manifest-work inventory
+        if keys[at].path < path { lo = at + 1 } else { hi = at }
+    }
+    lo
+}
+
+fn ranks(keys: List[PathKey]) -> List[int] {
+    var out = List[int]()
+    for _ in keys { (mut out).push(0) }
+    for i in 0..keys.len { out[keys[i].wire] = i }
+    out
+}
+
+fn repeated(keys: List[PathKey], at: int) -> bool {
+    at > 0 && same_path(keys[at - 1].path, keys[at].path)
+}
+
+struct FileOwner { mode: int, owner: int, group: int }
+struct RawFile { kind: str, owns: FileOwner }
+struct Target { wire: int, clash: bool }
+
+fn file_owner(d: literal.Data, n: int) -> FileOwner {
+    FileOwner { mode: integer(d, n, "mode"), owner: integer(d, n, "owner"), group: integer(d, n, "group") }
+}
+
+fn same_owner(a: FileOwner, b: FileOwner) -> bool {
+    a.mode == b.mode && a.owner == b.owner && a.group == b.group
+}
+
+// Summarize every same-path run, using raw, not validated, kind/metadata.
+// An earlier link checked every matching regular target, including later
+// records rejected by shape, and required every match to agree with it.
+fn targets(keys: List[PathKey], raw: List[RawFile]) -> List[Target] {
+    let empty = Target { wire: -1, clash: false }
+    var out = List[Target]()
+    for _ in keys { (mut out).push(empty) }
+    var i = 0
+    while i < keys.len {
+        var target = copy empty
+        var j = i
+        while j < keys.len && same_path(keys[i].path, keys[j].path) {
+            let wire = keys[j].wire
+            if raw[wire].kind == "file" {
+                if target.wire < 0 {
+                    target.wire = wire
+                } else if !same_owner(raw[target.wire].owns, raw[wire].owns) {
+                    target.clash = true
+                }
+            }
+            j += 1
+        }
+        out[i] = target
+        i = j
+    }
+    out
+}
+
+fn config_files(d: literal.Data, configs: int, keys: List[PathKey], by_path: List[Target]) -> str {
+    let cs = literal.children(d, configs)
+    var sorted = List[PathKey]()
+    for i in 0..cs.len { (mut sorted).push(PathKey { path: d.nodes[cs[i]].text, wire: i }) }
+    list.sort_by(mut sorted, path_less)
+    let rank = ranks(sorted)
+    for i in 0..cs.len {
+        if d.nodes[cs[i]].kind != "string" { return "field-type" }
+        let v = d.nodes[cs[i]].text
+        if !text.starts_with(v, "etc/") || repeated(sorted, rank[i]) { return "bad-config" }
+        let at = lower(keys, v)
+        if at >= keys.len || !same_path(keys[at].path, v) || by_path[at].wire < 0 { return "bad-config" }
+    }
+    ""
+}
+
 fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str {
     let cs = literal.children(d, n)
-    var names = List[str]()
+    var keys = List[PathKey]()
+    var raw = List[RawFile]()
+    for i in 0..cs.len {
+        let c = cs[i]
+        (mut keys).push(PathKey { path: string(d, c, "path"), wire: i })
+        (mut raw).push(RawFile { kind: string(d, c, "type"), owns: file_owner(d, c) })
+    }
+    list.sort_by(mut keys, path_less)
+    let rank = ranks(keys)
+    let by_path = targets(keys, raw)
     var set_id_records = 0
-    for c in cs {
+    for i in 0..cs.len {
+        let c = cs[i]
         let e = shape(
             d,
             c,
@@ -187,18 +289,14 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str 
             ["string", "string", "int", "int", "int", "int", "string", "string"],
         )
         if e != "" { return e }
-        let name = string(d, c, "path")
+        let name = keys[rank[i]].path
         if !payload_path(name) { return "bad-path" }
-        for old in names {
-            // manifest-work inventory
-            if old == name { return "duplicate-path" }
-        }
-        (mut names).push(name)
-        let mode = integer(d, c, "mode")
-        let owner = integer(d, c, "owner")
-        let group = integer(d, c, "group")
+        if repeated(keys, rank[i]) { return "duplicate-path" }
+        let mode = raw[i].owns.mode
+        let owner = raw[i].owns.owner
+        let group = raw[i].owns.group
         if owner > 4294967295 || group > 4294967295 { return "bad-file" }
-        let kind = string(d, c, "type")
+        let kind = raw[i].kind
         if setid_rule.has_bits(mode) {
             // F5.1: without the feature the 0777 ceiling stands; with it, only the
             // compiled list's root-owned regular files may carry the bits.
@@ -218,52 +316,28 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str 
                 if !symlink(name, target) { return "bad-link" }
             } else if kind == "hardlink" {
                 if !payload_path(target) { return "bad-link" }
-                var found = false
-                for other in cs {
-                    // manifest-work inventory
-                    if string(d, other, "path") == target && string(d, other, "type") == "file" {
-                        if integer(d, c, "mode") != integer(d, other, "mode") ||
-                            integer(d, c, "owner") != integer(d, other, "owner") ||
-                            integer(d, c, "group") != integer(d, other, "group") {
-                            return "bad-link"
-                        }
-                        found = true
-                    }
+                let at = lower(keys, target)
+                if at >= keys.len || !same_path(keys[at].path, target) { return "bad-link" }
+                let other = copy by_path[at]
+                if other.wire < 0 || other.clash || !same_owner(raw[i].owns, raw[other.wire].owns) {
+                    return "bad-link"
                 }
-                if !found { return "bad-link" }
             } else {
                 return "bad-file"
             }
         }
     }
     if used && setid && set_id_records == 0 { return "feature-unused" }
-    for c in cs {
-        let a = string(d, c, "path")
-        if string(d, c, "type") != "dir" {
-            for other in cs {
-                // manifest-work inventory
-                if text.starts_with(string(d, other, "path"), "{a}/") { return "path-conflict" }
-            }
+    for i in 0..cs.len {
+        if raw[i].kind != "dir" {
+            let a = keys[rank[i]].path
+            let prefix = "{a}/"
+            // The successor of `a` could be `a-else`, not `a/child`.
+            let at = lower(keys, prefix)
+            if at < keys.len && text.starts_with(keys[at].path, prefix) { return "path-conflict" }
         }
     }
-    var seen = List[str]()
-    for c in literal.children(d, configs) {
-        if d.nodes[c].kind != "string" { return "field-type" }
-        let v = d.nodes[c].text
-        if !text.starts_with(v, "etc/") { return "bad-config" }
-        for old in seen {
-            // manifest-work inventory
-            if old == v { return "bad-config" }
-        }
-        (mut seen).push(v)
-        var found = false
-        for f in cs {
-            // manifest-work inventory
-            if string(d, f, "path") == v && string(d, f, "type") == "file" { found = true }
-        }
-        if !found { return "bad-config" }
-    }
-    ""
+    config_files(d, configs, keys, by_path)
 }
 
 /// Validate every manifest field, including inventory and non-executable actions.
