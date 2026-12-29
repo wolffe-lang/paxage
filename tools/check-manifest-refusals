@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Freeze real CLI refusals for each error word, each unordered pair, and wire-order cases."""
+
+import argparse
+from itertools import combinations
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+GOLDEN = ROOT / 'tests/manifests/refusals.jsonl'
+INPUT = runpy.run_path(str(ROOT / 'tests/manifests/budget-inputs.py'))
+D = INPUT['DIGEST']
+file, manifest, sha = (INPUT[key] for key in ('file', 'manifest', 'sha'))
+
+# One representative of each refusal word of parse + manifest, including limits.
+KINDS = (
+    'bad-utf8', 'byte-limit', 'depth-limit', 'node-limit', 'member-limit', 'string-limit',
+    'integer-overflow', 'duplicate-key', 'expression', 'interpolation', 'comment', 'bad-escape',
+    'control-byte', 'syntax', 'trailing-data', 'unknown-field', 'missing-field', 'field-type',
+    'bad-schema', 'unsupported-feature', 'bad-identity', 'bad-version', 'bad-license', 'bad-digest',
+    'bad-operator', 'bad-path', 'duplicate-path', 'bad-file', 'set-id-mode', 'bad-link',
+    'feature-unused', 'path-conflict', 'bad-config', 'bad-action',
+)
+
+
+def matrix(*words):
+    defect = set(words)
+    fields = dict(schema='1', features='[]', name='"sample"', version='"1-1"', arch='"x86_64"', slot='"default"',
+                  license='"MIT"', sources=f'[source {{ name: "src", sha256: "{D}", length: 0 }}]',
+                  buildinfo=f'"{D}"', installed_bytes='0', installed_inodes='0', requires='[]', optional='[]',
+                  provides='[]', conflicts='[]', replaces='[]', files='[]', configs='[]', actions='[]')
+    files = [file('usr/share/base')]
+    features = []
+    if {'set-id-mode', 'feature-unused'} & defect:
+        features.append('"setid"')
+    if 'unsupported-feature' in defect:
+        features.append('"future"')
+    fields['features'] = '[' + ', '.join(features) + ']'
+    for kind, key, value in [
+        ('unknown-field', 'extra', '0'), ('field-type', 'installed_inodes', 'true'), ('bad-schema', 'schema', '0'),
+        ('bad-identity', 'arch', '"X"'), ('bad-version', 'version', '"no-pkgrel"'), ('bad-license', 'license', '""'),
+        ('bad-digest', 'buildinfo', '"not-a-digest"'),
+        ('bad-operator', 'requires', '[dep { name: "x", op: "~", version: "1-1", arch: "x86_64", slot: "default" }]'),
+        ('bad-config', 'configs', '["bin/missing"]'),
+        ('bad-action', 'actions', '[action { kind: "other", name: "x", version: 1 }]'),
+    ]:
+        if kind in defect:
+            fields[key] = value
+    if 'missing-field' in defect:
+        del fields['slot']
+    if 'bad-path' in defect:
+        files.append(file('bad//path'))
+    if 'duplicate-path' in defect:
+        files.append(file('usr/share/base'))
+    if 'bad-file' in defect:
+        # An owner overflow stays bad-file even when the other fault declares setid.
+        files.append(file('usr/share/owner', owner=4294967296))
+    if 'set-id-mode' in defect:
+        files.append(file('usr/share/highmode', mode=2541))
+    if 'bad-link' in defect:
+        files.append(file('usr/share/link', 'hardlink', target='not-listed'))
+    if 'path-conflict' in defect:
+        files.extend([file('usr/share/f'), file('usr/share/f-else'), file('usr/share/f/child')])
+    fields['files'] = '[' + ', '.join(files) + ']'
+    entries = [f'{key}: {value}' for key, value in fields.items()]
+    for kind, entry in [
+        ('depth-limit', 'depth_case: ' + '[' * 33 + '0' + ']' * 33),
+        ('node-limit', 'node_case: [' + ','.join(['[' + ','.join(['0'] * 4096) + ']'] * 4) + ']'),
+        ('member-limit', 'member_case: [' + ','.join(['0'] * 4097) + ']'),
+        ('string-limit', 'string_case: "' + 'x' * 65537 + '"'),
+        ('integer-overflow', 'integer_case: 9223372036854775808'),
+        ('duplicate-key', 'duplicate_case: d { a: 0, a: 1 }'),
+        ('expression', 'expression_case: -1'), ('interpolation', 'interpolation_case: "{a}"'),
+        ('comment', 'comment_case: /* note */ 0'), ('bad-escape', r'escape_case: "\q"'),
+        ('control-byte', 'control_case: "\x01"'), ('syntax', 'syntax_case: [1 2]'),
+    ]:
+        if kind in defect:
+            entries.append(entry)
+    raw = ('manifest { ' + ', '.join(entries) + ' }\n').encode()
+    if 'trailing-data' in defect:
+        raw += b'1\n'
+    if 'bad-utf8' in defect:
+        raw += b'\xff'
+    if 'byte-limit' in defect:
+        raw += b' ' * 1048577
+    return raw
+
+
+def cases():
+    for kind in KINDS:
+        yield kind, matrix(kind), (kind,)
+    for a, b in combinations(KINDS, 2):
+        yield f'{a}+{b}', matrix(a, b), (a, b)
+
+    # Same file priority isn't the same thing as document priority.  In
+    # particular, an earlier hard link tests *all* matching raw target rows.
+    link = file('bin/link', 'hardlink', target='target')
+    target = file('target')
+    wrong = file('target', group=1)
+    directory = file('target', 'dir')
+    malformed_same = target.replace('owner: 0', 'owner: true')
+    malformed_mismatch = target.replace('owner: 0', 'owner: true').replace('group: 0', 'group: 1')
+    raw_kind = target.replace('type: "file"', 'type: file {}')
+    raw_path = target.replace('path: "target"', 'path: target {}')
+    for name, files, configs, features, reason in [
+        ('hardlink-mismatch-last', [link, target, wrong], [], '', 'bad-link'),
+        ('hardlink-mismatch-first', [link, wrong, target], [], '', 'bad-link'),
+        ('duplicate-before-link-mismatch', [target, wrong, link], [], '', 'duplicate-path'),
+        ('hardlink-late-malformed-equal', [link, malformed_same], [], '', 'field-type'),
+        ('hardlink-late-malformed-mismatch', [link, malformed_mismatch], [], '', 'bad-link'),
+        ('hardlink-reads-raw-kind', [link, raw_kind], [], '', 'field-type'),
+        ('hardlink-reads-raw-path', [link, raw_path], [], '', 'field-type'),
+        ('hardlink-ignores-nonregular', [link, directory, target], [], '', 'duplicate-path'),
+        ('hardlink-to-nonregular', [link, directory], [], '', 'bad-link'),
+        ('duplicate-before-file-body', [target, file('target', owner=4294967296)], [], '', 'duplicate-path'),
+        ('file-body-before-later-duplicate', [file('target', owner=4294967296), target], [], '', 'bad-file'),
+        ('file-shape-before-duplicate', [target, malformed_same], [], '', 'field-type'),
+        ('unused-before-conflict', [target, file('target/child')], [], '"setid"', 'feature-unused'),
+        ('slash-lower-bound-not-adjacent', [target, file('target-else'), file('target/child')], [], '', 'path-conflict'),
+        ('slash-prefix-is-component', [target, file('targets/child')], [], '', None),
+        ('raw-utf8-not-normalized', [file('etc/é'), file('etc/e\u0301')], ['"etc/é"'], '', None),
+        ('forward-hardlink-and-config', [file('bin/l', 'hardlink', target='etc/c'), file('etc/c')], ['"etc/c"'], '', None),
+        ('duplicate-config-before-later-type', [file('etc/c')], ['"etc/c"', '"etc/c"', 'false'], '', 'bad-config'),
+        ('config-type-before-later-duplicate', [file('etc/c')], ['false', '"etc/c"', '"etc/c"'], '', 'field-type'),
+        ('config-needs-file', [file('etc/c', 'dir')], ['"etc/c"'], '', 'bad-config'),
+        ('config-duplicate-is-byte-exact', [file('etc/é'), file('etc/e\u0301')], ['"etc/é"', '"etc/e\u0301"'], '', None),
+    ]:
+        yield name, manifest(files, configs, features=features), (reason,) if reason else ()
+
+
+def answer(program, path, name, raw):
+    path.write_bytes(raw)
+    argv = [str(program), 'check-manifest', str(path)]
+    cap = os.environ.get('PAXAGE_ROW_CAP')
+    if cap:
+        argv = ['/bin/bash', cap, '128', '10', '--', *argv]
+    p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=25)
+    return [name, sha(raw), p.returncode, p.stdout.decode(), p.stderr.decode()]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('program', type=Path)
+    ap.add_argument('--capture', type=Path, help='write old answers to a new file instead of checking the committed answers')
+    args = ap.parse_args()
+    program = args.program.resolve(strict=True)
+    expected = [] if args.capture else [json.loads(line) for line in GOLDEN.read_text().splitlines()]
+    actual, red = [], 0
+    (ROOT / 'target').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='manifest-refusals-', dir=ROOT / 'target') as temp:
+        path = Path(temp) / 'input.manifest'
+        for n, (name, raw, words) in enumerate(cases()):
+            record = answer(program, path, name, raw)
+            if words:
+                possible = [(1, '', f'paxage: {word}\n') for word in words]
+            else:
+                possible = [(0, f'manifest ok sha256={record[1]} bytes={len(raw)}\n', '')]
+            ok = tuple(record[2:]) in possible
+            if not args.capture:
+                ok &= n < len(expected) and record == expected[n]
+            if not ok:
+                print(f'FAIL manifest-refusals-{name} got={record[2:]!r} '
+                      f'want={expected[n][2:] if n < len(expected) else possible!r}', flush=True)
+                red += 1
+            actual.append(record)
+            if (n + 1) % 100 == 0:
+                print(f'checked={n + 1} red={red}', flush=True)
+    if not args.capture and len(expected) != len(actual):
+        print(f'FAIL manifest-refusals-count want={len(expected)} got={len(actual)}', flush=True)
+        red += 1
+    if args.capture and not red:
+        with args.capture.open('x') as out:
+            for record in actual:
+                out.write(json.dumps(record, separators=(',', ':')) + '\n')
+    if not red:
+        pairs = len(KINDS) * (len(KINDS) - 1) // 2
+        print(f'PASS manifest-refusals cases={len(actual)} kinds={len(KINDS)} pairs={pairs}', flush=True)
+    return int(red > 0)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
