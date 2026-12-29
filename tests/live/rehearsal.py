@@ -17,7 +17,8 @@ network fails later, it exits 75, which is no verdict. All requests are GET.
 
     image     both copies are there, equal, root's, 0755, with one link; the anchor; one maintenance entry, not the default
     first     a machine that never recorded a package: an ordinary start ends at login, `status` at the maintenance prompt
-              says what is missing, `init` sets packages up, and the next start makes both copies the accepted client
+              says what is missing, `init` sets packages up, and the next start leaves both copies alone: the client's record
+              begins with the first `install pxg`
     before    the ordinary start after that has nothing to say
     up        install pxg, on trial, exit, retry: accepted; then another package
     quiet     the next ordinary start has nothing to say
@@ -607,7 +608,7 @@ def passed(new):
     return f'client: {new} passed its trial and is the recovery copy too'
 
 
-def first(s, release, client):
+def first(s, client):
     """The machine as its owner has it: a client, and never a package."""
     s.says('first-start', s.ordinary(), LOGIN)
 
@@ -621,7 +622,7 @@ def first(s, release, client):
     s.start(session)
     s.holds('first-init', client, client)
     s.says('first-next', s.ordinary(), IDLE, ENTERED, LOGIN)
-    s.holds('first-next', client, client, f'active {release} {client}', 'trial -', 'attempt 0', 'failed -', left=False)
+    s.holds('first-next', client, client, left=False)
 
 
 def rehearse(s, site, release):
@@ -742,7 +743,7 @@ def go(o, s):
     print(f'VERSIONS {s.tag} image={client.release} own={site.own} new={site.new}', flush=True)
     # The image's build and the package's build of one release need not have the same bytes.
     s.names[client.digest] = 'image'
-    first(s, client.release, 'image')
+    first(s, 'image')
 
     def fresh():
         s.copied()
