@@ -212,7 +212,7 @@ the host's own request count.
 
 ## The dress rehearsal
 
-`rehearsal.py` takes a disk that a PAX image's own installer made, and lets the client there replace itself from the public
+`rehearsal.py` takes a disk that a PAX image's own installer made, or with `--image` has a stick make one, and lets the client there replace itself from the public
 repository: up, back to the image's release by name, and up again. It changes nothing on the disk but root's password, in a
 copy. It needs an image whose client has a trial and two such releases on the public site; until then it exits 75 and says
 what is missing. `--stand-in` tries the script itself before that, on a disk of any image, with this tree's client and a test

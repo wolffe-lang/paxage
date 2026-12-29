@@ -2,10 +2,11 @@
 """The dress rehearsal: an installed PAX, as its own installer left it, replaces its client from the public repository.
 Linux/KVM, as root in a container.
 
-    rehearsal.py --disk DISK --pax PAX --out OUT [--leg bios|uefi] [--ahead VERSION] [--stand-in]
+    rehearsal.py (--image IMAGE [--keep DISK] | --disk DISK) --pax PAX --out OUT [--leg bios|uefi] [--ahead VERSION] [--stand-in]
 
 DISK is a whole disk that the image's own installer made, set up so that an ordinary start ends at `pax login:`, and
-stopped cleanly. It is copied and never written. Nothing of the guest is replaced: its boot loader, menu, kernel, init,
+stopped cleanly. It is copied and never written. With --image the disk is made first: the live system of IMAGE, a whole
+stick, is started and its own `pax-install` writes a new disk, in its scripted form; --keep keeps that disk. Nothing of the guest is replaced: its boot loader, menu, kernel, init,
 client, recovery copy, trust anchor, CA bundle and network setup are the image's. Only root's password is set, in the
 copy. The disk is an NVMe one, the network QEMU's own, the clock the host's.
 
@@ -24,7 +25,8 @@ network fails later, it exits 75, which is no verdict. All requests are GET.
 Every step reads the console and then the stopped disk; the disk decides. --ahead takes a named later version instead of
 the newest. --stand-in tries this program itself before there is such an image or a second release: the client of this
 tree, both copies, a maintenance entry, a test certificate and generation 0 of a test repository are put into the copy,
-and that repository is all the network there is. It says STAND-IN on every row, and it proves nothing about an image.
+and that repository is all the network there is. Each thing put there has a line PLANTED, and what the image had before has lines
+AS-SHIPPED. It says STAND-IN on every row, and it proves nothing about an image.
 """
 import argparse
 from contextlib import contextmanager
@@ -56,6 +58,7 @@ PIN, ANCHOR, INIT, NET = (P[n] for n in ('PIN', 'ANCHOR', 'INIT', 'NET'))
 WORD, CA, MENU = 'pax.maintenance=pxg', 'etc/ssl/certs/ca-roots.der', '/boot/limine/limine.conf'
 TOO_OLD, OTHER = '0.5.0-1', 'molt'
 ESP = bytes.fromhex('28732ac11ff8d211ba4b00a0c93ec93b')
+MIB = 12288
 
 
 def sha(data):
@@ -87,6 +90,8 @@ def cut_out(disk, place, part):
 
 def put_back(part, disk, place):
     run('dd', f'if={part}', f'of={disk}', 'bs=1M', 'oflag=seek_bytes', f'seek={place[0]}', 'conv=notrunc', 'status=none')
+    # Every block was written; the empty ones need no room.
+    subprocess.run(['fallocate', '-d', str(disk)], capture_output=True)
 
 
 def debugfs(part, *commands, write=False):
@@ -199,6 +204,49 @@ def press(con, *names):
         s.close()
 
 
+@contextmanager
+def machine(out, *extra):
+    """QEMU with these words more, through PAX's own runner."""
+    shim = out / 'qemu'
+    shim.write_text('#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\n'
+                    f'if "-machine" in a: a.extend({list(extra)!r})\n'
+                    'os.execvp("qemu-system-x86_64", ["qemu-system-x86_64", *a])\n')
+    shim.chmod(0o700)
+    with patch.dict(os.environ, PAX_QEMU=str(shim)):
+        yield
+
+
+def install(o, rows, disk):
+    """The disk, from the image's live system and its own installer: the plan is asked for its token, and the install is given it."""
+    out = o.out / 'install'
+    out.mkdir()
+    stick = out / 'stick.img'
+    run('cp', '--sparse=always', o.image, stick)
+    stick.chmod(0o600)
+    with open(disk, 'wb') as f:
+        f.truncate(MIB << 20)
+    rows.ROOT = runner(o, 'installer', '--boot-ahci', '--nvme', str(disk))
+    rows.ARGS = SimpleNamespace(leg=o.leg, accel=o.accel)
+    with machine(out, '-m', '8192M'):
+        con = rows.Console(out, stick)
+    try:
+        need(con.wait(r'^login: ', 600), f'the live system did not come to its login: {con.text()}')
+        con.type('root')
+        need(con.wait(r'[$#] $', 60), 'no live shell')
+        need(con.command("echo 'model=QEMU NVMe Ctrl serial=paxnvme0' > /tmp/allow", 1) is not None, 'the live shell does not answer')
+        common = '--target nvme0n1 --seed rehearsal --user pax --games no --allow-list /tmp/allow'
+        plan = con.command(f'pax-install --dry-run {common}', 2, 600) or ''
+        token = re.search(r'^confirmation (.+)$', plan, re.M)
+        need(token, f'the installer made no plan: {plan[-600:]}')
+        said = con.command(f'pax-install --install {common} --confirm "{token[1]}"; echo INSTALL-EXIT-$?', 3, 3000) or ''
+        need('INSTALL-EXIT-0' in said.splitlines(), f'the installer did not finish: {(said or con.text(1500))[-1500:]}')
+        need(con.command('sync', 4, 120) is not None, 'no answer after the install')
+    finally:
+        con.quit()
+        stick.unlink()
+    print(f'INSTALLED by the image\'s own installer: {token[1]}', flush=True)
+
+
 class Installed(S['System']):
     """The copy of the installed disk, with the rows of self_upgrade.System on what the image brought."""
 
@@ -264,7 +312,6 @@ class Installed(S['System']):
         say(f'{self.tag} image-entry', len(have) == 1 and have[0] > 0, f'the menu: {listed}')
         need(len(have) == 1, 'there is no single maintenance entry to start')
 
-    @contextmanager
     def machine(self, out):
         extra = ['-m', '2048M', '-device', 'virtio-net-pci,netdev=net']
         if self.server:
@@ -273,13 +320,7 @@ class Installed(S['System']):
                       f'user,id=net,restrict=on,guestfwd=tcp:10.0.2.100:443-cmd:python3 -I {HERE / "relay.py"} {self.port}']
         else:
             extra += ['-rtc', 'base=utc,clock=host', '-netdev', 'user,id=net', '-object', f'filter-dump,id=dump,netdev=net,file={out / "net.pcap"}']
-        shim = out / 'qemu'
-        shim.write_text('#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\n'
-                        f'if "-machine" in a: a.extend({extra!r})\n'
-                        'os.execvp("qemu-system-x86_64", ["qemu-system-x86_64", *a])\n')
-        shim.chmod(0o700)
-        with patch.dict(os.environ, PAX_QEMU=str(shim)):
-            yield
+        return machine(out, *extra)
 
     def start(self, session, maintenance=True, more=()):
         """One start from the disk's own menu; its power is cut at the end of `session`."""
@@ -287,6 +328,10 @@ class Installed(S['System']):
         out = self.top / f'start-{self.n}'
         out.mkdir()
         listed = entries(self.menu())
+        if self.o.stand_in and not any(WORD in words for _, words in listed):
+            print(f'MENU {self.tag}: the system took the planted entry away before start-{self.n}', flush=True)
+            self.entry()
+            listed = entries(self.menu())
         self.rows.ARGS = SimpleNamespace(leg=self.leg, accel=self.o.accel)
         with self.machine(out):
             con = self.rows.Console(out, self.img)
@@ -324,6 +369,22 @@ class Installed(S['System']):
         with patch.dict(S['T'], out_of=lambda img, part: cut_out(img, self.at, part)):
             return super().offline(change)
 
+    def entry(self):
+        """One menu entry more, on the boot partition of the copy."""
+        (self.top / 'menu').write_text(with_maintenance(self.menu()))
+        run('mcopy', '-o', '-i', f'{self.img}@@{self.esp[0]}', self.top / 'menu', '::' + MENU)
+        print(f'PLANTED {self.tag}: a maintenance entry, last in the boot menu', flush=True)
+
+    def shipped(self):
+        """What the image had, before anything is put there."""
+        both = [read(self.part, p) for p in (CLIENT, RECOVERY)]
+        program = self.top / 'client'
+        program.write_bytes(both[0])
+        program.chmod(0o755)
+        said = subprocess.run([program, 'version'], capture_output=True, text=True, timeout=60).stdout.strip() if both[0] else 'no client'
+        print(f'AS-SHIPPED {self.tag}: {said}; recovery copy {"absent" if not both[1] else "equal" if both[0] == both[1] else "another program"}', flush=True)
+        print(f'AS-SHIPPED {self.tag}: menu {entries(self.menu())}', flush=True)
+
     def close(self):
         if self.server:
             H['TLS']['stop'](self.server)
@@ -344,11 +405,12 @@ def stand_in(s, o, ct, site):
         shutil.copyfile(ct.BIN, tree / p)
         (tree / p).chmod(0o755)
     plant(s.part, tree)
+    for p in sorted(tree.rglob('*')):
+        if p.is_file():
+            print(f'PLANTED {s.tag}: /{p.relative_to(tree)}', flush=True)
     shutil.rmtree(tree)
-    text = s.menu()
-    if not any(WORD in words for _, words in entries(text)):
-        (s.top / 'menu').write_text(with_maintenance(text))
-        run('mcopy', '-o', '-i', f'{s.img}@@{s.esp[0]}', s.top / 'menu', '::' + MENU)
+    if not any(WORD in words for _, words in entries(s.menu())):
+        s.entry()
 
 
 # ------------------------------------------------------------------ the rows
@@ -424,6 +486,7 @@ def go(o, s):
         ct.BIN, ct.WORK = ROOT / 'target/static/paxage', o.out
         said = subprocess.run([ct.BIN, 'version'], capture_output=True, text=True, timeout=60).stdout.split()
         site = private(o, ct, said[1])
+        s.shipped()
         stand_in(s, o, ct, site)
     s.image()
     o.roots = read(s.part, CA)
@@ -436,22 +499,34 @@ def go(o, s):
     rehearse(s, site, client.release)
 
 
-def runner(o):
-    """PAX's own console and QEMU, with the image given as the machine's NVMe disk."""
+def runner(o, name, *words):
+    """A directory with PAX's own QEMU runner, given these words first and time enough for an install."""
+    at = o.out / f'runner-{name}'
+    (at / 'tools').mkdir(parents=True)
+    tool = at / 'tools/qemu-run'
+    tool.write_text('#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\na[a.index("--timeout")+1]="3600"\n'
+                    f'p={str(o.pax / "tools/qemu-run")!r}\nos.execv(p, [p, *{list(words)!r}, *a])\n')
+    tool.chmod(0o755)
+    return at
+
+
+def pax_console(o):
+    """The console of PAX's own tests."""
     spec = importlib.util.spec_from_file_location('pax_init', o.pax / 'tests/mpx5-init.d/rows.py')
     rows = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rows)
-    rows.ROOT = o.out / 'runner'
-    (rows.ROOT / 'tools').mkdir(parents=True)
-    (rows.ROOT / 'tools/qemu-run').write_text(f'#!/bin/sh\nexec "{o.pax}/tools/qemu-run" --boot-nvme "$@"\n')
-    (rows.ROOT / 'tools/qemu-run').chmod(0o755)
     return rows
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ('disk', 'pax', 'out'):
-        p.add_argument('--' + name, type=lambda x: Path(x).resolve(), required=True)
+    path = {'type': lambda x: Path(x).resolve()}
+    for name in ('pax', 'out'):
+        p.add_argument('--' + name, required=True, **path)
+    given = p.add_mutually_exclusive_group(required=True)
+    given.add_argument('--image', **path)
+    given.add_argument('--disk', **path)
+    p.add_argument('--keep', **path)
     p.add_argument('--leg', choices=['bios', 'uefi'], default='uefi')
     p.add_argument('--accel', default='kvm')
     p.add_argument('--ahead', default='')
@@ -463,7 +538,13 @@ def main():
     o.out.mkdir(parents=True)
     s = None
     try:
-        s = Installed(o, runner(o))
+        rows = pax_console(o)
+        if o.image:
+            o.disk = o.keep or o.out / 'installed.img'
+            install(o, rows, o.disk)
+        # The installed disk is the machine's NVMe one.
+        rows.ROOT = runner(o, 'installed', '--boot-nvme')
+        s = Installed(o, rows)
         go(o, s)
     except SiteUnusable as e:
         print(f'SITE-UNUSABLE {e}', flush=True)
@@ -473,6 +554,8 @@ def main():
     finally:
         if s:
             s.close()
+        if o.image and not o.keep and o.disk:
+            o.disk.unlink(missing_ok=True)
     failed = S['say'].__globals__['failed']
     print(f'{s.tag if s else o.leg} rehearsal rows: {failed} failed', flush=True)
     return int(bool(failed))
