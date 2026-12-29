@@ -49,7 +49,7 @@ packages rendered 201 files and 450,787 bytes in 1.8 s at a peak of 62 MB.
 | `packages/NAME/ARCH/SLOT/index.html` | every listed version of that identity, newest first, with its label |
 | `packages/NAME/ARCH/SLOT/versions/v-TOKEN/index.html` | one exact version |
 | `packages/NAME/ARCH/SLOT/versions/v-TOKEN/files/NNNN/index.html` | that version's file inventory, page by page |
-| `get-started/index.html` | the disposable-root walkthrough |
+| `get-started/index.html` | the disposable-root walkthrough, and how a running PAX takes packages |
 | `trust/index.html` | the current root's role thresholds, key IDs and expiries |
 | `status/index.html` | the verified generation's role envelopes, deadline and counts |
 | `404.html` | not-found page, written for the site root |
@@ -89,7 +89,13 @@ later step answers such paths from the root.
   with no files says so and has no file pages.
 - **Install text.** Only the disposable-root sequence from [First package](FIRST-PACKAGE.md), with `$PXG`,
   `$REPO` and `$TLS_ROOTS` as on the get-started page and the exact `NAME=VERSION`, under the experimental warning.
-  No page shows a command for the running system.
+  It links to the section below; no other page than get-started shows a command for the running system.
+- **On a running PAX.** The get-started page says what an image needs for it (the recovery copy and a maintenance entry), and
+  has the commands of the maintenance prompt: `init` with PAX's own repository and trust anchor, `install NAME` and
+  `upgrade NAME`. Then it says how pxg replaces itself: the self-test, what "on trial" means, how a trial is finished, what a
+  failure does, and that 0.6.0 is the lowest version to go back to ([Transactions](TRANSACTIONS.md) X14).
+- **Pages of `pxg`.** A version that can be installed says whether a running PAX can take it as its client: from 0.6.0-1 on it
+  can, and before that it cannot, because such a client has no trial.
 - **Status.** Each role's version, envelope SHA-256 and length (the bytes the trust state accepted), its expiry,
   the earliest expiry, the verification time given by `--now`, the package, version and architecture counts, and
   the generation identity. The signed time is not recorded. Every page carries "Verified at TIME; metadata expires
