@@ -189,6 +189,7 @@ pub fn parse(bytes: List[byte]) -> Data {
 pub fn children(d: Data, parent: int) -> List[int] {
     var ids = List[int]()
     for i in 0..d.nodes.len {
+        // manifest-work fields
         if d.nodes[i].parent == parent { (mut ids).push(i) }
     }
     ids
@@ -197,6 +198,7 @@ pub fn children(d: Data, parent: int) -> List[int] {
 /// Lookup a unique object key; -1 means absent.
 pub fn field(d: Data, parent: int, key: str) -> int {
     for i in 0..d.nodes.len {
+        // manifest-work fields
         if d.nodes[i].parent == parent && d.nodes[i].key == key { return i }
     }
     -1

@@ -189,7 +189,10 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str 
         if e != "" { return e }
         let name = string(d, c, "path")
         if !payload_path(name) { return "bad-path" }
-        for old in names { if old == name { return "duplicate-path" } }
+        for old in names {
+            // manifest-work inventory
+            if old == name { return "duplicate-path" }
+        }
         (mut names).push(name)
         let mode = integer(d, c, "mode")
         let owner = integer(d, c, "owner")
@@ -217,6 +220,7 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str 
                 if !payload_path(target) { return "bad-link" }
                 var found = false
                 for other in cs {
+                    // manifest-work inventory
                     if string(d, other, "path") == target && string(d, other, "type") == "file" {
                         if integer(d, c, "mode") != integer(d, other, "mode") ||
                             integer(d, c, "owner") != integer(d, other, "owner") ||
@@ -237,6 +241,7 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str 
         let a = string(d, c, "path")
         if string(d, c, "type") != "dir" {
             for other in cs {
+                // manifest-work inventory
                 if text.starts_with(string(d, other, "path"), "{a}/") { return "path-conflict" }
             }
         }
@@ -246,10 +251,14 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str 
         if d.nodes[c].kind != "string" { return "field-type" }
         let v = d.nodes[c].text
         if !text.starts_with(v, "etc/") { return "bad-config" }
-        for old in seen { if old == v { return "bad-config" } }
+        for old in seen {
+            // manifest-work inventory
+            if old == v { return "bad-config" }
+        }
         (mut seen).push(v)
         var found = false
         for f in cs {
+            // manifest-work inventory
             if string(d, f, "path") == v && string(d, f, "type") == "file" { found = true }
         }
         if !found { return "bad-config" }

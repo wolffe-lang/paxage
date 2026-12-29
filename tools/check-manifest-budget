@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Check growth by counting examined candidates, not by inferring it from time.
+
+Prediction: doubling regular targets/links/configs on the old check exceeds
+2.5x inventory work and 2.1x field work. Release check-manifest and rescue
+exceed the generous time envelopes, and rescue exceeds 160 MiB RSS. The
+smaller target numbers themselves are measured separately from these alarms.
+
+Usage: check-manifest-budget steps WOLF | resources RELEASE_BINARY [--timed]
+On macOS timings are diagnostic only; RSS and work are correctness checks.
+Set PAXAGE_ROW_CAP to the absolute path of a cap wrapper, if the host needs it.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+INPUT = runpy.run_path(str(ROOT / 'tests/manifests/budget-inputs.py'))
+CAP = os.environ.get('PAXAGE_ROW_CAP')
+
+
+def bounded(argv, mib=128, seconds=30):
+    args = [str(arg) for arg in argv]
+    return ['/bin/bash', CAP, str(mib), str(seconds), '--', *args] if CAP else args
+
+
+def row(ok, name, detail):
+    print(f'{"PASS" if ok else "FAIL"} {name} {detail}', flush=True)
+    return int(not ok)
+
+
+def build_probe(wolf, here):
+    src = here / 'src'
+    shutil.copytree(ROOT / 'src', src, ignore=shutil.ignore_patterns('.lu-cache'))
+    # Each annotation marks one candidate examination. Emit a byte from that
+    # precise operation in the copy; neither shipped code nor its timings change.
+    pattern = re.compile(r'^(\s*)// manifest-work (inventory|fields)$', re.M)
+    seen = set()
+
+    def emit(match):
+        name = match[2]
+        seen.add(name)
+        return match[1] + f'print("{name[0]}")'
+
+    for source in src.rglob('*.lu'):
+        raw = source.read_text()
+        changed = pattern.sub(emit, raw)
+        if raw != changed:
+            source.write_text(changed)
+    if seen != {'inventory', 'fields'}:
+        raise RuntimeError(f'missing work annotations: {seen}')
+    probe = src / 'manifest_work_probe.lu'
+    shutil.copyfile(ROOT / 'tests/manifests/work-probe.lu', probe)
+    program = here / 'work-probe'
+    subprocess.run(bounded([wolf, 'build', '--deny-warnings', probe, '-o', program], 1024, 120),
+                   check=True, cwd=src)
+    return program
+
+
+def steps(wolf, here):
+    program = build_probe(wolf, here)
+    numbers = []
+    for groups in (32, 64):
+        fixture = here / 'mixed.manifest'
+        fixture.write_bytes(INPUT['mixed'](groups))
+        child = subprocess.run(bounded([program, fixture]), capture_output=True, check=True)
+        data = child.stdout
+        i, f = data.count(b'i\n'), data.count(b'f\n')
+        if len(data) != 2 * (i + f) or not (i and f) or child.stderr:
+            raise RuntimeError(f'unexpected probe output: {data[:120]!r} {child.stderr[:120]!r}')
+        numbers.append((i, f))
+    red = 0
+    for name, index, limit in [('inventory', 0, 2.5), ('fields', 1, 2.1)]:
+        a, b = numbers[0][index], numbers[1][index]
+        red += row(b <= limit * a, f'manifest-{name}-work',
+                   f'64={a} 128={b} ratio={b / a:.3f} limit={limit}')
+    return red
+
+
+def sample(argv):
+    """Measure the exact CLI process, not the resource wrapper or fixture builder."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        start = time.monotonic()
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err) as proc:
+            _, status, used = os.wait4(proc.pid, 0)
+            proc.returncode = os.waitstatus_to_exitcode(status)
+        elapsed = time.monotonic() - start
+        mib = used.ru_maxrss / (1048576 if sys.platform == 'darwin' else 1024)
+        out.seek(0)
+        err.seek(0)
+        print(proc.returncode, elapsed, used.ru_utime + used.ru_stime, mib)
+        print(out.read(4096).hex())
+        print(err.read(4096).hex())
+
+
+def measure(argv):
+    # Starting a tiny driver under the cap leaves measurements inside it, so
+    # the wrapper's own memory, scheduling and wait time are not counted.
+    proc = subprocess.run(bounded([sys.executable, '-I', Path(__file__).resolve(), '--sample', *argv], 1024, 90),
+                          check=True, capture_output=True)
+    info, out, err = proc.stdout.decode().splitlines()
+    code, wall, cpu, mib = info.split()
+    return int(code), bytes.fromhex(out), bytes.fromhex(err), float(wall), float(cpu), float(mib)
+
+
+def resources(exe, here, timed):
+    red = 0
+    for n, dirs, limit in [(200, (), 0.010), (1597, ('usr', 'usr/share', 'usr/share/sample'), 0.250)]:
+        raw = INPUT['regular'](n, dirs=dirs)
+        fixture = here / 'size.manifest'
+        fixture.write_bytes(raw)
+        code, out, err, wall, cpu, mib = measure([exe, 'check-manifest', fixture])
+        want = f'manifest ok sha256={INPUT["sha"](raw)} bytes={len(raw)}\n'.encode()
+        red += row((code, out, err) == (0, want, b''), f'manifest-{n}-valid', f'exit={code} stderr={err!r}')
+        figures = f'cpu={cpu:.6f}s wall={wall:.6f}s peak={mib:.2f}MiB limit={limit}s'
+        if timed:
+            red += row(cpu <= limit, f'manifest-{n}-time', figures)
+        else:
+            print(f'MEASURE manifest-{n}-time {figures} (not gated)', flush=True)
+    root = here / 'root'
+    INPUT['make_rescue'](root)
+    code, out, err, wall, cpu, mib = measure([exe, 'rescue', '--root', root])
+    ok = (code, out, err) == (0, b'rescue: nothing to do\n', b'')
+    red += row(ok, 'manifest-rescue-valid', f'exit={code} stdout={out!r} stderr={err!r}')
+    if ok:
+        red += row(mib <= 160, 'manifest-rescue-peak', f'peak={mib:.2f}MiB limit=160MiB')
+        figures = f'cpu={cpu:.6f}s wall={wall:.6f}s limit=2.0s'
+        if timed:
+            red += row(cpu <= 2.0, 'manifest-rescue-time', figures)
+        else:
+            print(f'MEASURE manifest-rescue-time {figures} (not gated)', flush=True)
+    return red
+
+
+def main():
+    if len(sys.argv) > 2 and sys.argv[1] == '--sample':
+        sample(sys.argv[2:])
+        return 0
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('mode', choices=['steps', 'resources'])
+    ap.add_argument('program', type=Path)
+    ap.add_argument('--timed', action='store_true')
+    args = ap.parse_args()
+    if args.timed and (args.mode != 'resources' or sys.platform == 'darwin'):
+        ap.error('--timed needs a designated non-macOS performance host')
+    parent = ROOT / 'target'
+    parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='manifest-budget-', dir=parent) as tmp:
+        here, program = Path(tmp), args.program.resolve(strict=True)
+        red = steps(program, here) if args.mode == 'steps' else resources(program, here, args.timed)
+    return int(red != 0)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

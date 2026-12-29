@@ -1,0 +1,14 @@
+// Built from an instrumented copy, never linked into either application binary.
+use literal
+use schema
+
+fn main() -> int {
+    let args = env_args()
+    if args.len != 1 { return 2 }
+    let raw = fs_read_text(args[0]) else |_| { return 2 }
+    let doc = literal.parse(raw.bytes())
+    if doc.error != "" { eprint(doc.error); return 1 }
+    let err = schema.manifest(doc, 0)
+    if err != "" { eprint(err); return 1 }
+    0
+}
