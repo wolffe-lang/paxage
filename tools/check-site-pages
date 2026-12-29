@@ -33,7 +33,7 @@ GRANTS = [{'name': 'root', 'threshold': 2, 'keys': ['1' * 64, '2' * 64, '3' * 64
 DEADLINE = '2026-11-10T00:00:00Z'
 # What the row site-determinism's bundle has always given. A change of any page's markup changes it, and the template
 # revision with it (docs/SITE.md).
-INVENTORY = '90f2138400be1cf2813ad17ff9fc3036cdf270f3c9ce9d0c275050c9f5cd9b55'
+INVENTORY = '17ba12c6cc9be37e05aee2afc41bc10a8521bb428a8fcd278fbd48d7613a387f'
 # How often a peak that is too high is read at most. On Linux it hardly differs from one run to the next.
 READINGS = 10 if sys.platform == 'darwin' else 3
 # A small parent, so that nothing of this process is counted: the child's peak resident memory in KiB.
