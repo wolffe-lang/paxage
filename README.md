@@ -15,15 +15,18 @@ PAX roots now have an explicit device-bound live ordered-ext3 qualification path
 its parser is tested, but guest transactions and the PAX power-cut witness remain
 unverified. Plain ext2 stays refused. The live root `/` requires the PAX boot and recovery
 contract in [Transactions X1](docs/TRANSACTIONS.md), and only an authenticated
-maintenance session may change it. Release 0.5.1 enrolls it against a local
+maintenance session may change it. paxage enrolls it against a local
 repository and installs from there, or against the exact official HTTPS origin
 and installs and upgrades from there; an install or upgrade changes only the
 packages it was asked to. Over HTTPS it may also move the signed `pax-kernel`
 package to another version, and after PAX rolls back a failed kernel trial,
 rescue puts the database back on the running kernel. If that reconciliation leaves
 work pending or cannot confirm a complete generation, rescue exits 9 and the boot
-stays at the rescue prompt. A new client alone does
-not enable this on an older image. The HTTPS transport is experimental. A public repository is available at
+stays at the rescue prompt. The package `pxg` can replace the client itself there: a new client
+takes over after its self-test, is on trial until the next start, and is followed or replaced by
+the old one ([Transactions X14](docs/TRANSACTIONS.md)). This is tested in PAX guests, with power cuts, from a
+test repository; no machine has done it from the public one yet. A new client alone does
+not enable any of this on an older image. The HTTPS transport is experimental. A public repository is available at
 `https://pkg.lupp.us/pax/`; the released 0.2.1 Linux client has fetched, staged and
 installed a package from it into a disposable journalled root. Start with the
 [trust anchor](docs/TRUST-ANCHOR.md) and [first-package walkthrough](docs/FIRST-PACKAGE.md).
@@ -33,24 +36,24 @@ strict Ed25519 verification. Fuzz, growth rows and large-input measurements run
 only on Linux under a 2 GiB cap, never on the Mac.
 The name has not been registered in any package registry.
 
-## Install 0.5.1
+## Install
 
 Release preparation targets macOS arm64 (`aarch64-apple-darwin`) and Linux
 x86-64 (`x86_64-unknown-linux-gnu`). A release workflow creates a **draft**;
-these instructions apply only once `v0.5.1` has been published on the
+these instructions apply only once `v0.6.0` has been published on the
 [release page](https://github.com/wolffe-lang/paxage/releases).
 Other platforms have no prebuilt archive in this release.
 
-Download `paxage-0.5.1-TARGET.tar.gz` and its `.sha256` sidecar into an empty
+Download `paxage-0.6.0-TARGET.tar.gz` and its `.sha256` sidecar into an empty
 directory, replacing `TARGET` with your platform above. Before unpacking, run:
 
 ```sh
 # Linux:
-sha256sum -c paxage-0.5.1-TARGET.tar.gz.sha256
+sha256sum -c paxage-0.6.0-TARGET.tar.gz.sha256
 # macOS:
-shasum -a 256 -c paxage-0.5.1-TARGET.tar.gz.sha256
-tar -xzf paxage-0.5.1-TARGET.tar.gz
-cd paxage-0.5.1-TARGET
+shasum -a 256 -c paxage-0.6.0-TARGET.tar.gz.sha256
+tar -xzf paxage-0.6.0-TARGET.tar.gz
+cd paxage-0.6.0-TARGET
 ./paxage --version
 ```
 
@@ -65,13 +68,14 @@ known; preparation does not imply that either package is already available.
 This release is experimental. Its HTTPS client can read the public repository,
 and it includes the external-signing ceremony verbs. `verify --unowned` reports the
 paths nothing in a root accounts for, and `trust reset` moves a damaged trust state
-aside under the root lock. Its `repo inspect`, `repo attach` and `repo commit` read a
-targets file larger than 16 KiB, which 0.3.0 and earlier refused. On PAX it changes the live root
+aside under the root lock. `versions` lists what a repository has of a package, and `install NAME=OLDER` goes back. On PAX it changes the live root
 only in an authenticated maintenance boot: it installs from a local repository, or installs and upgrades
 (`upgrade NAME...` or `upgrade all`) from the official HTTPS repository, changing only the packages asked
 for. Over HTTPS it can move the signed `pax-kernel` package to another version, and `rescue` puts the
-database back on the running kernel after PAX rolls back a failed kernel trial. Each of these needs a PAX
-image that supports it (see the changelog).
+database back on the running kernel after PAX rolls back a failed kernel trial. `install pxg` and
+`upgrade pxg` replace the client itself, with a trial at the next start; 0.6.0 is the lowest version a running PAX
+goes back to. Each of these needs a PAX image that supports it: the client's recovery copy,
+`/usr/lib/pax-recovery/pxg`, and a maintenance entry in the boot menu.
 [First package](docs/FIRST-PACKAGE.md) names the independent trust anchor, explicit
 TLS CA bundle and disposable-root setup. The walkthrough makes no live-root writes and does
 not establish PAX guest network installation. Do not use it
