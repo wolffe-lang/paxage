@@ -209,3 +209,11 @@ holds each command's exit, time, new TCP connections, bytes and estimated
 requests (read from QEMU's capture; HTTPS hides the requests themselves), the
 signed metadata versions and installed file digests read from the disk, and
 the host's own request count.
+
+## The dress rehearsal
+
+`rehearsal.py` takes a disk that a PAX image's own installer made, and lets the client there replace itself from the public
+repository: up, back to the image's release by name, and up again. It changes nothing on the disk but root's password, in a
+copy. It needs an image whose client has a trial and two such releases on the public site; until then it exits 75 and says
+what is missing. `--stand-in` tries the script itself before that, on a disk of any image, with this tree's client and a test
+repository. Neither is part of the hosted gate.

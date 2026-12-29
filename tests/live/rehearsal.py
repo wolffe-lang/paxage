@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""The dress rehearsal: an installed PAX, as its own installer left it, replaces its client from the public repository.
+Linux/KVM, as root in a container.
+
+    rehearsal.py --disk DISK --pax PAX --out OUT [--leg bios|uefi] [--ahead VERSION] [--stand-in]
+
+DISK is a whole disk that the image's own installer made, set up so that an ordinary start ends at `pax login:`, and
+stopped cleanly. It is copied and never written. Nothing of the guest is replaced: its boot loader, menu, kernel, init,
+client, recovery copy, trust anchor, CA bundle and network setup are the image's. Only root's password is set, in the
+copy. The disk is an NVMe one, the network QEMU's own, the clock the host's.
+
+What it needs: an image whose client is a release with a trial (0.6.0 or later), that release and a later one as the
+package `pxg` on the public site, and molt. The site is asked first; while something is missing there, or when the
+network fails later, it exits 75, which is no verdict. All requests are GET.
+
+    image     both copies are there, equal, root's, 0755, with one link; the anchor; one maintenance entry, not the default
+    before    an ordinary start of a system without packages ends at login
+    up        enrolled, install pxg, on trial, exit, retry: accepted; then another package
+    quiet     the next ordinary start has nothing to say
+    floor     a client from before the trial is refused by name, and nothing changes
+    back      to the image's own release by name, tried by an ordinary start
+    again     upgrade pxg, tried by an ordinary start
+
+Every step reads the console and then the stopped disk; the disk decides. --ahead takes a named later version instead of
+the newest. --stand-in tries this program itself before there is such an image or a second release: the client of this
+tree, both copies, a maintenance entry, a test certificate and generation 0 of a test repository are put into the copy,
+and that repository is all the network there is. It says STAND-IN on every row, and it proves nothing about an image.
+"""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import secrets
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+S = runpy.run_path(str(HERE / 'self_upgrade.py'))
+P = runpy.run_path(str(HERE / 'public.py'))
+G, H, FX, need, run, say = (S[n] for n in ('G', 'H', 'FX', 'need', 'run', 'say'))
+CLIENT, RECOVERY, BROUGHT, ROOT = (S[n] for n in ('CLIENT', 'RECOVERY', 'BROUGHT', 'ROOT'))
+IDLE, ENTERED, LOGIN = (S[n] for n in ('IDLE', 'ENTERED', 'LOGIN'))
+SiteUnusable = P['SiteUnusable']
+PIN, ANCHOR, INIT, NET = (P[n] for n in ('PIN', 'ANCHOR', 'INIT', 'NET'))
+WORD, CA, MENU = 'pax.maintenance=pxg', 'etc/ssl/certs/ca-roots.der', '/boot/limine/limine.conf'
+TOO_OLD, OTHER = '0.5.0-1', 'molt'
+ESP = bytes.fromhex('28732ac11ff8d211ba4b00a0c93ec93b')
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+# ------------------------------------------------------------------ the disk
+
+def partitions(disk):
+    """Where the boot partition and the root are, in bytes, from the disk's own table: the root is the largest other one."""
+    with open(disk, 'rb') as f:
+        f.seek(512)
+        head = f.read(92)
+        need(head[:8] == b'EFI PART', 'the disk has no GPT')
+        at, count, size = struct.unpack('<QII', head[72:88])
+        f.seek(at * 512)
+        rows = [f.read(size) for _ in range(count)]
+    found = [(r[:16], *struct.unpack('<QQ', r[32:48])) for r in rows if r[:16] != bytes(16)]
+    esp = [(a * 512, (b - a + 1) * 512) for kind, a, b in found if kind == ESP]
+    rest = sorted(((b - a + 1) * 512, a * 512) for kind, a, b in found if kind != ESP)
+    need(len(esp) == 1 and rest, 'no boot partition, or nothing beside it')
+    return esp[0], (rest[-1][1], rest[-1][0])
+
+
+def cut_out(disk, place, part):
+    run('dd', f'if={disk}', f'of={part}', 'bs=1M', 'iflag=skip_bytes,count_bytes', f'skip={place[0]}', f'count={place[1]}',
+        'conv=sparse', 'status=none')
+
+
+def put_back(part, disk, place):
+    run('dd', f'if={part}', f'of={disk}', 'bs=1M', 'oflag=seek_bytes', f'seek={place[0]}', 'conv=notrunc', 'status=none')
+
+
+def debugfs(part, *commands, write=False):
+    p = subprocess.run(['debugfs', *(['-w'] if write else []), '-f', '-', str(part)], input='\n'.join(commands) + '\n',
+                       text=True, capture_output=True, timeout=300)
+    need(p.returncode == 0, f'debugfs: {p.stderr[-300:]}')
+    return p.stdout
+
+
+def read(part, path):
+    return subprocess.run(['debugfs', '-R', f'cat /{path}', str(part)], capture_output=True, check=True, timeout=120).stdout
+
+
+def plant(part, tree):
+    """Every file and directory of TREE into the stopped file system, as root's, with its mode. A directory that is there stays."""
+    lines = []
+    for p in sorted(tree.rglob('*')):
+        at, mode = '/' + p.relative_to(tree).as_posix(), p.stat().st_mode
+        there = debugfs(part, f'stat {at}')
+        if p.is_dir():
+            if 'Type: directory' in there:
+                continue
+            lines.append(f'mkdir {at}')
+        else:
+            lines += [f'rm {at}'] if 'Type: ' in there else []
+            lines.append(f'write {p} {at}')
+        lines += [f'sif {at} mode 0{mode:o}', f'sif {at} uid 0', f'sif {at} gid 0']
+    debugfs(part, *lines, write=True)
+    run('e2fsck', '-fn', part)
+    for p in tree.rglob('*'):
+        need(p.is_dir() or read(part, p.relative_to(tree).as_posix()) == p.read_bytes(), f'{p.name} was not put into the root')
+
+
+def entries(text):
+    """The boot menu's entries: name and kernel words."""
+    out = []
+    for line in text.splitlines():
+        if line.startswith('/'):
+            out.append([line[1:].strip(), []])
+        elif out and line.strip().startswith('cmdline:'):
+            out[-1][1] = line.split(':', 1)[1].split()
+    return out
+
+
+def with_maintenance(text):
+    """The menu with one entry more, last: the first one again, in maintenance."""
+    first = re.search(r'^/.*\n(?:[ \t]+.*\n?)+', text, re.M)[0].rstrip('\n')
+    rest = re.sub(r'(?m)^(\s*cmdline:.*)$', rf'\1 {WORD}', first.split('\n', 1)[1])
+    return text.rstrip('\n') + '\n\n/PAX maintenance\n' + rest + '\n'
+
+
+# ------------------------------------------------------------------ the repository
+
+def public(o, client):
+    """What the public site has: the image's own release, the later one, and the digest each package's client must have."""
+    ctx = ssl.create_default_context(cadata=o.roots)
+
+    def get(path):
+        return P['get'](ctx, path)[0]
+    try:
+        stamp = json.loads(get('metadata/timestamp.json'))['signed']
+        snapshot = json.loads(get(f"metadata/{stamp['meta']['snapshot.json']['version']}.snapshot.json"))['signed']
+        targets = json.loads(get(f"metadata/{snapshot['meta']['targets.json']['version']}.targets.json"))['signed']['targets']
+        files = {}
+        for name, row in targets.items():
+            m = re.fullmatch(r'pxg-(.+)\.manifest', name)
+            if m:
+                text = get(f"targets/{row['hashes']['sha256']}.{name}")
+                need(sha(text) == row['hashes']['sha256'], f'{name} is not what the list says')
+                files[m[1]] = re.search(rf'path: "{BROUGHT}", type: "file".*?sha256: "([0-9a-f]{{64}})"', text.decode())[1]
+    except (OSError, ssl.SSLError, ValueError, KeyError, TypeError) as e:
+        raise SiteUnusable(f'cannot read the site: {type(e).__name__}: {e}') from e
+    return chosen(client, files, any(n.startswith(OTHER + '-') for n in targets), o.ahead)
+
+
+def chosen(client, files, other, ahead):
+    own = client.release + '-1'
+    later = [v for v in files if client.compare(v, own) > 0]
+    new = ahead or next((v for v in later if all(client.compare(v, w) >= 0 for w in later)), '')
+    lost = [f'pxg {v}' for v in (own, TOO_OLD) if v not in files] + ([] if new in later else [f'pxg {new or "after " + own}'])
+    lost += [] if other else [OTHER]
+    if lost:
+        raise SiteUnusable(f'the public list has no {", no ".join(lost)}')
+    return SimpleNamespace(own=own, new=new, other=OTHER, files=files, enroll=True, floor=True)
+
+
+def private(o, ct, release):
+    """The same from a test repository made here: this tree's client, a later one, and paper."""
+    clients = S['Clients'](o.out, ct.BIN)
+    own = ct.Package('pxg', release + '-1', {'usr': ('dir', 0o755), 'usr/lib': ('dir', 0o755), 'usr/lib/paxage': ('dir', 0o755),
+                                             BROUGHT: ('file', 0o755, ct.BIN.read_bytes())})
+    new = clients.package(ct, 'new')
+    paper = ct.Package('paper', '1-1', {'paper.txt': ('file', 0o644, FX['PAPER'])})
+    made = S['plain'](ct, o.out / 'site', [paper, own, new])
+    return SimpleNamespace(own=f'{release}-1', new=S['MADE']['new'][0] + '-1', other='paper', enroll=False, floor=False, made=made,
+                           files={f'{release}-1': sha(ct.BIN.read_bytes()), S['MADE']['new'][0] + '-1': clients.digest('new')})
+
+
+# ------------------------------------------------------------------ the machine
+
+def press(con, *names):
+    """A person's keys, through QEMU's monitor."""
+    for name in names:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(str(con.mon))
+        s.settimeout(5)
+        s.recv(4096)
+        s.sendall(f'sendkey {name}\n'.encode())
+        s.recv(4096)
+        s.close()
+
+
+class Installed(S['System']):
+    """The copy of the installed disk, with the rows of self_upgrade.System on what the image brought."""
+
+    def __init__(self, o, rows):
+        self.o, self.rows, self.n, self.leg, self.fs = o, rows, 0, o.leg, '?'
+        self.tag, self.patience, self.waited, self.server = f'{"STAND-IN " if o.stand_in else ""}{o.leg}', 300, None, None
+        self.top, self.password, self.names = o.out / 'guest', secrets.token_hex(16), {}
+        self.k = SimpleNamespace(clients=SimpleNamespace(name=self.name, names=self.names))
+        self.img, self.part = self.top / 'disk.img', self.top / 'root.part'
+        self.top.mkdir()
+        self.copied()
+
+    def copied(self):
+        run('cp', '--sparse=always', self.o.disk, self.img)
+        self.esp, self.at = partitions(self.img)
+        cut_out(self.img, self.at, self.part)
+        run('e2fsck', '-fn', self.part)
+        shadow = read(self.part, 'etc/shadow').decode()
+        need(re.search(r'^root:', shadow, re.M), 'root has no line in etc/shadow')
+        tree = self.top / 'tree'
+        (tree / 'etc').mkdir(parents=True)
+        hashed = S['T']['hashed'](self.password)
+        (tree / 'etc/shadow').write_text(re.sub(r'(?m)^root:[^:]*:', lambda m: f'root:{hashed}:', shadow, count=1))
+        (tree / 'etc/shadow').chmod(0o600)
+        plant(self.part, tree)
+        shutil.rmtree(tree)
+
+    def name(self, data):
+        return 'absent' if data is None else self.names.get(sha(data), 'other')
+
+    def menu(self):
+        p = subprocess.run(['mtype', '-i', f'{self.img}@@{self.esp[0]}', '::' + MENU], capture_output=True, text=True, timeout=60)
+        need(p.returncode == 0, 'the boot partition has no menu: ' + p.stderr[-200:])
+        return p.stdout
+
+    def ready(self):
+        """The prepared root goes back into the disk, and the image's own client says what it is."""
+        client = self.top / 'client'
+        client.write_bytes(read(self.part, CLIENT))
+        client.chmod(0o755)
+        put_back(self.part, self.img, self.at)
+        self.part.unlink()
+
+        def ask(*a):
+            return subprocess.run([client, *a], capture_output=True, text=True, timeout=60).stdout.split()
+        said = ask('version')
+        need(said[:1] == ['paxage'], 'the image has no bin/pxg that runs here')
+        return SimpleNamespace(release=said[1], digest=sha(client.read_bytes()), compare=lambda a, b: int(ask('compare', a, b)[0]))
+
+    def image(self):
+        """What a PAX image has to bring."""
+        both = [read(self.part, p) for p in (CLIENT, RECOVERY)]
+        say(f'{self.tag} image-copies', bool(both[0]) and both[0] == both[1],
+            f'{CLIENT} has {len(both[0])} bytes, {sha(both[0])[:16]}; {RECOVERY} has {len(both[1])}, {sha(both[1])[:16]}')
+        for row, p in ('client', CLIENT), ('recovery', RECOVERY):
+            text = debugfs(self.part, f'stat /{p}')
+            parts = (r'Type: (\S+)', r'Mode:\s+(\d+)', r'User:\s+(\d+)', r'Group:\s+(\d+)', r'Links: (\d+)')
+            got = [m[1] if m else '?' for m in (re.search(x, text) for x in parts)]
+            say(f'{self.tag} image-{row}-mode', got == ['regular', '0755', '0', '0', '1'], f'{p}: {got}')
+        say(f'{self.tag} image-anchor', sha(read(self.part, PIN[1:])) == ANCHOR, f'{PIN} is not the published root')
+        listed = entries(self.menu())
+        have = [i for i, (_, words) in enumerate(listed) if WORD in words]
+        say(f'{self.tag} image-entry', len(have) == 1 and have[0] > 0, f'the menu: {listed}')
+        need(len(have) == 1, 'there is no single maintenance entry to start')
+
+    @contextmanager
+    def machine(self, out):
+        extra = ['-m', '2048M', '-device', 'virtio-net-pci,netdev=net']
+        if self.server:
+            hours, minutes = divmod(60 + 10 * self.n, 60)
+            extra += ['-rtc', f'base=2026-12-13T{hours:02}:{minutes:02}:00,clock=vm', '-netdev',
+                      f'user,id=net,restrict=on,guestfwd=tcp:10.0.2.100:443-cmd:python3 -I {HERE / "relay.py"} {self.port}']
+        else:
+            extra += ['-rtc', 'base=utc,clock=host', '-netdev', 'user,id=net', '-object', f'filter-dump,id=dump,netdev=net,file={out / "net.pcap"}']
+        shim = out / 'qemu'
+        shim.write_text('#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\n'
+                        f'if "-machine" in a: a.extend({extra!r})\n'
+                        'os.execvp("qemu-system-x86_64", ["qemu-system-x86_64", *a])\n')
+        shim.chmod(0o700)
+        with patch.dict(os.environ, PAX_QEMU=str(shim)):
+            yield
+
+    def start(self, session, maintenance=True, more=()):
+        """One start from the disk's own menu; its power is cut at the end of `session`."""
+        self.n += 1
+        out = self.top / f'start-{self.n}'
+        out.mkdir()
+        listed = entries(self.menu())
+        self.rows.ARGS = SimpleNamespace(leg=self.leg, accel=self.o.accel)
+        with self.machine(out):
+            con = self.rows.Console(out, self.img)
+        try:
+            if maintenance:
+                at = next(i for i, (_, words) in enumerate(listed) if WORD in words)
+                need(con.wait(re.escape(listed[at][0]), 180), 'the menu never showed the maintenance entry')
+                press(con, *['down'] * at, 'ret')
+            answer = session(con)
+        finally:
+            con.quit()
+            log = out / 'serial.log'
+            data = log.read_bytes()
+            log.write_bytes(data.replace(self.password.encode(), b'[removed]'))
+        need(self.password.encode() not in data, 'the console echoed the password')
+        text = G['normalized'](data)
+        found = re.search(r'^root: .* on /: (ext[34]), read-write', text, re.M)
+        need('PANIC' not in text and found, f'start {self.n}: a panic, or no journalled root')
+        self.fs = found[1]
+        for x in S['told'](text):
+            print(f'CONSOLE {self.tag} start-{self.n}: {x}', flush=True)
+        if (out / 'net.pcap').exists():
+            for c in P['capture'](out / 'net.pcap')['connections']:
+                print(f'NETWORK start-{self.n}: {c["sni"] or c["to"]} {c["bytes_in"]} bytes in', flush=True)
+        return answer, text
+
+    def ask(self, con, row, line, code, *words, absent=()):
+        at = con.cursor
+        ok = super().ask(con, row, line, code, *words, absent=absent)
+        if not ok and self.server is None and NET.search(G['normalized'](con.seen[at:con.cursor])):
+            raise SiteUnusable(f'the network failed during {line!r}, so the row before this one is no verdict')
+        return ok
+
+    def offline(self, change=None):
+        with patch.dict(S['T'], out_of=lambda img, part: cut_out(img, self.at, part)):
+            return super().offline(change)
+
+    def close(self):
+        if self.server:
+            H['TLS']['stop'](self.server)
+        for p in (self.img, self.part, self.top / 'client', self.top / 'www'):
+            shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+
+
+def stand_in(s, o, ct, site):
+    """What the image would bring, and a test repository in the place of the public one."""
+    ca = H['TLS']['Authority'](H['TLS']['openssl_binary']()[0], o.out / 'ca', 'private-test')
+    shutil.copytree(site.made.repo, s.top / 'www/pax')
+    s.server, s.port = H['TLS']['serve'](s.top / 'www', *ca.leaf('test', ['DNS:pkg.lupp.us']))
+    tree = s.top / 'tree'
+    (tree / 'etc').mkdir(parents=True)
+    H['prepare'](tree, o, SimpleNamespace(pinned=None), 'install', ca, site.made.trust)
+    for p in (CLIENT, RECOVERY):
+        (tree / p).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ct.BIN, tree / p)
+        (tree / p).chmod(0o755)
+    plant(s.part, tree)
+    shutil.rmtree(tree)
+    text = s.menu()
+    if not any(WORD in words for _, words in entries(text)):
+        (s.top / 'menu').write_text(with_maintenance(text))
+        run('mcopy', '-o', '-i', f'{s.img}@@{s.esp[0]}', s.top / 'menu', '::' + MENU)
+
+
+# ------------------------------------------------------------------ the rows
+
+def waiting(new, old):
+    return f'client: {new} is on trial, and {old} stays as the recovery copy. To finish: exit, then retry, or restart'
+
+
+def passed(new):
+    return f'client: {new} passed its trial and is the recovery copy too'
+
+
+def rehearse(s, site, release):
+    new, own = site.new, site.own
+
+    def label(v):
+        return s.names[site.files[v]]
+
+    def done(v):
+        return f'active {v} {label(v)}', 'trial -', 'attempt 0', 'failed -'
+    s.says('before', s.ordinary(), *([LOGIN] if site.enroll else [IDLE, ENTERED, LOGIN]))
+
+    def up(con):
+        s.enter(con)
+        if site.enroll and not s.ask(con, 'enroll', INIT, 0, 'init ok'):
+            raise ValueError('not enrolled, so nothing more can be asked')
+        if not s.ask(con, 'up', 'install pxg', 0, 'install ok generation=1', waiting(new, release)):
+            raise ValueError('the new client was not put in place')
+        s.ask(con, 'up-on-trial', 'status', 1, f'client {release}; {new} is on trial: exit, then retry, or restart')
+        s.ask(con, 'up-closed', f'install {site.other}', 1, 'paxage: client-trial: …')
+        s.says('up-accept', s.retry(con)[:3], IDLE, passed(new), ENTERED)
+        s.ask(con, 'up-status', 'status', 0, f'client {new}')
+        s.ask(con, 'up-then-install', f'install {site.other}', 0, 'install ok generation=2', absent=['client'])
+        s.ask(con, 'up-then-verify', 'verify', 0, 'verify ok')
+    s.start(up)
+    s.holds('up', label(new), label(new), *done(new))
+    s.says('quiet', s.ordinary(), IDLE, ENTERED, LOGIN)
+    s.holds('quiet', label(new), label(new), *done(new), left=False)
+    generation = 3
+    if site.floor:
+        def floor(con):
+            s.enter(con)
+            s.ask(con, 'floor', f'install pxg={TOO_OLD}', 11, 'install ok generation=3', f'paxage: client-no-trial {TOO_OLD}: …')
+            s.ask(con, 'floor-status', 'status', 0, f'client {new}')
+        s.start(floor)
+        s.holds('floor', label(new), label(new), *done(new))
+        generation = 4
+    else:
+        print(f'SKIP {s.tag} floor: the test repository has no client from before the trial', flush=True)
+
+    def step(row, line, receipt, to, old):
+        def session(con):
+            s.enter(con)
+            if not s.ask(con, row, line, 0, receipt, waiting(to, old)):
+                raise ValueError(f'{to} was not put in place')
+        s.start(session)
+        s.holds(f'{row}-waiting', label(to), label(old), f'active {old} {label(old)}', f'trial {to} {label(to)}', 'attempt 0', 'failed -')
+        s.says(f'{row}-start', s.ordinary(), IDLE, passed(to), ENTERED, LOGIN)
+        s.holds(f'{row}-start', label(to), label(to), *done(to))
+    step('back', f'install pxg={own}', f'install ok generation={generation}', own, new)
+    step('again', 'upgrade pxg', f'upgrade ok generation={generation + 1}', new, own)
+
+    def last(con):
+        s.enter(con)
+        s.ask(con, 'last-status', 'status', 0, f'client {new}')
+        s.ask(con, 'last-verify', 'verify', 0, 'verify ok')
+    s.start(last)
+
+
+def go(o, s):
+    if o.stand_in:
+        ct = FX['transactions']()
+        ct.BIN, ct.WORK = ROOT / 'target/static/paxage', o.out
+        said = subprocess.run([ct.BIN, 'version'], capture_output=True, text=True, timeout=60).stdout.split()
+        site = private(o, ct, said[1])
+        stand_in(s, o, ct, site)
+    s.image()
+    o.roots = read(s.part, CA)
+    client = s.ready()
+    if not o.stand_in:
+        site = public(o, client)
+    print(f'VERSIONS {s.tag} image={client.release} own={site.own} new={site.new}', flush=True)
+    # The image's build and the package's build of one release need not have the same bytes.
+    s.names.update({client.digest: 'image', site.files[site.own]: 'own', site.files[site.new]: 'new'})
+    rehearse(s, site, client.release)
+
+
+def runner(o):
+    """PAX's own console and QEMU, with the image given as the machine's NVMe disk."""
+    spec = importlib.util.spec_from_file_location('pax_init', o.pax / 'tests/mpx5-init.d/rows.py')
+    rows = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rows)
+    rows.ROOT = o.out / 'runner'
+    (rows.ROOT / 'tools').mkdir(parents=True)
+    (rows.ROOT / 'tools/qemu-run').write_text(f'#!/bin/sh\nexec "{o.pax}/tools/qemu-run" --boot-nvme "$@"\n')
+    (rows.ROOT / 'tools/qemu-run').chmod(0o755)
+    return rows
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ('disk', 'pax', 'out'):
+        p.add_argument('--' + name, type=lambda x: Path(x).resolve(), required=True)
+    p.add_argument('--leg', choices=['bios', 'uefi'], default='uefi')
+    p.add_argument('--accel', default='kvm')
+    p.add_argument('--ahead', default='')
+    p.add_argument('--stand-in', action='store_true')
+    o = p.parse_args()
+    need(os.geteuid() == 0, 'requires an isolated container and its root')
+    os.umask(0o022)
+    os.environ['MTOOLS_SKIP_CHECK'] = '1'
+    o.out.mkdir(parents=True)
+    s = None
+    try:
+        s = Installed(o, runner(o))
+        go(o, s)
+    except SiteUnusable as e:
+        print(f'SITE-UNUSABLE {e}', flush=True)
+        return 75
+    except (OSError, ValueError, StopIteration, subprocess.SubprocessError) as e:
+        say(f'{s.tag if s else o.leg} stopped', False, f'{type(e).__name__} {e}')
+    finally:
+        if s:
+            s.close()
+    failed = S['say'].__globals__['failed']
+    print(f'{s.tag if s else o.leg} rehearsal rows: {failed} failed', flush=True)
+    return int(bool(failed))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
