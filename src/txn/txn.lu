@@ -891,7 +891,6 @@ fn parts_dir(n: int) -> str { "{state()}/generations/{n}/parts" }
 /// Why the parts of generation n may not be read on an installed system, or "": their directory has to be root's alone, on
 /// the root's own disk, as every other directory of the installed state.
 fn parts_unsafe(c: Ctx, n: int) -> str {
-    if !walk.installed(c.root) { return "" }
     let at = "live-root-state {parts_dir(n)}"
     let d = walk.dir(c.root, parts_dir(n))
     if d.error != "" { return "{at}: it is missing, a link or no directory" }
