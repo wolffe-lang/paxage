@@ -44,6 +44,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -59,6 +60,9 @@ WORD, CA, MENU = 'pax.maintenance=pxg', 'etc/ssl/certs/ca-roots.der', '/boot/lim
 TOO_OLD, OTHER = '0.5.0-1', 'molt'
 ESP = bytes.fromhex('28732ac11ff8d211ba4b00a0c93ec93b')
 MIB = 12288
+# The live system's shell prompt, after whatever the shell sends to the screen first, or its login.
+SHELL = r'^(?:\x1b\[[0-9;?]*[A-Za-z])*[#$] \Z'
+LIVE = SHELL + r'|^login: \Z'
 
 
 def sha(data):
@@ -117,7 +121,7 @@ def plant(part, tree):
             lines.append(f'mkdir {at}')
         else:
             lines += [f'rm {at}'] if 'Type: ' in there else []
-            lines.append(f'write {p} {at}')
+            lines += [f'cd {os.path.dirname(at)}', f'write {p} {p.name}', 'cd /']
         lines += [f'sif {at} mode 0{mode:o}', f'sif {at} uid 0', f'sif {at} gid 0']
     debugfs(part, *lines, write=True)
     run('e2fsck', '-fn', part)
@@ -230,10 +234,17 @@ def install(o, rows, disk):
     with machine(out, '-m', '8192M'):
         con = rows.Console(out, stick)
     try:
-        need(con.wait(r'^login: ', 600), f'the live system did not come to its login: {con.text()}')
-        con.type('root')
-        need(con.wait(r'[$#] $', 60), 'no live shell')
-        need(con.command("echo 'model=QEMU NVMe Ctrl serial=paxnvme0' > /tmp/allow", 1) is not None, 'the live shell does not answer')
+        # A stick starts a login for root without a password, or a root shell at once: images differ.
+        found = con.wait(LIVE, 300)
+        need(found, f'the live system came to no login and no shell: {con.text()}')
+        if found[0].endswith(b'login: '):
+            con.type('root')
+            need(con.wait(SHELL, 60), 'no live shell')
+        time.sleep(1)
+        # What is typed while the shell still asks where the cursor is can be lost, so the first command may be given again.
+        allow = "echo 'model=QEMU NVMe Ctrl serial=paxnvme0' > /tmp/allow"
+        need(any(con.command(allow, n, 20) is not None for n in (11, 12, 13)), f'the live shell does not answer: {con.text()}')
+        print('LIVE system at its shell', flush=True)
         common = '--target nvme0n1 --seed rehearsal --user pax --games no --allow-list /tmp/allow'
         plan = con.command(f'pax-install --dry-run {common}', 2, 600) or ''
         token = re.search(r'^confirmation (.+)$', plan, re.M)
@@ -245,6 +256,16 @@ def install(o, rows, disk):
         con.quit()
         stick.unlink()
     print(f'INSTALLED by the image\'s own installer: {token[1]}', flush=True)
+
+
+def shown(con, title, seconds):
+    """Whether the boot menu shows an entry. UEFI draws it piece by piece, with screen codes in the middle of a word."""
+    end = time.monotonic() + seconds
+    while title not in G['normalized'](con.seen):
+        if time.monotonic() > end or not con.running():
+            return False
+        con.pump(0.1)
+    return True
 
 
 class Installed(S['System']):
@@ -338,7 +359,7 @@ class Installed(S['System']):
         try:
             if maintenance:
                 at = next(i for i, (_, words) in enumerate(listed) if WORD in words)
-                need(con.wait(re.escape(listed[at][0]), 180), 'the menu never showed the maintenance entry')
+                need(shown(con, listed[at][0], 180), 'the menu never showed the maintenance entry')
                 press(con, *['down'] * at, 'ret')
             answer = session(con)
         finally:
