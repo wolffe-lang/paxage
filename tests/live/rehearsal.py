@@ -2,11 +2,12 @@
 """The dress rehearsal: an installed PAX, as its own installer left it, replaces its client from the public repository.
 Linux/KVM, as root in a container.
 
-    rehearsal.py (--image IMAGE [--keep DISK] | --disk DISK) --pax PAX --out OUT [--leg bios|uefi] [--ahead VERSION] [--stand-in]
+    rehearsal.py (--image IMAGE [--keep DISK] | --disk DISK) --pax PAX --out OUT [--root ext3|ext4] [--leg bios|uefi]
+                 [--ahead VERSION] [--stand-in]
 
 DISK is a whole disk that the image's own installer made, set up so that an ordinary start ends at `pax login:`, and
 stopped cleanly. It is copied and never written. With --image the disk is made first: the live system of IMAGE, a whole
-stick, is started and its own `pax-install` writes a new disk, in its scripted form; --keep keeps that disk. Nothing of the guest is replaced: its boot loader, menu, kernel, init,
+stick, is started and its own `pax-install` writes a new disk, in its scripted form, with the root --root names; --keep keeps that disk. Nothing of the guest is replaced: its boot loader, menu, kernel, init,
 client, recovery copy, trust anchor, CA bundle and network setup are the image's. Only root's password is set, in the
 copy. The disk is an NVMe one, the network QEMU's own, the clock the host's.
 
@@ -294,10 +295,11 @@ def install(o, rows, disk):
         allow = "echo 'model=QEMU NVMe Ctrl serial=paxnvme0' > /tmp/allow"
         need(any(con.command(allow, n, 20) is not None for n in (11, 12, 13)), f'the live shell does not answer: {con.text()}')
         print('LIVE system at its shell', flush=True)
-        common = '--target nvme0n1 --seed rehearsal --user pax --games no --allow-list /tmp/allow'
+        common = '--target nvme0n1 --seed rehearsal --user pax --games no --allow-list /tmp/allow' + {'ext3': '', 'ext4': ' --ext4-preview'}[o.root]
         plan = con.command(f'pax-install --dry-run {common}', 2, 600) or ''
         token = re.search(r'^confirmation (.+)$', plan, re.M)
         need(token, f'the installer made no plan: {plan[-600:]}')
+        need(token[1].endswith(' ' + o.root), f'the installer plans another root than {o.root}: {token[1]}')
         said = con.command(f'pax-install --install {common} --confirm "{token[1]}"; echo INSTALL-EXIT-$?', 3, 3000) or ''
         need('INSTALL-EXIT-0' in said.splitlines(), f'the installer did not finish: {(said or con.text(1500))[-1500:]}')
         need(con.command('sync', 4, 120) is not None, 'no answer after the install')
@@ -668,6 +670,7 @@ def main():
     given.add_argument('--image', **path)
     given.add_argument('--disk', **path)
     p.add_argument('--keep', **path)
+    p.add_argument('--root', choices=['ext3', 'ext4'], default='ext3')
     p.add_argument('--leg', choices=['bios', 'uefi'], default='uefi')
     p.add_argument('--accel', default='kvm')
     p.add_argument('--ahead', default='')
