@@ -3,6 +3,8 @@
 /// Flat AST value. Parent links avoid recursively owned values.
 pub struct Node {
     parent: int,
+    first: int,
+    next: int,
     key: str,
     kind: str,
     text: str,
@@ -84,7 +86,7 @@ fn string(mut p: Parser) -> str {
 fn add(mut p: Parser, parent: int, key: str, kind: str, value: str, number: int) -> int {
     if p.nodes.len >= 16384 { p.error = "node-limit"; return -1 }
     let id = p.nodes.len
-    (mut p.nodes).push(Node { parent, key, kind, text: value, number })
+    (mut p.nodes).push(Node { parent, first: -1, next: -1, key, kind, text: value, number })
     id
 }
 
@@ -133,6 +135,7 @@ fn value(mut p: Parser, parent: int, key: str, depth: int) {
     if p.error != "" { return }
     var keys = List[str]()
     var count = 0
+    var previous = -1
     space(mut p)
     while peek(p) != close && p.error == "" {
         if count >= 4096 { p.error = "member-limit"; return }
@@ -149,7 +152,14 @@ fn value(mut p: Parser, parent: int, key: str, depth: int) {
             if peek(p) != 58 { p.error = "syntax"; return }
             p.pos += 1
         }
+        // Values are appended in preorder: this child's index is known
+        // before its descendants are read, and only its parent links it.
+        let child = p.nodes.len
         value(mut p, id, field, depth + 1)
+        if child < p.nodes.len {
+            if previous < 0 { p.nodes[id].first = child } else { p.nodes[previous].next = child }
+            previous = child
+        }
         if p.error != "" { return }
         count += 1
         space(mut p)
@@ -185,21 +195,32 @@ pub fn parse(bytes: List[byte]) -> Data {
     Data { nodes: p.nodes, error: p.error }
 }
 
+fn first(d: Data, parent: int) -> int {
+    // Retain the synthetic parent of the document root.
+    if parent == -1 && d.nodes.len > 0 { return 0 }
+    if parent < 0 || parent >= d.nodes.len { return -1 }
+    d.nodes[parent].first
+}
+
 /// Immediate child indices in wire order.
 pub fn children(d: Data, parent: int) -> List[int] {
     var ids = List[int]()
-    for i in 0..d.nodes.len {
+    var i = first(d, parent)
+    while i >= 0 {
         // manifest-work fields
-        if d.nodes[i].parent == parent { (mut ids).push(i) }
+        (mut ids).push(i)
+        i = d.nodes[i].next
     }
     ids
 }
 
 /// Lookup a unique object key; -1 means absent.
 pub fn field(d: Data, parent: int, key: str) -> int {
-    for i in 0..d.nodes.len {
+    var i = first(d, parent)
+    while i >= 0 {
         // manifest-work fields
-        if d.nodes[i].parent == parent && d.nodes[i].key == key { return i }
+        if d.nodes[i].key == key { return i }
+        i = d.nodes[i].next
     }
     -1
 }

@@ -30,6 +30,17 @@ fn main() -> int {
     for _i in 0..33 { deep += "]" }
     deep += " }}"
     if !expect(deep, "depth-limit") { return 1 }
+    let doc = literal.parse("root {{ a: [object {{ b: 1 }}, 2], b: 3, empty: [] }}".bytes())
+    if !check_row(doc.error == "", "F2-child-links-parse") { return 1 }
+    let root = literal.children(doc, -1)
+    let outer = literal.children(doc, 0)
+    let inner = literal.children(doc, outer[0])
+    let nested = literal.field(doc, inner[0], "b")
+    let sibling = literal.field(doc, 0, "b")
+    if !check_row(root.len == 1 && root[0] == 0 && outer.len == 3 && inner.len == 2 &&
+        nested >= 0 && doc.nodes[nested].number == 1 && sibling == outer[1] && doc.nodes[sibling].number == 3 &&
+        literal.children(doc, outer[2]).len == 0 && literal.field(doc, inner[1], "b") == -1,
+        "F2-child-links-skip-descendants") { return 1 }
     print("PASS literal-refusals exit=0")
     0
 }
