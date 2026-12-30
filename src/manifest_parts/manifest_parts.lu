@@ -43,8 +43,17 @@ pub fn empty() -> Reader {
     }
 }
 
-/// Whether d names the split inventory form. Shape validation is separate.
-pub fn split(d: literal.Data) -> bool { d.error == "" && schema.integer(d, 0, "schema") == 2 }
+/// Recognize the split form, not an inline manifest whose schema number was changed.
+/// A split marker with the other still missing is recognized and fails its shape check.
+pub fn split(d: literal.Data) -> bool {
+    if d.error != "" || d.nodes.len == 0 || d.nodes[0].kind != "object" || d.nodes[0].text != "manifest" {
+        return false
+    }
+    let at = literal.field(d, 0, "schema")
+    if at < 0 || d.nodes[at].kind != "int" || d.nodes[at].number != 2 { return false }
+    if literal.field(d, 0, "files") >= 0 || literal.field(d, 0, "configs") >= 0 { return false }
+    literal.field(d, 0, "file_count") >= 0 || literal.field(d, 0, "first") >= 0
+}
 
 fn reference(d: literal.Data, at: int) -> (Ref, str) {
     let refs = literal.children(d, at)

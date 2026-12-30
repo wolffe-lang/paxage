@@ -78,10 +78,15 @@ anything is written: `installed-packages-limit` for more than 256 packages,
 own record, which recovery needs, would pass 256 MiB. A record in one document that is
 past the reader's bounds refuses `database-invalid`.
 
+After parsing the literal, `check-manifest` refuses an unsupported positive schema
+as `bad-schema` before checking the remaining fields, wherever `schema` is written.
+Writing `schema: 2` on an inline `files` or `configs` list does not make a split
+manifest; schema 2 uses the fields in F5.2. Schema 1 keeps its existing shape checks.
+
 A signed manifest this client cannot read does not stop install or upgrade for the
-rest of the repository. A manifest whose `schema` is an integer above 1, or whose
-`schema` is 1 and whose `features` is a list of identifier strings naming a feature
-this client lacks, is fetched and checked against its signed digest like any other,
+rest of the repository. A manifest whose positive schema is newer than this client
+reads, or whose `features` is a list of identifier strings naming a feature this
+client lacks, is fetched and checked against its signed digest like any other,
 kept in the cache, and left out of the packages the solver can choose from. Nothing
 else in it is read. For the root's architecture, install and upgrade print
 `ignored NAME VERSION: needs feature F` (several features joined by commas) or

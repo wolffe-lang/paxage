@@ -360,6 +360,15 @@ pub fn template(d: literal.Data, n: int) -> str { manifest_with(d, n, false, fal
 pub fn split_manifest_head(d: literal.Data, n: int) -> str { manifest_with(d, n, true, true) }
 
 fn manifest_with(d: literal.Data, n: int, used: bool, split: bool) -> str {
+    // A positive newer schema belongs to another reader, so do not judge its fields here.
+    // Zero remains an invalid value in the old layout, with the old shape error order.
+    if n >= 0 && n < d.nodes.len && d.nodes[n].kind == "object" && d.nodes[n].text == "manifest" {
+        let at = literal.field(d, n, "schema")
+        if at >= 0 && d.nodes[at].kind == "int" && d.nodes[at].number > 1 &&
+            (!split || d.nodes[at].number != 2) {
+            return "bad-schema"
+        }
+    }
     let e = shape(
         d,
         n,
