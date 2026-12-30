@@ -543,7 +543,8 @@ fn file_page(title: str, now: str, deadline: str, k: int, n: str, rows: str, mor
 
 fn split_file_rows(parts: manifest_parts.Reader) -> List[str] {
     var rows = List[str]()
-    for item in parts.rows {
+    for i in parts.order {
+        let item = copy parts.rows[i]
         let f = copy item.file
         let length = if f.kind == "file" then "{f.length}" else ""
         let digest = if f.kind == "file" then copy f.hash else ""

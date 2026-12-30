@@ -6,7 +6,6 @@ use payload
 use schema
 use setid as setid_rule
 use trust_io as io
-use std.list as list
 use std.str as text
 use std.x.crypto.sha2 as sha2
 
@@ -19,6 +18,7 @@ pub struct Row { file: payload.Entry, config: bool }
 /// Head validation, a single pending reference, and the typed rows read so far.
 pub struct Reader {
     rows: List[Row],
+    order: List[int],
     refs: List[Ref],
     next: List[Ref],
     remaining: int,
@@ -33,6 +33,7 @@ fn none() -> Ref { Ref { sha256: "", length: 0 } }
 pub fn empty() -> Reader {
     Reader {
         rows: List[Row](),
+        order: List[int](),
         refs: List[Ref](),
         next: List[Ref](),
         remaining: 0,
@@ -172,37 +173,32 @@ pub fn give(mut r: Reader, bytes: List[byte]) -> str {
     piece(mut r, bytes)
 }
 
-fn split_inventory_path_less(a: Row, b: Row) -> bool { a.file.path < b.file.path }
-
-fn find(rows: List[Row], path: str) -> int {
+fn find(rows: List[Row], order: List[int], path: str) -> int {
     var lo = 0
-    var hi = rows.len
+    var hi = order.len
     while lo < hi {
         let middle = lo + (hi - lo) / 2
-        if rows[middle].file.path < path { lo = middle + 1 } else { hi = middle }
+        if rows[order[middle]].file.path < path { lo = middle + 1 } else { hi = middle }
     }
-    if lo < rows.len && rows[lo].file.path == path { return lo }
+    if lo < order.len && rows[order[lo]].file.path == path { return order[lo] }
     -1
 }
 
-fn links(rows: List[Row], i: int) -> str {
-    let f = copy rows[i].file
-    if i > 0 && f.path == rows[i - 1].file.path { return "duplicate-path" }
+fn links(rows: List[Row], order: List[int], i: int) -> str {
+    let f = copy rows[order[i]].file
+    if i > 0 && f.path == rows[order[i - 1]].file.path { return "duplicate-path" }
     var parent = ""
     let names = text.split(f.path, "/")
     for j in 0..names.len - 1 {
         if j > 0 { parent += "/" }
         parent += names[j]
-        let at = find(rows, parent)
+        let at = find(rows, order, parent)
         if at >= 0 && rows[at].file.kind != "dir" { return "path-conflict" }
     }
     if f.kind == "hardlink" {
-        let at = find(rows, f.target)
-        if at < 0 ||
-            rows[at].file.kind != "file" ||
-            rows[at].file.mode != f.mode ||
-            rows[at].file.owner != f.owner ||
-            rows[at].file.group != f.group {
+        let at = find(rows, order, f.target)
+        if at < 0 || rows[at].file.kind != "file" || rows[at].file.mode != f.mode ||
+            rows[at].file.owner != f.owner || rows[at].file.group != f.group {
             return "bad-link"
         }
     }
@@ -214,9 +210,13 @@ pub fn finish(mut r: Reader) {
     if r.error != "" { return }
     if r.next.len != 0 || r.remaining != 0 { r.error = "manifest-parts-count"; return }
     if r.setid && !r.used_setid { r.error = "feature-unused"; return }
-    list.sort_by(mut r.rows, split_inventory_path_less)
-    for i in 0..r.rows.len {
-        let error = copy region { links(r.rows, i) }
+    r.order = copy region {
+        var paths = List[str]()
+        for row in r.rows { (mut paths).push(copy row.file.path) }
+        payload.path_order(paths)
+    }
+    for i in 0..r.order.len {
+        let error = copy region { links(r.rows, r.order, i) }
         if error != "" { r.error = error; return }
     }
 }
@@ -249,14 +249,15 @@ pub fn match_entries(r: Reader, entries: List[payload.Entry]) -> str {
     if r.error != "" { return copy r.error }
     if r.rows.len != entries.len { return "inventory-mismatch" }
     for i in 0..entries.len {
-        if r.rows[i].file.path != entries[i].path ||
-            r.rows[i].file.kind != entries[i].kind ||
-            r.rows[i].file.mode != entries[i].mode ||
-            r.rows[i].file.owner != entries[i].owner ||
-            r.rows[i].file.group != entries[i].group ||
-            r.rows[i].file.length != entries[i].length ||
-            r.rows[i].file.hash != entries[i].hash ||
-            r.rows[i].file.target != entries[i].target {
+        let k = r.order[i]
+        if r.rows[k].file.path != entries[i].path ||
+            r.rows[k].file.kind != entries[i].kind ||
+            r.rows[k].file.mode != entries[i].mode ||
+            r.rows[k].file.owner != entries[i].owner ||
+            r.rows[k].file.group != entries[i].group ||
+            r.rows[k].file.length != entries[i].length ||
+            r.rows[k].file.hash != entries[i].hash ||
+            r.rows[k].file.target != entries[i].target {
             return "inventory-mismatch"
         }
     }

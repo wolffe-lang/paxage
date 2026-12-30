@@ -3,9 +3,7 @@
 
 use schema
 use setid as setid_rule
-use version
 use std.str as text
-use std.list as list
 use std.x.crypto.sha2 as sha2
 
 /// One validated logical installed record and its payload offset.
@@ -221,10 +219,59 @@ pub fn ustar_path(p: str) -> bool {
     false
 }
 
-fn payload_entry_less(a: Entry, b: Entry) -> bool { version.lexical(a.path, b.path) < 0 }
+/// Stable order of paths, using two reusable lists of indices during the merge.
+/// Copying full entries on every pass would retain their string storage until the command ends.
+pub fn path_order(paths: List[str]) -> List[int] {
+    var indices = List[int]()
+    var sorted = true
+    for i in 0..paths.len {
+        (mut indices).push(i)
+        if i > 0 && paths[i] < paths[i - 1] { sorted = false }
+    }
+    if sorted { return indices }
+    var scratch = copy indices
+    var width = 1
+    let n = paths.len
+    while width < n {
+        var start = 0
+        while start < n {
+            let middle = if start + width < n then start + width else n
+            let end = if middle + width < n then middle + width else n
+            var a = start
+            var b = middle
+            for out in start..end {
+                if b >= end || a < middle && !(paths[indices[b]] < paths[indices[a]]) {
+                    scratch[out] = indices[a]
+                    a += 1
+                } else {
+                    scratch[out] = indices[b]
+                    b += 1
+                }
+            }
+            start = end
+        }
+        let old = indices
+        indices = scratch
+        scratch = old
+        width *= 2
+    }
+    indices
+}
 
-/// Sort bounded inventory metadata by UTF-8 path bytes.
-pub fn ordered(mut es: List[Entry]) { list.sort_by(mut es, payload_entry_less) }
+/// Sort by copying through an integer permutation once. A canonical payload is already ordered.
+pub fn ordered(mut es: List[Entry]) {
+    var sorted = true
+    for i in 1..es.len { if es[i].path < es[i - 1].path { sorted = false; break } }
+    if sorted { return }
+    let order = copy region {
+        var paths = List[str]()
+        for e in es { (mut paths).push(copy e.path) }
+        path_order(paths)
+    }
+    var out = List[Entry]()
+    for i in order { (mut out).push(copy es[i]) }
+    es = out
+}
 
 /// Binary lookup in a path-ordered inventory; -1 means absent.
 pub fn find(es: List[Entry], p: str) -> int {
@@ -232,34 +279,37 @@ pub fn find(es: List[Entry], p: str) -> int {
     var hi = es.len
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        let c = version.lexical(es[mid].path, p)
-        if c < 0 { lo = mid + 1 } else { hi = mid }
+        if es[mid].path < p { lo = mid + 1 } else { hi = mid }
     }
     if lo < es.len && es[lo].path == p { return lo }
     -1
 }
 
-/// Final inventory checks work for arbitrary wire ordering, without quadratic scans.
+fn validate_entry(es: List[Entry], i: int) -> str {
+    let e = copy es[i]
+    if i > 0 && e.path == es[i - 1].path { return "duplicate-path" }
+    var parent = ""
+    let parts = text.split(e.path, "/")
+    for k in 0..parts.len - 1 {
+        if k > 0 { parent += "/" }
+        parent += parts[k]
+        let at = find(es, parent)
+        if at >= 0 && es[at].kind != "dir" { return "path-conflict" }
+    }
+    if e.kind == "hardlink" {
+        let at = find(es, e.target)
+        if at < 0 || es[at].kind != "file" { return "bad-hardlink" }
+        let f = copy es[at]
+        if f.mode != e.mode || f.owner != e.owner || f.group != e.group { return "hardlink-metadata" }
+    }
+    ""
+}
+
+/// Final inventory checks work for arbitrary wire ordering; release path scratch after every row.
 pub fn validate(es: List[Entry]) -> str {
     for i in 0..es.len {
-        let e = copy es[i]
-        if i > 0 && e.path == es[i - 1].path { return "duplicate-path" }
-        var parent = ""
-        let parts = text.split(e.path, "/")
-        for k in 0..parts.len - 1 {
-            if k > 0 { parent += "/" }
-            parent += parts[k]
-            let at = find(es, parent)
-            if at >= 0 && es[at].kind != "dir" { return "path-conflict" }
-        }
-        if e.kind == "hardlink" {
-            let at = find(es, e.target)
-            if at < 0 || es[at].kind != "file" { return "bad-hardlink" }
-            let f = copy es[at]
-            if f.mode != e.mode || f.owner != e.owner || f.group != e.group {
-                return "hardlink-metadata"
-            }
-        }
+        let error = copy region { validate_entry(es, i) }
+        if error != "" { return error }
     }
     ""
 }

@@ -149,7 +149,8 @@ fn decoded(
     p.model = schema.package(d, 0)
     if split {
         p.manifest_refs = copy parts.refs
-        for row in parts.rows {
+        for i in parts.order {
+            let row = copy parts.rows[i]
             (mut p.recs).push(Rec {
                 path: copy row.file.path,
                 kind: copy row.file.kind,
