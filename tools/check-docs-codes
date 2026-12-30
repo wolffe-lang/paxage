@@ -58,6 +58,25 @@ if not anchor.is_file() or f'SHA-256: `{LIVE_ROOT_SHA256}`' not in anchor.read_t
     failed = True
 else:
     print('PASS docs-live-root-fingerprint ' + LIVE_ROOT_SHA256)
+# Readers should meet the root refusal where they are told to run the trust commands.
+def subsection(path, start, end):
+    text = (root / path).read_text(encoding='utf-8')
+    return ' '.join(text.split(start, 1)[1].split(end, 1)[0].split())
+
+
+install = subsection('README.md', '## Install', '## Disposable install fixture')
+first = subsection('docs/FIRST-PACKAGE.md', '# First package from the live repository', '```sh')
+trust = subsection('docs/CLI.md', 'Trust directories belong', '## C9')
+selection = subsection('docs/CLI.md', '## C10', '## C11')
+checks = {
+    'docs-trust-root-install': '`privileged-trust-refused`' in install and 'container' in install,
+    'docs-trust-root-walkthrough': '`privileged-trust-refused`' in first and 'container' in first,
+    'docs-trust-root-repo-verbs': '`repo verify`' in trust and '`repo index`' in trust,
+    'docs-fetch-reference-uniqueness': 'one manifest' in selection and '`target-incomplete`' in selection,
+}
+for name, good in checks.items():
+    print(f'{"PASS" if good else "FAIL"} {name}')
+    failed |= not good
 if failed:
     sys.exit(1)
 print('PASS docs-code ' + ' '.join(sorted(found)))
