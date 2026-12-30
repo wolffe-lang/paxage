@@ -76,6 +76,8 @@ database back on the running kernel after PAX rolls back a failed kernel trial. 
 `upgrade pxg` replace the client itself, with a trial at the next start; 0.6.0 is the lowest version a running PAX
 goes back to. Each of these needs a PAX image that supports it: the client's recovery copy,
 `/usr/lib/pax-recovery/pxg`, and a maintenance entry in the boot menu.
+Run trust commands as a non-root user, including in a container: they refuse
+at effective UID 0 with `privileged-trust-refused`.
 [First package](docs/FIRST-PACKAGE.md) names the independent trust anchor, explicit
 TLS CA bundle and disposable-root setup. The walkthrough makes no live-root writes and does
 not establish PAX guest network installation. Do not use it
