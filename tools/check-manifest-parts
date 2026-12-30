@@ -140,6 +140,20 @@ def core(d):
     return good
 
 
+def schema_dispatch(d):
+    # An inline file list at schema 2 is the legacy refusal, not the split form.
+    # An unrelated field may not mask a positive unsupported schema, wherever it appears.
+    inline = SHAPE.split('schema: 1, ', 1)[1].rsplit(' }', 1)[0]
+    good = True
+    for number in (2, 3):
+        for at in ('first', 'last'):
+            fields = f'schema: {number}, extra: 0, {inline}' if at == 'first' else f'extra: 0, {inline}, schema: {number}'
+            path = d / f'schema-{number}-{at}.manifest'
+            path.write_text(f'manifest {{ {fields} }}\n')
+            good &= verify(f'schema-{number}-{at}', path, 'bad-schema')
+    return good
+
+
 def empty_file(path):
     return FILE(path).replace('0' * 64, sha(b''))
 
@@ -410,6 +424,7 @@ def main():
     parser.add_argument('--archive', nargs='?', const=100001, type=int, choices=(100001, 200000),
                         help='verify a payload above the standalone entry ceiling with a split manifest')
     parser.add_argument('--repository', action='store_true', help='signed repository fallback and offline installed pieces')
+    parser.add_argument('--dispatch-only', action='store_true', help='run only the schema dispatch refusal controls')
     parser.add_argument('--consumers', action='store_true', help='publisher audit, site, and signed staged fetch')
     parser.add_argument('--staged-fetch-only', action='store_true', help='run only the signed staged fetch rows')
     parser.add_argument('--released', type=Path, help='directory of version/paxage executables')
@@ -420,6 +435,8 @@ def main():
         parser.error('choose one large witness at a time')
     with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'], prefix='manifest-parts-') as temp:
         d = Path(temp)
+        if opt.dispatch_only:
+            return int(not schema_dispatch(d))
         if opt.repository:
             return int(not repository(d))
         if opt.consumers or opt.staged_fetch_only:
@@ -432,7 +449,7 @@ def main():
             return int(not big(d, opt.archive, archive=True))
         payload = d / 'payload'
         payload.mkdir()
-        return int(not (core(d) & stage(payload)))
+        return int(not (core(d) & schema_dispatch(d) & stage(payload)))
 
 
 if __name__ == '__main__':
