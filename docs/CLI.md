@@ -347,11 +347,7 @@ The output includes `object=PATH sha256=HEX length=N` and ends `fetch ok`.
 
 `--stage` requires a payload target. Fetch and authenticate its manifest and
 buildinfo too, check package identity and provenance binding, then call C6 with
-the authenticated digest and length. Accepted targets have exactly one manifest and
-one buildinfo reference for the payload's package identity, not a choice among duplicates
-(T9). The targets checks reject duplicate keys as `duplicate-key` and an incomplete
-or repeated known-kind group as `target-incomplete`, before either fetch or install
-selects references. The directory must satisfy C6's ownership,
+the authenticated digest and length. The directory must satisfy C6's ownership,
 empty-directory and no-live-root rules. This does not install a package.
 
 ## C11 — State corruption and recovery boundary
