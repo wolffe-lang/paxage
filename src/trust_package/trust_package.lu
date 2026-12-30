@@ -14,6 +14,26 @@ pub fn parse(bytes: List[byte]) -> literal.Data {
     d
 }
 
+/// Validate metadata of either manifest form. A split inventory must still be read before use.
+pub fn head(bytes: List[byte]) -> literal.Data {
+    var d = literal.parse(bytes)
+    if d.error == "" {
+        d.error = if manifest_parts.split(d) {
+            schema.split_manifest_head(d, 0)
+        } else {
+            schema.manifest(d, 0)
+        }
+    }
+    d
+}
+
+/// Validate either manifest form from an already authenticated local source.
+pub fn read_at(bytes: List[byte], path: str) -> literal.Data {
+    var d = head(bytes)
+    if manifest_parts.split(d) { d.error = manifest_parts.local(d, path).error }
+    d
+}
+
 /// Why a client cannot read a manifest that need not refuse the whole update: the newer schema it
 /// declares (0 if none), or the format features it declares that the client lacks. Both are empty
 /// for a manifest the client reads and for one too malformed to say; parse() refuses the latter.

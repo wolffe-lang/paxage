@@ -8,6 +8,8 @@ use trust_store as store
 use trust_io as io
 use trust_cache as cache
 use trust_package as package
+use literal
+use manifest_parts
 use payload_cli
 use transport
 
@@ -142,11 +144,24 @@ fn fetch_locked(mut r: transport.Repo, cache_dir: str, s: state.State, o: option
     if index < 0 { return "target-not-found" }
     let target = copy s.targets.entries[index]
     if !meta.known_kind(target.kind) { return "target-kind" }
-    let error = cache.fetch(mut r, cache_dir, target)
-    if error != "" { return error }
     let object = "{cache_dir}/objects/sha256/{target.digest}"
     let into = options.flag_value(o, "--stage")
-    if into != "" {
+    if into == "" {
+        let error = cache.fetch(mut r, cache_dir, target)
+        if error != "" { return error }
+        if target.kind == "manifest" {
+            let input = io.read(object, 1048576)
+            if input.error == "" && meta.digest(input.bytes) == target.digest {
+                let d = literal.parse(input.bytes)
+                if manifest_parts.split(d) {
+                    let parts = package.read_parts(mut r, cache_dir, d)
+                    if parts.error != "" {
+                        return "{parts.error} {target.name} {target.package_version}"
+                    }
+                }
+            }
+        }
+    } else {
         if target.kind != "payload" { return "target-kind" }
         var manifest = -1
         var buildinfo = -1
@@ -162,15 +177,29 @@ fn fetch_locked(mut r: transport.Repo, cache_dir: str, s: state.State, o: option
         if manifest < 0 || buildinfo < 0 { return "target-incomplete" }
         let entry = copy s.targets.entries[manifest]
         let fetched = cache.fetch(mut r, cache_dir, entry)
-        if fetched != "" { return fetched }
         let input = io.read("{cache_dir}/objects/sha256/{entry.digest}", 1048576)
-        if input.error != "" || meta.digest(input.bytes) != entry.digest { return "manifest-hash" }
-        let d = package.parse(input.bytes)
+        let valid = fetched == "" && input.error == "" && meta.digest(input.bytes) == entry.digest
+        let d = package.head(input.bytes)
+        // For schema 1, preserve the payload refusal's precedence. A valid schema-2
+        // head instead binds an inventory that must pass before its payload is requested.
+        let split = valid && manifest_parts.split(literal.parse(input.bytes))
+        if !split {
+            let payload_error = cache.fetch(mut r, cache_dir, target)
+            if payload_error != "" { return payload_error }
+        }
+        if fetched != "" { return fetched }
+        if !valid { return "manifest-hash" }
         if d.error != "" { return d.error }
         let identity = package.identity(d, target)
         if identity != "" { return identity }
         let binding = package.binding(d, s.targets.entries[buildinfo])
         if binding != "" { return binding }
+        if split {
+            let parts = package.read_parts(mut r, cache_dir, d)
+            if parts.error != "" { return "{parts.error} {target.name} {target.package_version}" }
+            let payload_error = cache.fetch(mut r, cache_dir, target)
+            if payload_error != "" { return payload_error }
+        }
         let provenance = cache.fetch(mut r, cache_dir, s.targets.entries[buildinfo])
         if provenance != "" { return provenance }
         let arguments = [
