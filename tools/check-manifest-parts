@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Independent fixtures for reading split inventories. Builds no writer and signs nothing."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / 'target/bin/paxage'
+INPUTS = runpy.run_path(str(ROOT / 'tests/manifests/budget-inputs.py'))
+SHAPE = INPUTS['manifest'](name='split').decode()
+FILE = INPUTS['file']
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def ref(raw):
+    return f'piece {{ sha256: "{sha(raw)}", length: {len(raw)} }}'
+
+
+def row(record, config=False):
+    return f'entry {{ file: {record}, config: {str(config).lower()} }}'
+
+
+def piece(rows, follow='', schema=2):
+    return f'inventory {{ schema: {schema}, entries: [{", ".join(rows)}], next: [{follow}] }}\n'.encode()
+
+
+def head(count, first, setid=False):
+    text = (SHAPE.replace('schema: 1,', 'schema: 2,', 1)
+            .replace('files: [], configs: []', f'file_count: {count}, first: [{first}]'))
+    return (text.replace('features: []', 'features: ["setid"]', 1) if setid else text).encode()
+
+
+def put(d, raw):
+    (d / sha(raw)).write_bytes(raw)
+    return ref(raw)
+
+
+def make(d, parts, count=None, setid=False):
+    follow = ''
+    for rows in reversed(parts):
+        follow = put(d, piece(rows, follow))
+    raw = head(sum(map(len, parts)) if count is None else count, follow, setid)
+    manifest = d / 'split.manifest'
+    manifest.write_bytes(raw)
+    return manifest
+
+
+def bounded(args):
+    command = [str(BIN), *map(str, args)]
+    if sys.platform.startswith('linux'):
+        command[:0] = ['prlimit', '--as=2147483648', '--']
+    return command
+
+
+def run(path, measure=False):
+    command = bounded(('check-manifest', path))
+    if not measure:
+        return subprocess.run(command, capture_output=True, timeout=180), 0
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        proc = subprocess.Popen(command, stdout=stdout, stderr=stderr)
+        _, status, used = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        stdout.seek(0); stderr.seek(0)
+        result = subprocess.CompletedProcess(command, proc.returncode, stdout.read(), stderr.read())
+        return result, used.ru_maxrss
+
+
+def verify(label, path, error='', measure=False):
+    p, peak = run(path, measure)
+    if measure:
+        print(f'PEAK manifest-parts rows={label} kib={peak}', flush=True)
+    raw = path.read_bytes()
+    if error:
+        good = (p.returncode, p.stdout, p.stderr) == (1, b'', f'paxage: {error}\n'.encode())
+    else:
+        good = (p.returncode, p.stdout, p.stderr) == (0, f'manifest ok sha256={sha(raw)} bytes={len(raw)}\n'.encode(), b'')
+    print(f'{"PASS" if good else "FAIL"} manifest-parts-{label}' + ('' if good else f' exit={p.returncode} {p.stderr!r}'), flush=True)
+    return good
+
+
+def core(d):
+    regular = row(FILE('usr/file'))
+    hard = row(FILE('usr/alias', 'hardlink', target='usr/file'))
+    config = row(FILE('etc/value'), True)
+    su = row(FILE('bin/su', mode=0o4755))
+    not_dir = row(FILE('usr', 'symlink', mode=0o777, target='other'))
+    cases = [
+        ('empty', [], 0, False, ''),
+        ('one', [[regular]], None, False, ''),
+        ('cross-piece', [[hard, config], [regular, su]], None, True, ''),
+        ('too-few', [[regular]], 2, False, 'manifest-parts-count'),
+        ('too-many', [[regular], [config]], 1, False, 'manifest-parts-count'),
+        ('zero-with-piece', [[regular]], 0, False, 'manifest-parts-count'),
+        ('empty-piece', [[]], 1, False, 'manifest-parts-count'),
+        ('duplicate', [[regular], [regular]], None, False, 'duplicate-path'),
+        ('ancestor', [[regular], [not_dir]], None, False, 'path-conflict'),
+        ('dangling', [[hard], [config]], None, False, 'bad-link'),
+        ('hard-mode', [[row(FILE('usr/alias', 'hardlink', mode=0o600, target='usr/file'))], [regular]], None, False, 'bad-link'),
+        ('config-path', [[row(FILE('usr/wrong'), True)]], None, False, 'bad-config'),
+        ('config-kind', [[row(FILE('etc/dir', 'dir', mode=0o755), True)]], None, False, 'bad-config'),
+        ('setid-absent', [[su]], None, False, 'bad-file'),
+        ('setid-unused', [[regular]], None, True, 'feature-unused'),
+    ]
+    good = True
+    for label, parts, count, setid, error in cases:
+        home = d / label
+        home.mkdir()
+        good &= verify(label, make(home, parts, count, setid), error)
+    raw = piece([regular])
+    label_cases = (
+        ('missing', None, ref(raw), 'manifest-parts-missing'),
+        ('hash', raw.replace(b'usr/file', b'usr/fila'), ref(raw), 'manifest-parts-hash'),
+        ('short', raw[:-1], ref(raw), 'manifest-parts-length'),
+        ('long', raw + b'\n', ref(raw), 'manifest-parts-length'),
+        ('bad-ref', None, 'piece { sha256: "../no", length: 1 }', 'manifest-parts-hash'),
+        ('overlong-ref', None, f'piece {{ sha256: "{sha(raw)}", length: 1048577 }}', 'manifest-parts-length'),
+        ('bad-schema', piece([regular], schema=1), ref(piece([regular], schema=1)), 'manifest-parts-format'),
+    )
+    for label, stored, first, error in label_cases:
+        home = d / label
+        home.mkdir()
+        if stored is not None:
+            expected_hash = first.split('"')[1]
+            (home / expected_hash).write_bytes(stored)
+        path = home / 'split.manifest'
+        path.write_bytes(head(1, first))
+        good &= verify(label, path, error)
+    return good
+
+
+def empty_file(path):
+    return FILE(path).replace('0' * 64, sha(b''))
+
+
+def stage(d):
+    # Encode the archive with the independent POSIX byte vector helpers.
+    f6 = runpy.run_path(str(ROOT / 'tools/check-payload'))
+    records = ('etc/value', 'usr/file')
+    manifest = make(d, [[row(empty_file(records[0]), True)], [row(empty_file(records[1]))]])
+    raw = f6['archive'](*[(f6['header'](name.encode(), b'0', 0, 0o644), b'') for name in records])
+    path = d / 'split.payload.tar'
+    path.write_bytes(raw)
+    into = d / 'stage'; into.mkdir(mode=0o700)
+    args = [str(BIN), *map(str, f6['stage_args'](path, manifest, into))]
+    result = subprocess.run(args, capture_output=True, timeout=60)
+    good = result.returncode == 0 and result.stdout == b'stage ok entries=2\n' and result.stderr == b''
+    good &= all((into / name).is_file() and not (into / name).read_bytes() for name in records)
+    print(f'{"PASS" if good else "FAIL"} manifest-parts-stage exit={result.returncode} {result.stderr!r}', flush=True)
+    (d / sha(piece([row(empty_file(records[1]))]))).unlink()
+    into = d / 'stage-missing'; into.mkdir(mode=0o700)
+    args[-1] = str(into)
+    result = subprocess.run(args, capture_output=True, timeout=60)
+    ok = result.returncode == 1 and result.stderr == b'paxage: manifest-parts-missing\n' and not list(into.iterdir())
+    print(f'{"PASS" if ok else "FAIL"} manifest-parts-stage-missing exit={result.returncode} {result.stderr!r}', flush=True)
+    return good and ok
+
+
+def big(d, count, archive=False):
+    follow = ''
+    def name(i):
+        return f'usr/share/p{i:07d}'
+    file = empty_file if archive else FILE
+    for high in range(count, 0, -500):
+        low = max(0, high - 500)
+        raw = piece([row(file(name(i))) for i in range(low, high)], follow)
+        follow = put(d, raw)
+    path = d / 'split.manifest'
+    path.write_bytes(head(count, follow))
+    if not archive:
+        return verify(str(count), path, measure=True)
+    header = runpy.run_path(str(ROOT / 'tools/check-payload'))['header']
+    tar = d / 'split.payload.tar'
+    with tar.open('wb') as out:
+        for i in range(count):
+            out.write(header(name(i).encode(), b'0', 0, 0o644))
+        out.write(bytes(1024))
+    plain = ['verify-payload', tar, '--length', tar.stat().st_size]
+    legacy = subprocess.run(bounded(plain), capture_output=True, timeout=240)
+    control = legacy.returncode == 1 and legacy.stderr == b'paxage: entry-limit\n'
+    print(f'{"PASS" if control else "FAIL"} manifest-parts-archive-standalone-bound', flush=True)
+    p = subprocess.run(bounded([*plain, '--manifest', path]), capture_output=True, timeout=240)
+    passed = p.returncode == 0 and p.stderr == b'' and p.stdout.startswith(f'payload ok entries={count} '.encode())
+    print(f'{"PASS" if passed else "FAIL"} manifest-parts-archive-{count} exit={p.returncode} {p.stderr!r}', flush=True)
+    return passed and control
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--large', type=int, choices=(20000, 200000))
+    parser.add_argument('--archive', action='store_true', help='verify a 100001-entry archive with a split manifest')
+    opt = parser.parse_args()
+    if (opt.large or opt.archive) and not sys.platform.startswith('linux'):
+        parser.error('large inventory rows need the Linux memory cap')
+    if opt.large and opt.archive:
+        parser.error('choose one large witness at a time')
+    with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'], prefix='manifest-parts-') as temp:
+        d = Path(temp)
+        if opt.large:
+            return int(not big(d, opt.large))
+        if opt.archive:
+            return int(not big(d, 100001, archive=True))
+        payload = d / 'payload'
+        payload.mkdir()
+        return int(not (core(d) & stage(payload)))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
