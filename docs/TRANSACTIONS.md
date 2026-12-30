@@ -90,7 +90,8 @@ to change, install refuses `live-root-held NAME` (exit 1) before any payload is
 fetched and writes no generation; NAME is the first such package by name. An
 independent check compares the plan with the installed set before staging and
 refuses `internal-plan-error: held NAME` (exit 5) if a plan would change a held
-package anyway. Synthetic roots keep C13: install solves every explicit package
+package anyway. A held package that meets a request for a capability can be marked
+explicit without changing its version or manifest. Synthetic roots keep C13: install solves every explicit package
 together with the request.
 
 ## X2 — Qualification
@@ -500,8 +501,9 @@ The shipped `paxage` passes an inert hook set. The test-only `paxage-failpoint`
   upgrade to a newer `pax-base` is unaffected.
 - **Upgrade.** Upgrade replaces a modified non-config owned file; its preimage is
   backed up until the commit.
-- **Reasons and orphans.** Named packages are explicit; their closure is
-  dependency. `autoremove` previews the packages unreachable from explicit and
+- **Reasons and orphans.** The first selected package meeting each command-line
+  request is explicit, including a provider; the rest of the closure is dependency.
+  `autoremove` previews the packages unreachable from explicit and
   essential ones over required edges (provides included). `--yes` removes them,
   cycles included, in one generation.
 - **Whole-snapshot upgrade.** `upgrade` resolves every explicit package against

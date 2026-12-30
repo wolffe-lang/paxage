@@ -1490,7 +1490,6 @@ fn mutate(
             let n = spec(s, o.g.arch, o.g.slot)
             if unreadable(o, u, n) { return finish_open(o, 1, "unsupported-feature {n.name}") }
             (mut wants).push(n)
-            (mut explicit).push(n.name)
         }
         // On the live root an install holds every installed package it was not
         // asked to change; only a request its installed version does not meet
@@ -1563,6 +1562,18 @@ fn mutate(
         if u.pool.error != "" { return finish_open(o, 1, u.pool.error) }
         if indexed(u) { entries = copy u.entries }
         news = chosen.pkgs
+        if verb == "install" {
+            // The first selected package that meets a command-line want is the one the search used.
+            // A held provider may become explicit without moving its files or changing version.
+            for need in named {
+                for i in 0..news.len {
+                    if !solver.satisfies(news[i].model, need) { continue }
+                    news[i].reason = "explicit"
+                    (mut requested).push(copy news[i].name)
+                    break
+                }
+            }
+        }
         if form == "all" {
             // A whole upgrade on the live root never removes or replaces a package,
             // an explicit one included: a second solve finds a replacement the plan
