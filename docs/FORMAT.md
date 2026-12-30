@@ -127,6 +127,26 @@ directory, another owner, group or mode) is `set-id-mode`, and a manifest that
 declares the feature but carries no set-ID record is `feature-unused`. A client
 that predates F5.1 refuses such a manifest `unsupported-feature`, by name.
 
+**F5.2 — Split manifest inventory (schema 2).** The manifest retains its identity,
+metadata, buildinfo binding, dependency lists and actions. In place of `files` and
+`configs` it has `file_count: N` and `first: []` (when N is zero) or
+`first: [piece { sha256, length }]`. Each referenced object is a sibling named by its
+lowercase SHA-256, with the given exact positive byte length. Check both before parsing.
+Each object is one F2 document:
+
+```text
+inventory { schema: 2, entries: [entry { file: file {...}, config: BOOL }, ...],
+            next: [] or [piece { sha256, length }] }
+```
+
+Every piece supplies at least one entry, and exactly N must be supplied before the chain
+ends. A true `config` marks a regular file under `etc/`. F5 and F5.1 apply across the
+entire inventory, including links whose targets are in another piece and aliases or
+ancestors on opposite sides of a cut. The bytes of one piece are subject to F2; there
+is no constant bound on the whole inventory. A payload checked against this inventory
+is limited to its exact number of entries rather than the 100,000-entry limit of the
+standalone reader. The other F6 bounds still apply. `pack` still writes schema 1.
+
 ## F6 — Restricted POSIX pax payload profile (packing and staging)
 
 512-byte ustar headers plus per-entry pax `path`, `linkpath`, `size`, `mtime`,

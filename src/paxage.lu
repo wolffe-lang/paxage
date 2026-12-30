@@ -4,6 +4,7 @@
 
 use reserved
 use literal
+use manifest_parts
 use schema
 use model
 use version
@@ -356,7 +357,11 @@ fn main() -> int {
         if input.error != "" { return fail(input.error) }
         let d = literal.parse(input.bytes)
         if d.error != "" { return fail(d.error) }
-        let e = schema.manifest(d, 0)
+        let e = if manifest_parts.split(d) {
+            manifest_parts.local(d, a[1]).error
+        } else {
+            schema.manifest(d, 0)
+        }
         if e != "" { return fail(e) }
         let hash = sha2.to_hex(sha2.sum256(input.bytes))
         print("manifest ok sha256={hash} bytes={input.bytes.len}")

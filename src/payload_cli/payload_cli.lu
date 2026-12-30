@@ -5,6 +5,7 @@ use payload
 use packing
 use staging
 use literal
+use manifest_parts
 use schema
 use std.json as json
 use std.x.crypto.sha2 as sha2
@@ -48,8 +49,7 @@ fn bound_data(path: str, expected: str, expected_length: int) -> literal.Data {
 
 fn data(path: str) -> literal.Data { bound_data(path, "", -1) }
 
-fn use_manifest(path: str, es: List[payload.Entry], expected: str, length: int) -> str {
-    let d = bound_data(path, expected, length)
+fn use_manifest(d: literal.Data, es: List[payload.Entry]) -> str {
     if d.error != "" { return d.error }
     let valid = schema.manifest(d, 0)
     if valid != "" { return valid }
@@ -90,12 +90,29 @@ fn reader(
     let offset = fs_seek(fd, 0, 0) else |_| { return fail("payload-seek") }
     if offset != 0 { return fail("payload-seek") }
     var s = payload.Stream { fd, pos: 0, length, error: "" }
-    // F6.4: the package verbs admit F5.1's set-ID entries; a manifest, when given,
-    // must then carry the same records, which only a manifest declaring setid can.
-    let result = payload.inspect_with_profile(mut s, payload.setid_profile())
+    let d = if manifest_path == "" {
+        literal.Data { nodes: List[literal.Node](), error: "" }
+    } else {
+        bound_data(manifest_path, manifest_hash, manifest_length)
+    }
+    let split = manifest_parts.split(d)
+    var profile = payload.setid_profile()
+    var parts = manifest_parts.empty()
+    if split {
+        parts = manifest_parts.local(d, manifest_path)
+        if parts.error != "" { return fail(parts.error) }
+        profile.max_entries = parts.rows.len
+    }
+    // F6.4: compare the manifest's full inventory with the archive. For schema 1,
+    // a payload refusal still takes precedence over a manifest refusal.
+    let result = payload.inspect_with_profile(mut s, profile)
     if result.error != "" { return fail(result.error) }
     if manifest_path != "" {
-        let m = use_manifest(manifest_path, result.entries, manifest_hash, manifest_length)
+        let m = if split {
+            manifest_parts.match_entries(parts, result.entries)
+        } else {
+            use_manifest(d, result.entries)
+        }
         if m != "" { return fail(m) }
     }
     if verb == "stage" {
