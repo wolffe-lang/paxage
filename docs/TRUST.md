@@ -179,7 +179,10 @@ refuse `metadata-hash`, `metadata-length`, `targets-version` or
 Each logical target binds SHA-256, exact nonnegative length and `custom` fields
 `name`, `version`, `architecture`, `kind` (manifest, payload or buildinfo).
 Identity obeys F3, package versions obey V2, and kind must agree with F1's
-suffix. Three targets for a package must agree on identity. Refuse
+suffix. A package identity has exactly one target of each known kind; the three
+must agree on name, version and architecture. Staged fetch and install rely on
+that unique match, not on the order of references. A repeated known kind is
+incomplete, and a duplicate logical key is already refused by T2. Refuse
 `target-identity`, `target-kind`, `target-incomplete`; an empty repository is
 allowed. A target of any other kind spelled as an F3 identity is kept under the
 signature and ignored, so a later repository can add a kind without breaking
