@@ -304,8 +304,7 @@ every role it could be refuses `metadata-byte-limit`.
 Trust directories belong to an unprivileged caller. At euid 0 every command that
 takes one refuses `privileged-trust-refused`: the key directories of `repo
 keygen`, `repo init`, `repo rotate` and `repo publish`, the repository directories
-the `repo` verbs write, and the `--state` and `--cache` directories of `bootstrap`,
-`update`, `fetch`, `repo verify` and `repo index`.
+the `repo` verbs write, and the `--state` and `--cache` directories of `bootstrap`, `update` and `fetch`.
 A missing directory that the command would create may already exist when the
 refusal is reported. A directory that is not owned by the caller, or is group or
 world writable, refuses `directory-owner`, and `/` refuses `directory-root`.

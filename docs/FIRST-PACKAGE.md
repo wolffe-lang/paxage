@@ -10,8 +10,7 @@ program to execute.
 
 Use the [released client](../README.md#install), Python 3 and curl. Keep the
 client outside the working directory and replace the absolute path below. Run
-as an ordinary user, including in a container. The trust commands refuse at
-effective UID 0 with `privileged-trust-refused`. **Stop if any command fails.** Do not run
+as an ordinary user, not with `sudo`. **Stop if any command fails.** Do not run
 the later steps after a failed checksum, TLS, freshness or signature check.
 
 ```sh
