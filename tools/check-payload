@@ -474,7 +474,8 @@ def pack_node_limits(d):
             manifest = out / 'sample-1-1.manifest'
             ok = p.returncode == 0 and p.stderr == b'' and manifest.is_file() and b'schema: 1' in manifest.read_bytes()
         else:
-            expected = f'paxage: node-limit: sample-1-1 has {count} files; 1817 fit the manifest node budget\n'.encode()
+            expected = (f'paxage: node-limit: sample-1-1 has {count} entries; 1817 fit the manifest entry budget. '
+                        'Split the package into smaller packages.\n').encode()
             ok = p.returncode == 1 and p.stderr == expected and not list(out.iterdir())
         if ok:
             print(f'PASS F2-pack-node-count-{count}', flush=True)
