@@ -46,7 +46,10 @@ pub fn empty() -> Reader {
 /// Recognize the split form, not an inline manifest whose schema number was changed.
 /// A split marker with the other still missing is recognized and fails its shape check.
 pub fn split(d: literal.Data) -> bool {
-    if d.error != "" || d.nodes.len == 0 || d.nodes[0].kind != "object" || d.nodes[0].text != "manifest" {
+    if d.error != "" ||
+        d.nodes.len == 0 ||
+        d.nodes[0].kind != "object" ||
+        d.nodes[0].text != "manifest" {
         return false
     }
     let at = literal.field(d, 0, "schema")
