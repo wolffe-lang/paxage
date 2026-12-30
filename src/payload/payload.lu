@@ -260,6 +260,7 @@ pub fn path_order(paths: List[str]) -> List[int] {
 
 /// Sort by copying through an integer permutation once. A canonical payload is already ordered.
 pub fn ordered(mut es: List[Entry]) {
+    if es.len < 2 { return }
     var sorted = true
     for i in 1..es.len { if es[i].path < es[i - 1].path { sorted = false; break } }
     if sorted { return }
@@ -402,184 +403,218 @@ pub fn inspect_with_profile(mut s: Stream, profile: Profile) -> Inventory {
     }
     if s.error != "" { return Inventory { entries: List[Entry](), error: s.error } }
     var es = List[Entry]()
-    var x = Extensions { keys: List[str](), values: List[str](), error: "" }
-    var pending = false
-    var ext_bytes = 0
-    var installed = 0
+    var scan = Scan {
+        keys: List[str](), values: List[str](),
+        pending: false, done: false, ext_bytes: 0, installed: 0,
+    }
     var h = List[byte]()
     var buffer = List[byte]()
-    loop {
-        read_window(mut s, mut h, 512)
-        if s.error != "" { break }
-        if zero(h) {
-            if pending { s.error = "pax-orphan"; break }
-            read_window(mut s, mut h, 512)
-            if s.error != "" { break }
-            if !zero(h) { s.error = "end-blocks"; break }
-            // F6 has exactly two end blocks, never unbounded trailing data.
-            if s.pos != s.length { s.error = "trailing-data" }
-            break
+    while !scan.done && s.error == "" {
+        let (pos, error) = copy region {
+            var held = Stream { fd: s.fd, pos: s.pos, length: s.length, error: "" }
+            scan_archive_entry(mut held, profile, mut scan, mut es, mut h, mut buffer)
+            (held.pos, held.error)
         }
-        var sum = 0
-        for i in 0..512 {
-            var v = h[i] as int
-            if i >= 148 && i < 156 { v = 32 }
-            if sum > 9223372036854775807 - v { s.error = "checksum-overflow"; break }
-            sum += v
-        }
-        if s.error != "" { break }
-        if octal(h, 148, 8) != sum { s.error = "checksum"; break }
-        if string(h, 257, 6) != "ustar" || string(h, 263, 2) != "00" {
-            s.error = "ustar-magic"
-            break
-        }
-        if !zero(slice(h, 500, 12)) { s.error = "header-padding"; break }
-        let mode = octal(h, 100, 8)
-        let uid = octal(h, 108, 8)
-        let gid = octal(h, 116, 8)
-        var length = octal(h, 124, 12)
-        let mtime = octal(h, 136, 12)
-        if mode < 0 || uid < 0 || gid < 0 || length < 0 || mtime < 0 {
-            s.error = "header-number"
-            break
-        }
-        // F6.4: a set-ID mode stays refused here unless the profile admits F5.1's two
-        // modes; the entry's path, type and owners are judged once they are known.
-        if setid_rule.has_bits(mode) && !(profile.setid && (mode == 2541 || mode == 1517)) {
-            s.error = "set-id-mode"
-            break
-        }
-        if uid > 4294967295 || gid > 4294967295 { s.error = "owner-range"; break }
-        if octal(h, 329, 8) != 0 || octal(h, 337, 8) != 0 { s.error = "device-metadata"; break }
-        if bad_text(string(h, 265, 32)) || bad_text(string(h, 297, 32)) {
-            s.error = "header-text"
-            break
-        }
-        var ascii = true
-        for c in h { if c > 127 as byte { ascii = false } }
-        if !ascii { s.error = "header-text"; break }
-        var path = string(h, 0, 100)
-        let prefix = string(h, 345, 155)
-        if prefix != "" { path = "{prefix}/{path}" }
-        var target = string(h, 157, 100)
-        if bad_text(path) || bad_text(target) { s.error = "header-text"; break }
-        let flag = h[156] as int
-        if flag == 103 { s.error = "pax-global"; break }
-        if flag == 120 {
-            if pending { s.error = "pax-multiple"; break }
-            if length > 1048576 || length > profile.max_extension_bytes - ext_bytes {
-                s.error = "extension-limit"
-                break
-            }
-            ext_bytes += length
-            read_window(mut s, mut buffer, length)
-            if s.error != "" { break }
-            read_window(mut s, mut h, (512 - length % 512) % 512)
-            if s.error != "" { break }
-            if !zero(h) { s.error = "nonzero-padding"; break }
-            x = extensions(buffer)
-            if x.error != "" { s.error = x.error; break }
-            pending = true
-            continue
-        }
-        var kind = ""
-        if flag == 48 || flag == 0 {
-            kind = "file"
-        } else if flag == 53 {
-            kind = "dir"
-        } else if flag == 50 {
-            kind = "symlink"
-        } else if flag == 49 {
-            kind = "hardlink"
-        } else {
-            s.error = "payload-type"
-            break
-        }
-        var had_path = false
-        var had_link = false
-        if pending {
-            for i in 0..x.keys.len {
-                let k = x.keys[i]
-                let v = x.values[i]
-                if k == "path" {
-                    if ustar_path(v) { s.error = "pax-unused"; break }
-                    path = v
-                    had_path = true
-                } else if k == "linkpath" {
-                    if ustar_link(v) || !(kind == "symlink" || kind == "hardlink") {
-                        s.error = "pax-unused"
-                        break
-                    }
-                    target = v
-                    had_link = true
-                } else if k == "size" {
-                    let n = number(v.bytes(), 10)
-                    if n < 0 { s.error = "pax-number"; break }
-                    if n <= 8589934591 || kind != "file" { s.error = "pax-unused"; break }
-                    length = n
-                } else {
-                    let time = time_kind(v)
-                    if time < 0 { s.error = "pax-time"; break }
-                    // ustar has no atime/ctime fields; any valid value needs pax.
-                    if k == "mtime" && time == 0 { s.error = "pax-unused"; break }
-                }
-            }
-            pending = false
-            if s.error != "" { break }
-        }
-        if !allowed_path(path) { s.error = "bad-path"; break }
-        if setid_rule.has_bits(mode) && !setid_rule.allowed(path, kind, mode, uid, gid) {
-            s.error = "set-id-mode"
-            break
-        }
-        if !had_path && !ustar_path(path) { s.error = "pax-required"; break }
-        if kind == "symlink" && !safe_link(path, target) { s.error = "bad-symlink"; break }
-        if kind == "hardlink" && !allowed_path(target) { s.error = "bad-hardlink"; break }
-        if (kind == "symlink" || kind == "hardlink") && !had_link && !ustar_link(target) {
-            s.error = "pax-required"
-            break
-        }
-        if (kind == "file" || kind == "dir") && target != "" { s.error = "unused-link"; break }
-        if kind != "file" && length != 0 { s.error = "type-size"; break }
-        if es.len >= profile.max_entries { s.error = "entry-limit"; break }
-        if length > profile.max_data_bytes - installed { s.error = "installed-limit"; break }
-        installed += length
-        if length > s.length - s.pos { s.error = "payload-length"; break }
-        let offset = s.pos
-        var st = sha2.new256()
-        var remaining = length
-        while remaining > 0 {
-            var n = remaining
-            if n > profile.chunk_bytes { n = profile.chunk_bytes }
-            let got = read_into(s.fd, mut buffer, n) else |_| {
-                s.error = "payload-truncated"
-                break
-            }
-            if got == 0 { s.error = "payload-truncated"; break }
-            s.pos += got
-            sha2.update256(mut st, buffer)
-            remaining -= got
-        }
-        if s.error != "" { break }
-        read_window(mut s, mut h, (512 - length % 512) % 512)
-        if s.error != "" { break }
-        if !zero(h) { s.error = "nonzero-padding"; break }
-        var hash = ""
-        if kind == "file" { hash = sha2.to_hex(sha2.final256(take st)) }
-        (mut es).push(Entry {
-            path,
-            kind,
-            mode,
-            owner: uid,
-            group: gid,
-            length,
-            hash,
-            target,
-            offset,
-        })
+        s.pos = pos
+        s.error = error
     }
     if s.error == "" { ordered(mut es); s.error = validate(es) }
     Inventory { entries: es, error: s.error }
+}
+
+struct Scan {
+    keys: List[str],
+    values: List[str],
+    pending: bool,
+    done: bool,
+    ext_bytes: int,
+    installed: int,
+}
+
+// Runs in a fresh region for each header. Keep only a checked row and, for a local
+// extension, its fields for the next header. The held descriptor never changes.
+fn scan_archive_entry(
+    mut s: Stream,
+    profile: Profile,
+    mut scan: Scan,
+    mut es: List[Entry],
+    mut h: List[byte],
+    mut buffer: List[byte],
+) {
+    read_window(mut s, mut h, 512)
+    if s.error != "" { return }
+    if zero(h) {
+        if scan.pending { s.error = "pax-orphan"; return }
+        read_window(mut s, mut h, 512)
+        if s.error != "" { return }
+        if !zero(h) { s.error = "end-blocks"; return }
+        // F6 has exactly two end blocks, never unbounded trailing data.
+        if s.pos != s.length { s.error = "trailing-data" }
+        scan.done = true
+        return
+    }
+    var sum = 0
+    for i in 0..512 {
+        var v = h[i] as int
+        if i >= 148 && i < 156 { v = 32 }
+        if sum > 9223372036854775807 - v { s.error = "checksum-overflow"; return }
+        sum += v
+    }
+    if s.error != "" { return }
+    if octal(h, 148, 8) != sum { s.error = "checksum"; return }
+    if string(h, 257, 6) != "ustar" || string(h, 263, 2) != "00" {
+        s.error = "ustar-magic"
+        return
+    }
+    if !zero(slice(h, 500, 12)) { s.error = "header-padding"; return }
+    let mode = octal(h, 100, 8)
+    let uid = octal(h, 108, 8)
+    let gid = octal(h, 116, 8)
+    var length = octal(h, 124, 12)
+    let mtime = octal(h, 136, 12)
+    if mode < 0 || uid < 0 || gid < 0 || length < 0 || mtime < 0 {
+        s.error = "header-number"
+        return
+    }
+    // F6.4: a set-ID mode stays refused here unless the profile admits F5.1's two
+    // modes; the entry's path, type and owners are judged once they are known.
+    if setid_rule.has_bits(mode) && !(profile.setid && (mode == 2541 || mode == 1517)) {
+        s.error = "set-id-mode"
+        return
+    }
+    if uid > 4294967295 || gid > 4294967295 { s.error = "owner-range"; return }
+    if octal(h, 329, 8) != 0 || octal(h, 337, 8) != 0 { s.error = "device-metadata"; return }
+    if bad_text(string(h, 265, 32)) || bad_text(string(h, 297, 32)) {
+        s.error = "header-text"
+        return
+    }
+    var ascii = true
+    for c in h { if c > 127 as byte { ascii = false } }
+    if !ascii { s.error = "header-text"; return }
+    var path = string(h, 0, 100)
+    let prefix = string(h, 345, 155)
+    if prefix != "" { path = "{prefix}/{path}" }
+    var target = string(h, 157, 100)
+    if bad_text(path) || bad_text(target) { s.error = "header-text"; return }
+    let flag = h[156] as int
+    if flag == 103 { s.error = "pax-global"; return }
+    if flag == 120 {
+        if scan.pending { s.error = "pax-multiple"; return }
+        if length > 1048576 || length > profile.max_extension_bytes - scan.ext_bytes {
+            s.error = "extension-limit"
+            return
+        }
+        scan.ext_bytes += length
+        read_window(mut s, mut buffer, length)
+        if s.error != "" { return }
+        read_window(mut s, mut h, (512 - length % 512) % 512)
+        if s.error != "" { return }
+        if !zero(h) { s.error = "nonzero-padding"; return }
+        let x = extensions(buffer)
+        if x.error != "" { s.error = x.error; return }
+        (mut scan.keys).reset()
+        (mut scan.values).reset()
+        for k in x.keys { (mut scan.keys).push(copy k) }
+        for v in x.values { (mut scan.values).push(copy v) }
+        scan.pending = true
+        return
+    }
+    var kind = ""
+    if flag == 48 || flag == 0 {
+        kind = "file"
+    } else if flag == 53 {
+        kind = "dir"
+    } else if flag == 50 {
+        kind = "symlink"
+    } else if flag == 49 {
+        kind = "hardlink"
+    } else {
+        s.error = "payload-type"
+        return
+    }
+    var had_path = false
+    var had_link = false
+    if scan.pending {
+        for i in 0..scan.keys.len {
+            let k = scan.keys[i]
+            let v = scan.values[i]
+            if k == "path" {
+                if ustar_path(v) { s.error = "pax-unused"; return }
+                path = v
+                had_path = true
+            } else if k == "linkpath" {
+                if ustar_link(v) || !(kind == "symlink" || kind == "hardlink") {
+                    s.error = "pax-unused"
+                    return
+                }
+                target = v
+                had_link = true
+            } else if k == "size" {
+                let n = number(v.bytes(), 10)
+                if n < 0 { s.error = "pax-number"; return }
+                if n <= 8589934591 || kind != "file" { s.error = "pax-unused"; return }
+                length = n
+            } else {
+                let time = time_kind(v)
+                if time < 0 { s.error = "pax-time"; return }
+                // ustar has no atime/ctime fields; any valid value needs pax.
+                if k == "mtime" && time == 0 { s.error = "pax-unused"; return }
+            }
+        }
+        scan.pending = false
+        if s.error != "" { return }
+    }
+    if !allowed_path(path) { s.error = "bad-path"; return }
+    if setid_rule.has_bits(mode) && !setid_rule.allowed(path, kind, mode, uid, gid) {
+        s.error = "set-id-mode"
+        return
+    }
+    if !had_path && !ustar_path(path) { s.error = "pax-required"; return }
+    if kind == "symlink" && !safe_link(path, target) { s.error = "bad-symlink"; return }
+    if kind == "hardlink" && !allowed_path(target) { s.error = "bad-hardlink"; return }
+    if (kind == "symlink" || kind == "hardlink") && !had_link && !ustar_link(target) {
+        s.error = "pax-required"
+        return
+    }
+    if (kind == "file" || kind == "dir") && target != "" { s.error = "unused-link"; return }
+    if kind != "file" && length != 0 { s.error = "type-size"; return }
+    if es.len >= profile.max_entries { s.error = "entry-limit"; return }
+    if length > profile.max_data_bytes - scan.installed { s.error = "installed-limit"; return }
+    scan.installed += length
+    if length > s.length - s.pos { s.error = "payload-length"; return }
+    let offset = s.pos
+    var st = sha2.new256()
+    var remaining = length
+    while remaining > 0 {
+        var n = remaining
+        if n > profile.chunk_bytes { n = profile.chunk_bytes }
+        let got = read_into(s.fd, mut buffer, n) else |_| {
+            s.error = "payload-truncated"
+            return
+        }
+        if got == 0 { s.error = "payload-truncated"; return }
+        s.pos += got
+        sha2.update256(mut st, buffer)
+        remaining -= got
+    }
+    if s.error != "" { return }
+    read_window(mut s, mut h, (512 - length % 512) % 512)
+    if s.error != "" { return }
+    if !zero(h) { s.error = "nonzero-padding"; return }
+    var hash = ""
+    if kind == "file" { hash = sha2.to_hex(sha2.final256(take st)) }
+    let entry = Entry {
+        path,
+        kind,
+        mode,
+        owner: uid,
+        group: gid,
+        length,
+        hash,
+        target,
+        offset,
+    }
+    (mut es).push(copy entry)
 }
 
 /// Whole-blob authentication primitive: held fd, bounded chunks, no parsing.
