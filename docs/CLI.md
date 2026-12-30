@@ -8,7 +8,8 @@ Diagnostics start `paxage:` regardless of invocation name. Usage names both.
 - `version`: `paxage 0.6.1 (pxg; format v1, file trust, pack and stage, linux transactions)`.
 - `self-test`: C18 below; checks the client against answers built into it and lists the formats it reads.
 - `check-manifest FILE`: strict F2/F3 validation, exact-byte std SHA-256 and
-  byte length. This does not authenticate a signer or a payload.
+  byte length. For a split manifest it checks the hash-named inventory siblings
+  beside the manifest too. This does not authenticate a signer or a payload.
 - `compare V1 V2`: V2 versions, normalized result -1, 0 or 1.
 - `resolve --snapshot DIR --want SPEC [--want SPEC ...] [--json]` reads
   `DIR/snapshot.pxg`, emits a complete independently checked plan, or refuses.
@@ -354,7 +355,8 @@ the authenticated digest and length. Accepted targets have exactly one manifest 
 one buildinfo reference for the payload's package identity, not a choice among duplicates
 (T9). The targets checks reject duplicate keys as `duplicate-key` and an incomplete
 or repeated known-kind group as `target-incomplete`, before either fetch or install
-selects references. The directory must satisfy C6's ownership,
+selects references. For a split manifest, authenticate and check all its inventory
+siblings before requesting the payload. The directory must satisfy C6's ownership,
 empty-directory and no-live-root rules. This does not install a package.
 
 ## C11 — State corruption and recovery boundary
@@ -419,6 +421,13 @@ X13). Success: `init ok`.
 - `autoremove --root DIR [--yes]`: lists `orphan NAME VERSION` for packages
   unreachable from explicit and essential ones, writing nothing; `--yes` removes
   them together.
+
+A split inventory that is missing or corrupt is reported by package and version and
+left out of the closure. A different suitable version can still be selected; other
+packages from the same signed list remain usable. The broken version's payload is
+not fetched. A verified split inventory is kept with its manifest on a directory
+root so offline commands do not need the repository. An installed PAX system does
+not admit a new split manifest while its recovery reader has no release guarantee.
 
 A signed manifest this client cannot read (FORMAT F3) is left out of the closure, and
 install and upgrade first print `ignored NAME VERSION: needs feature F` for it. upgrade

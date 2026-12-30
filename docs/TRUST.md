@@ -638,6 +638,9 @@ the plain list is not looked at. They read what the search needs (SOLVER S2) and
   most often comes to it; after eight versions of one name, several older ones are fetched together. It must have the length and hash, the
   name, version, architecture, slot and build record that its entry gives (T9, T10), and must
   not need a feature that the entry does not name (`index-manifest NAME VERSION`).
+  For schema 2, look up each inventory piece beside the manifest in `targets/`,
+  under its digest alone. A bad inventory disqualifies that version by name before
+  its payload is requested; other versions still take part in the search.
 - **The payload and the build record** of the versions in the plan.
 
 The plan, and a refusal, are those of the whole list, of which a client leaves out:
@@ -659,6 +662,10 @@ pxg` on a running system, chooses the client from the plain list; every other re
 `index-later`, and says how to get the newer client.
 
 ## T27 — Checking a repository with an index
+
+A repository audit is stricter than selecting a package. It does not report a
+repository verified when a listed split inventory is missing or wrong; it names the
+package and version, even if installing another package from the same list would work.
 
 `repo verify` bootstraps and updates as a client does, and then reads the whole index from its first
 entry to its last. Every page passes T22. Of each version:
