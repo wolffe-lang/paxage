@@ -65,7 +65,6 @@ fn verify(es: List[payload.Entry]) -> str {
         let a = ancestors(e.path, false)
         if a != "" { return a }
         let s = fs_lstat(e.path) else |_| { return "stage-stat" }
-        if e.kind == "symlink" && s[4] != e.mode { return "stage-mode" }
         if e.kind == "dir" {
             if s[0] != 1 { return "stage-type" }
         } else if e.kind == "symlink" {

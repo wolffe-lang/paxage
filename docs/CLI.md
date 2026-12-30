@@ -73,7 +73,8 @@ Output is `OUTDIR/name-version.payload.tar` and `OUTDIR/name-version.manifest`;
 existing output names refuse (`pack-output` / `pack-manifest-output`), never replace.
 
 Paths sort by UTF-8 bytes; regular-file contents stream through std SHA-256.
-Owners/groups normalize to numeric zero; modes and link targets are preserved.
+Owners/groups normalize to numeric zero; symlinks are recorded with mode 0777.
+Other modes and all link targets are preserved.
 The first encountered name for an inode supplies within-package hard links.
 Headers use ustar name/prefix when representable; needed `path`, `linkpath`,
 `size`, `mtime` extensions only, fixed epoch, zero padding, exactly two end blocks.
@@ -117,8 +118,10 @@ Set-ID bits are logical in the same way (FORMAT F6.4): a staged file is written 
 The cwd pins the staging root after fd/path identity rechecks. Ancestors are
 checked as directories, files created exclusively/no-follow, hard links made
 after files, symlinks last. Never follow an archive-created symlink. Verify
-installed contents, lengths, types, modes and link targets before success;
-restrictive modes are applied after byte verification. No root promotion occurs.
+installed contents, lengths, types, file and directory modes, and link targets before
+success. Symlink modes are checked against the manifest in the archive, not against the
+mode the host gives a created link. Older archives with other valid symlink modes remain
+valid. Restrictive modes are applied after byte verification. No root promotion occurs.
 Missing descriptor-relative operations still permit a third party with access
 to swap an ancestor between check and use. This is not race-proof extraction
 against another same-uid writer. Empty private staging and euid-0 refusal bound
