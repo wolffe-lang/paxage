@@ -2,6 +2,7 @@
 //! its page is made, by its digest. The pages are made twice: once to learn what they take, and once to be written.
 
 use literal
+use manifest_parts
 use model
 use schema
 use site_data
@@ -540,9 +541,23 @@ fn file_page(title: str, now: str, deadline: str, k: int, n: str, rows: str, mor
     shell(title, 8, now, deadline, body)
 }
 
+fn split_file_rows(parts: manifest_parts.Reader) -> List[str] {
+    var rows = List[str]()
+    for item in parts.rows {
+        let f = copy item.file
+        let length = if f.kind == "file" then "{f.length}" else ""
+        let digest = if f.kind == "file" then copy f.hash else ""
+        let config = if item.config then "config" else ""
+        var row = "<tr><td>{esc(f.path)}</td><td>{esc(f.kind)}</td><td>{octal(f.mode)}</td>"
+        row += "<td>{f.owner}</td><td>{f.group}</td>"
+        row += "<td>{length}</td><td>{digest}</td><td>{esc(f.target)}</td><td>{config}</td></tr>\n"
+        (mut rows).push(row)
+    }
+    rows
+}
+
 /// Split one manifest's file records into pages of at most 250 records and 256 KiB each.
-fn file_pages(title: str, now: str, deadline: str, d: literal.Data) -> List[str] {
-    let rows = file_rows(d)
+fn file_pages(title: str, now: str, deadline: str, rows: List[str]) -> List[str] {
     let overhead = file_page(title, now, deadline, 9999, "9999", "", true).bytes().len
     var groups = List[str]()
     var current = ""
@@ -982,13 +997,24 @@ fn version_pages(input: Input, s: Survey, g: Group, i: int, to: Target) -> Tree 
         }
         page += "</ul>\n"
     }
+    let split = manifest_parts.split(m)
+    var parts = manifest_parts.empty()
+    var configs = List[str]()
+    if split {
+        parts = manifest_parts.local(m, "{input.files}/{l.manifest.digest}")
+        if parts.error != "" { t.error = copy parts.error; return t }
+        for item in parts.rows { if item.config { (mut configs).push(copy item.file.path) } }
+    } else {
+        for c in literal.children(m, literal.field(m, 0, "configs")) {
+            (mut configs).push(copy m.nodes[c].text)
+        }
+    }
     page += "<h2>Configs</h2>\n"
-    let configs = literal.children(m, literal.field(m, 0, "configs"))
     if configs.len == 0 {
         page += "<p>None.</p>\n"
     } else {
         page += "<ul>\n"
-        for c in configs { page += "<li>{esc(m.nodes[c].text)}</li>\n" }
+        for c in configs { page += "<li>{esc(c)}</li>\n" }
         page += "</ul>\n"
     }
     page += "<h2>Manifest sources</h2>\n<ul>\n"
@@ -999,8 +1025,9 @@ fn version_pages(input: Input, s: Survey, g: Group, i: int, to: Target) -> Tree 
         page += "<li>{source}, SHA-256 {digest}, {length} bytes</li>\n"
     }
     page += "</ul>\n<h2>Files</h2>\n"
-    let files = file_pages("{title} files", stamp(input, s), s.deadline, m)
-    let count = literal.children(m, literal.field(m, 0, "files")).len
+    let records = if split then split_file_rows(parts) else file_rows(m)
+    let files = file_pages("{title} files", stamp(input, s), s.deadline, records)
+    let count = records.len
     if count == 0 {
         page += "<p>This package contains no files.</p>\n"
     } else {

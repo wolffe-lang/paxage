@@ -4,6 +4,7 @@
 
 use index_tree as tree
 use literal
+use manifest_parts
 use package_index as index
 use schema
 use site_data
@@ -71,7 +72,7 @@ pub fn shown(repo: str, e: index.Entry, known: List[str]) -> Shown {
     if input.error != "" || meta.digest(input.bytes) != e.manifest.sha256 {
         return Shown { listed: l, error: "manifest-hash" }
     }
-    let u = package.unread(input.bytes, known)
+    let u = package.unread_split(input.bytes, known)
     if package.ignored(u) { l.needs = package.needs(u) }
     Shown { listed: l, error: "" }
 }
@@ -114,6 +115,14 @@ fn fetched(mut r: transport.Repo, dir: str, e: index.Entry, plain: Map[str, str]
         if what != "read" { return what }
         let error = cache.fetch(mut r, dir, f)
         if error != "" { return error }
+        if f.kind == "manifest" && e.schema == 2 {
+            let input = io.read(place(r.name, true, dir, f), 1048576)
+            if input.error != "" || meta.digest(input.bytes) != f.digest { return "manifest-hash" }
+            let d = literal.parse(input.bytes)
+            if !manifest_parts.split(d) { return "index-manifest" }
+            let parts = package.read_parts(mut r, dir, d)
+            if parts.error != "" { return copy parts.error }
+        }
     }
     ""
 }
@@ -164,7 +173,7 @@ fn read(manifest: str, site: str, e: index.Entry, now: int, known: List[str]) ->
         out.error = "manifest-hash"
         return out
     }
-    let u = package.unread(input.bytes, known)
+    let u = package.unread_split(input.bytes, known)
     if package.ignored(u) {
         // For a later client. Its files are whole; of what it says, this one can judge no more than its entry.
         if u.schema > 0 && u.schema != e.schema { out.error = "index-manifest" }
@@ -175,7 +184,9 @@ fn read(manifest: str, site: str, e: index.Entry, now: int, known: List[str]) ->
         }
         return out
     }
-    let d = package.parse(input.bytes)
+    let raw = literal.parse(input.bytes)
+    if (e.schema == 2) != manifest_parts.split(raw) { out.error = "index-manifest"; return out }
+    let d = package.read_at(input.bytes, manifest)
     if d.error != "" { out.error = copy d.error; return out }
     let all = files(e)
     out.error = package.identity(d, all[0])

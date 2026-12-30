@@ -21,6 +21,7 @@ use site_pages
 use transport
 use failpoint
 use literal
+use manifest_parts
 use schema
 use version as program_version
 use std.hex as hex
@@ -1292,8 +1293,12 @@ fn index_objects(mut r: transport.Repo, dir: str, verified: state.State) -> str 
         if entry.kind != "manifest" { continue }
         let input = io.read("{dir}/objects/sha256/{entry.digest}", 1048576)
         if input.error != "" || meta.digest(input.bytes) != entry.digest { return "manifest-hash" }
-        let d = package.parse(input.bytes)
+        let d = package.head(input.bytes)
         if d.error != "" { return d.error }
+        if manifest_parts.split(d) {
+            let parts = package.read_parts(mut r, dir, d)
+            if parts.error != "" { return "{parts.error} {entry.name} {entry.package_version}" }
+        }
         let identity = package.identity(d, entry)
         if identity != "" { return identity }
         var bound = false
@@ -1335,7 +1340,7 @@ fn site_objects(dir: str, verified: state.State, now: int) -> str {
         if held.error != "" || meta.digest(held.bytes) != manifest {
             return "manifest-hash"
         }
-        let d = package.parse(held.bytes)
+        let d = package.read_at(held.bytes, "{dir}/objects/sha256/{manifest}")
         if d.error != "" { return d.error }
         let input = io.read("{dir}/objects/sha256/{entry.digest}", site_data.limit())
         if input.error == "metadata-byte-limit" { return "site-data-byte-limit" }

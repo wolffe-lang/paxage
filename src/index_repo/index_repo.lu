@@ -82,12 +82,14 @@ fn known(repo: str, files: List[meta.Entry]) -> Known {
         removed: "",
     }
     var bytes = List[byte]()
+    var source = ""
     var error = "target-incomplete"
     for f in files {
         let file = index.File { length: f.length, sha256: copy f.digest }
         if f.kind == "manifest" {
             e.manifest = file
-            let input = io.read("{repo}/targets/{f.digest}.{f.path}", 1048576)
+            source = "{repo}/targets/{f.digest}.{f.path}"
+            let input = io.read(source, 1048576)
             bytes = copy input.bytes
             error = copy input.error
             if error == "" && meta.digest(bytes) != f.digest { error = "target-hash" }
@@ -99,7 +101,7 @@ fn known(repo: str, files: List[meta.Entry]) -> Known {
             e.site_data = file
         }
     }
-    let d = package.parse(bytes)
+    let d = package.read_at(bytes, source)
     if error == "" { error = copy d.error }
     if error != "" {
         return Known {
