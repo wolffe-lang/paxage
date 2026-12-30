@@ -84,7 +84,7 @@ fn walk(root: str, parent: str, depth: int, mut w: Walk) {
         (mut w.entries).push(payload.Entry {
             path,
             kind,
-            mode: if kind == "symlink" then 511 else s[4],
+            mode: s[4],
             owner: 0,
             group: 0,
             length,
