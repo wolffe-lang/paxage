@@ -55,8 +55,8 @@ pub fn declares_setid(d: literal.Data, n: int) -> bool {
 }
 
 // A manifest's features are `index` and `setid`, in this order and each at most once; every other document has none.
-fn manifest_header(d: literal.Data, n: int) -> str {
-    if integer(d, n, "schema") != 1 { return "bad-schema" }
+fn manifest_header(d: literal.Data, n: int, expected: int) -> str {
+    if integer(d, n, "schema") != expected { return "bad-schema" }
     let fs = literal.children(d, literal.field(d, n, "features"))
     var before = ""
     for f in fs {
@@ -349,14 +349,17 @@ fn files(d: literal.Data, n: int, configs: int, setid: bool, used: bool) -> str 
 }
 
 /// Validate every manifest field, including inventory and non-executable actions.
-pub fn manifest(d: literal.Data, n: int) -> str { manifest_with(d, n, true) }
+pub fn manifest(d: literal.Data, n: int) -> str { manifest_with(d, n, true, false) }
 
 /// A pack template (CLI C4): a manifest whose files are placeholders the packer
 /// replaces, so a declared setid feature need not be used yet. The packed
 /// manifest is held to manifest(), feature-unused included.
-pub fn template(d: literal.Data, n: int) -> str { manifest_with(d, n, false) }
+pub fn template(d: literal.Data, n: int) -> str { manifest_with(d, n, false, false) }
 
-fn manifest_with(d: literal.Data, n: int, used: bool) -> str {
+/// Validate metadata and the outer inventory fields of schema 2. The caller checks the chain and its F5 rows.
+pub fn split_manifest_head(d: literal.Data, n: int) -> str { manifest_with(d, n, true, true) }
+
+fn manifest_with(d: literal.Data, n: int, used: bool, split: bool) -> str {
     let e = shape(
         d,
         n,
@@ -378,8 +381,8 @@ fn manifest_with(d: literal.Data, n: int, used: bool) -> str {
             "provides",
             "conflicts",
             "replaces",
-            "files",
-            "configs",
+            if split then "file_count" else "files",
+            if split then "first" else "configs",
             "actions",
         ],
         [
@@ -399,13 +402,13 @@ fn manifest_with(d: literal.Data, n: int, used: bool) -> str {
             "list",
             "list",
             "list",
-            "list",
+            if split then "int" else "list",
             "list",
             "list",
         ],
     )
     if e != "" { return e }
-    let h = manifest_header(d, n)
+    let h = manifest_header(d, n, if split then 2 else 1)
     if h != "" { return h }
     for k in ["name", "arch", "slot"] { if !identity(string(d, n, k)) { return "bad-identity" } }
     if !version.valid(string(d, n, "version")) { return "bad-version" }
@@ -430,14 +433,16 @@ fn manifest_with(d: literal.Data, n: int, used: bool) -> str {
         for old in provided { if old == name { return "duplicate-key" } }
         (mut provided).push(name)
     }
-    let f = files(
-        d,
-        literal.field(d, n, "files"),
-        literal.field(d, n, "configs"),
-        declares_setid(d, n),
-        used,
-    )
-    if f != "" { return f }
+    if !split {
+        let f = files(
+            d,
+            literal.field(d, n, "files"),
+            literal.field(d, n, "configs"),
+            declares_setid(d, n),
+            used,
+        )
+        if f != "" { return f }
+    }
     for c in literal.children(d, literal.field(d, n, "actions")) {
         let err = shape(d, c, "action", ["kind", "name", "version"], ["string", "string", "int"])
         if err != "" { return err }

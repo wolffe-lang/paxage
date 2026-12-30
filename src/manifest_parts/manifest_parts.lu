@@ -1,0 +1,264 @@
+//! Schema-2 manifest inventory reader. A bounded literal document per piece;
+//! only typed rows and the references that bind them survive reading a piece.
+
+use literal
+use payload
+use schema
+use setid as setid_rule
+use trust_io as io
+use std.list as list
+use std.str as text
+use std.x.crypto.sha2 as sha2
+
+/// A sibling object named by this exact digest and length.
+pub struct Ref { sha256: str, length: int }
+
+/// One F5 record with its configuration flag.
+pub struct Row { file: payload.Entry, config: bool }
+
+/// Head validation, a single pending reference, and the typed rows read so far.
+pub struct Reader {
+    rows: List[Row],
+    refs: List[Ref],
+    next: List[Ref],
+    remaining: int,
+    setid: bool,
+    used_setid: bool,
+    error: str,
+}
+
+fn none() -> Ref { Ref { sha256: "", length: 0 } }
+
+/// Empty reader for a caller that still has schema 1.
+pub fn empty() -> Reader {
+    Reader {
+        rows: List[Row](),
+        refs: List[Ref](),
+        next: List[Ref](),
+        remaining: 0,
+        setid: false,
+        used_setid: false,
+        error: "",
+    }
+}
+
+/// Whether d names the split inventory form. Shape validation is separate.
+pub fn split(d: literal.Data) -> bool { d.error == "" && schema.integer(d, 0, "schema") == 2 }
+
+fn reference(d: literal.Data, at: int) -> (Ref, str) {
+    let refs = literal.children(d, at)
+    if refs.len == 0 { return (none(), "") }
+    if refs.len != 1 { return (none(), "manifest-parts-format") }
+    let node = refs[0]
+    if schema.shape(d, node, "piece", ["sha256", "length"], ["string", "int"]) != "" {
+        return (none(), "manifest-parts-format")
+    }
+    let digest = schema.string(d, node, "sha256")
+    let length = schema.integer(d, node, "length")
+    if !schema.digest(digest) { return (none(), "manifest-parts-hash") }
+    if length < 1 || length > 1048576 { return (none(), "manifest-parts-length") }
+    (Ref { sha256: digest, length }, "")
+}
+
+/// Open schema 2 after the caller has authenticated the head when transport is involved.
+pub fn start(d: literal.Data) -> Reader {
+    var r = empty()
+    r.error = copy d.error
+    if r.error == "" { r.error = schema.split_manifest_head(d, 0) }
+    if r.error != "" { return r }
+    r.setid = schema.declares_setid(d, 0)
+    r.remaining = schema.integer(d, 0, "file_count")
+    let (first, error) = reference(d, literal.field(d, 0, "first"))
+    if first.sha256 != "" { (mut r.next).push(first) }
+    r.error = error
+    if r.error == "" && (r.remaining == 0) != (r.next.len == 0) {
+        r.error = "manifest-parts-count"
+    }
+    r
+}
+
+fn fields(d: literal.Data, n: int) -> payload.Entry {
+    payload.Entry {
+        path: schema.string(d, n, "path"),
+        kind: schema.string(d, n, "type"),
+        mode: schema.integer(d, n, "mode"),
+        owner: schema.integer(d, n, "owner"),
+        group: schema.integer(d, n, "group"),
+        length: schema.integer(d, n, "length"),
+        hash: schema.string(d, n, "sha256"),
+        target: schema.string(d, n, "target"),
+        offset: 0,
+    }
+}
+
+fn field_error(f: payload.Entry, config: bool, setid: bool) -> str {
+    if !payload.allowed_path(f.path) { return "bad-path" }
+    if f.owner > 4294967295 || f.group > 4294967295 { return "bad-file" }
+    if setid_rule.has_bits(f.mode) {
+        if !setid { return "bad-file" }
+        if !setid_rule.allowed(f.path, f.kind, f.mode, f.owner, f.group) { return "set-id-mode" }
+    }
+    if f.kind == "file" {
+        if !schema.digest(f.hash) || f.target != "" { return "bad-file" }
+    } else {
+        if f.hash != "" || f.length != 0 { return "bad-file" }
+        if f.kind == "dir" {
+            if f.target != "" { return "bad-file" }
+        } else if f.kind == "symlink" {
+            if !payload.safe_link(f.path, f.target) { return "bad-link" }
+        } else if f.kind == "hardlink" {
+            if !payload.allowed_path(f.target) { return "bad-link" }
+        } else {
+            return "bad-file"
+        }
+    }
+    if config && (f.kind != "file" || !f.path.starts_with("etc/")) { return "bad-config" }
+    ""
+}
+
+fn piece(mut r: Reader, bytes: List[byte]) -> str {
+    let d = literal.parse(bytes)
+    if d.error != "" { return "manifest-parts-format" }
+    if schema.shape(d, 0, "inventory", ["schema", "entries", "next"], ["int", "list", "list"]) !=
+        "" ||
+        schema.integer(d, 0, "schema") != 2 {
+        return "manifest-parts-format"
+    }
+    let rows = literal.children(d, literal.field(d, 0, "entries"))
+    if rows.len == 0 || rows.len > r.remaining { return "manifest-parts-count" }
+    let (next, error) = reference(d, literal.field(d, 0, "next"))
+    if error != "" { return error }
+    if (r.remaining == rows.len) != (next.sha256 == "") { return "manifest-parts-count" }
+    for n in rows {
+        if schema.shape(d, n, "entry", ["file", "config"], ["object", "bool"]) != "" {
+            return "manifest-parts-format"
+        }
+        let c = literal.field(d, n, "file")
+        let shape = schema.shape(
+            d,
+            c,
+            "file",
+            ["path", "type", "mode", "owner", "group", "length", "sha256", "target"],
+            ["string", "string", "int", "int", "int", "int", "string", "string"],
+        )
+        if shape != "" { return shape }
+        let f = fields(d, c)
+        let config = schema.string(d, n, "config") == "true"
+        let bad = field_error(f, config, r.setid)
+        if bad != "" { return bad }
+        if setid_rule.has_bits(f.mode) { r.used_setid = true }
+        let row = Row { file: f, config }
+        (mut r.rows).push(copy row)
+    }
+    (mut r.refs).push(copy r.next[0])
+    (mut r.next).reset()
+    if next.sha256 != "" { (mut r.next).push(copy next) }
+    r.remaining -= rows.len
+    ""
+}
+
+/// The next exact object to read, or no name on completion or failure.
+pub fn wants(r: Reader) -> Ref {
+    if r.error != "" || r.next.len == 0 { return none() }
+    copy r.next[0]
+}
+
+/// Give the next exact object. The caller owns the error string; retained rows are copied
+/// into the reader's own storage so this call can run in a fresh region for each piece.
+pub fn give(mut r: Reader, bytes: List[byte]) -> str {
+    if r.next.len == 0 || r.remaining == 0 { return "manifest-parts-count" }
+    if bytes.len != r.next[0].length { return "manifest-parts-length" }
+    if sha2.to_hex(sha2.sum256(bytes)) != r.next[0].sha256 { return "manifest-parts-hash" }
+    piece(mut r, bytes)
+}
+
+fn split_inventory_path_less(a: Row, b: Row) -> bool { a.file.path < b.file.path }
+
+fn find(rows: List[Row], path: str) -> int {
+    var lo = 0
+    var hi = rows.len
+    while lo < hi {
+        let middle = lo + (hi - lo) / 2
+        if rows[middle].file.path < path { lo = middle + 1 } else { hi = middle }
+    }
+    if lo < rows.len && rows[lo].file.path == path { return lo }
+    -1
+}
+
+fn links(rows: List[Row], i: int) -> str {
+    let f = copy rows[i].file
+    if i > 0 && f.path == rows[i - 1].file.path { return "duplicate-path" }
+    var parent = ""
+    let names = text.split(f.path, "/")
+    for j in 0..names.len - 1 {
+        if j > 0 { parent += "/" }
+        parent += names[j]
+        let at = find(rows, parent)
+        if at >= 0 && rows[at].file.kind != "dir" { return "path-conflict" }
+    }
+    if f.kind == "hardlink" {
+        let at = find(rows, f.target)
+        if at < 0 ||
+            rows[at].file.kind != "file" ||
+            rows[at].file.mode != f.mode ||
+            rows[at].file.owner != f.owner ||
+            rows[at].file.group != f.group {
+            return "bad-link"
+        }
+    }
+    ""
+}
+
+/// End of the chain: global F5 checks apply across every piece, not just within one.
+pub fn finish(mut r: Reader) {
+    if r.error != "" { return }
+    if r.next.len != 0 || r.remaining != 0 { r.error = "manifest-parts-count"; return }
+    if r.setid && !r.used_setid { r.error = "feature-unused"; return }
+    list.sort_by(mut r.rows, split_inventory_path_less)
+    for i in 0..r.rows.len {
+        let error = copy region { links(r.rows, i) }
+        if error != "" { r.error = error; return }
+    }
+}
+
+/// Read hash-named siblings of a caller-owned manifest path. Never a repository or cache URL.
+pub fn local(d: literal.Data, pathname: str) -> Reader {
+    var r = start(d)
+    let (dir, _leaf) = text.rsplit_once(pathname, "/") else |_| { (".", pathname) }
+    var next = wants(r)
+    while next.sha256 != "" {
+        let error = copy region {
+            let input = io.read("{dir}/{next.sha256}", next.length)
+            if input.error == "metadata-byte-limit" {
+                "manifest-parts-length"
+            } else if input.error != "" {
+                "manifest-parts-missing"
+            } else {
+                give(mut r, input.bytes)
+            }
+        }
+        r.error = error
+        next = wants(r)
+    }
+    finish(mut r)
+    r
+}
+
+/// Compare a complete split inventory with a path-ordered archive inventory.
+pub fn match_entries(r: Reader, entries: List[payload.Entry]) -> str {
+    if r.error != "" { return copy r.error }
+    if r.rows.len != entries.len { return "inventory-mismatch" }
+    for i in 0..entries.len {
+        if r.rows[i].file.path != entries[i].path ||
+            r.rows[i].file.kind != entries[i].kind ||
+            r.rows[i].file.mode != entries[i].mode ||
+            r.rows[i].file.owner != entries[i].owner ||
+            r.rows[i].file.group != entries[i].group ||
+            r.rows[i].file.length != entries[i].length ||
+            r.rows[i].file.hash != entries[i].hash ||
+            r.rows[i].file.target != entries[i].target {
+            return "inventory-mismatch"
+        }
+    }
+    ""
+}
