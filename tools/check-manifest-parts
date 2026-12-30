@@ -172,9 +172,10 @@ def big(d, count, archive=False):
     def name(i):
         return f'usr/share/p{i:07d}'
     file = empty_file if archive else FILE
-    for high in range(count, 0, -500):
-        low = max(0, high - 500)
-        raw = piece([row(file(name(i))) for i in range(low, high)], follow)
+    # The chain is in reverse path order; the witness exercises ordering at both sizes.
+    for low in range(0, count, 500):
+        high = min(count, low + 500)
+        raw = piece([row(file(name(i))) for i in reversed(range(low, high))], follow)
         follow = put(d, raw)
     path = d / 'split.manifest'
     path.write_bytes(head(count, follow))
@@ -397,7 +398,8 @@ def released(d, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--large', type=int, choices=(20000, 200000))
-    parser.add_argument('--archive', action='store_true', help='verify a 100001-entry archive with a split manifest')
+    parser.add_argument('--archive', nargs='?', const=100001, type=int, choices=(100001, 200000),
+                        help='verify a payload above the standalone entry ceiling with a split manifest')
     parser.add_argument('--repository', action='store_true', help='signed repository fallback and offline installed pieces')
     parser.add_argument('--consumers', action='store_true', help='publisher audit, site, and signed staged fetch')
     parser.add_argument('--released', type=Path, help='directory of version/paxage executables')
@@ -417,7 +419,7 @@ def main():
         if opt.large:
             return int(not big(d, opt.large))
         if opt.archive:
-            return int(not big(d, 100001, archive=True))
+            return int(not big(d, opt.archive, archive=True))
         payload = d / 'payload'
         payload.mkdir()
         return int(not (core(d) & stage(payload)))
