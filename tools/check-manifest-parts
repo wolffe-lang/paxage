@@ -308,7 +308,7 @@ def repository(d):
     return good
 
 
-def consumers(d):
+def consumers(d, fetch_only=False):
     rows = root_rows(d)
     good = True
     for indexed in (False, True):
@@ -317,17 +317,18 @@ def consumers(d):
         shelf.put(rows.ct.simple('healthy'), rows.ct.simple('ordinary'))
         parts = split_version(shelf, 'healthy', '1-1', '')
         shelf.publish(plain=('ordinary', 'healthy'), index=indexed)
-        verified = rows.pxg('repo', 'verify', '--repo', shelf.doc.as_uri(), '--root', shelf.site.root,
-                            '--state', d/f'{label}-verify-state', '--cache', d/f'{label}-verify-cache', '--now', rows.NOW)
-        ok = verified.returncode == 0 and 'verified targets' in verified.stdout
-        print(f'{"PASS" if ok else "FAIL"} manifest-parts-publisher-{label} {rows.ct.describe(verified)}', flush=True)
-        good &= ok
-        rendered = rows.pxg('repo', 'index', '--repo', shelf.doc.as_uri(), '--state', d/f'{label}-verify-state',
-                            '--cache', d/f'{label}-site-cache', '--out', d/f'{label}-site', '--now', rows.NOW)
-        pages = (d/f'{label}-site'/'packages'/'healthy').glob('**/files/*/index.html')
-        ok = rendered.returncode == 0 and any('usr/share/healthy/healthy' in page.read_text() for page in pages)
-        print(f'{"PASS" if ok else "FAIL"} manifest-parts-site-{label} {rows.ct.describe(rendered)}', flush=True)
-        good &= ok
+        if not fetch_only:
+            verified = rows.pxg('repo', 'verify', '--repo', shelf.doc.as_uri(), '--root', shelf.site.root,
+                                '--state', d/f'{label}-verify-state', '--cache', d/f'{label}-verify-cache', '--now', rows.NOW)
+            ok = verified.returncode == 0 and 'verified targets' in verified.stdout
+            print(f'{"PASS" if ok else "FAIL"} manifest-parts-publisher-{label} {rows.ct.describe(verified)}', flush=True)
+            good &= ok
+            rendered = rows.pxg('repo', 'index', '--repo', shelf.doc.as_uri(), '--state', d/f'{label}-verify-state',
+                                '--cache', d/f'{label}-site-cache', '--out', d/f'{label}-site', '--now', rows.NOW)
+            pages = (d/f'{label}-site'/'packages'/'healthy').glob('**/files/*/index.html')
+            ok = rendered.returncode == 0 and any('usr/share/healthy/healthy' in page.read_text() for page in pages)
+            print(f'{"PASS" if ok else "FAIL"} manifest-parts-site-{label} {rows.ct.describe(rendered)}', flush=True)
+            good &= ok
         for bad in (False, True):
             suffix = f'{label}-{"bad" if bad else "good"}'
             if bad:
@@ -336,8 +337,15 @@ def consumers(d):
                 state = d/f'{suffix}-state'
                 stage_dir = d/f'{suffix}-stage'
                 stage_dir.mkdir(mode=0o700)
-                rows.ok(rows.pxg('bootstrap', '--repo', server.url, '--root', shelf.site.root, '--state', state,
-                                 '--now', rows.NOW), f'manifest-parts-bootstrap-{suffix}')
+                boot = rows.pxg('bootstrap', '--repo', server.url, '--root', shelf.site.root,
+                                '--state', state, '--now', rows.NOW)
+                if boot.returncode != 0:
+                    raise SystemExit(f'FAIL manifest-parts-bootstrap-{suffix} {rows.ct.describe(boot)}')
+                print(f'PASS manifest-parts-bootstrap-{suffix}', flush=True)
+                update = rows.pxg('update', '--repo', server.url, '--state', state, '--now', rows.NOW)
+                if update.returncode != 0:
+                    raise SystemExit(f'FAIL manifest-parts-update-{suffix} {rows.ct.describe(update)}')
+                print(f'PASS manifest-parts-update-{suffix}', flush=True)
                 p, asked = server.during(lambda: rows.pxg('fetch', '--repo', server.url, '--state', state,
                                         '--cache', d/f'{suffix}-cache', '--target', 'healthy-1-1.payload.tar',
                                         '--stage', stage_dir, '--now', rows.NOW))
@@ -349,11 +357,12 @@ def consumers(d):
                           and all(f'targets/{h}' in asked[:payload] for h in parts))
                 print(f'{"PASS" if ok else "FAIL"} manifest-parts-fetch-{suffix} {rows.ct.describe(p)} {asked}', flush=True)
                 good &= ok
-        bad = rows.pxg('repo', 'verify', '--repo', shelf.doc.as_uri(), '--root', shelf.site.root,
-                       '--state', d/f'{label}-bad-verify-state', '--cache', d/f'{label}-bad-verify-cache', '--now', rows.NOW)
-        ok = bad.returncode != 0 and 'manifest-parts-missing healthy 1-1' in bad.stderr
-        print(f'{"PASS" if ok else "FAIL"} manifest-parts-publisher-missing-{label} {rows.ct.describe(bad)}', flush=True)
-        good &= ok
+        if not fetch_only:
+            bad = rows.pxg('repo', 'verify', '--repo', shelf.doc.as_uri(), '--root', shelf.site.root,
+                           '--state', d/f'{label}-bad-verify-state', '--cache', d/f'{label}-bad-verify-cache', '--now', rows.NOW)
+            ok = bad.returncode != 0 and 'manifest-parts-missing healthy 1-1' in bad.stderr
+            print(f'{"PASS" if ok else "FAIL"} manifest-parts-publisher-missing-{label} {rows.ct.describe(bad)}', flush=True)
+            good &= ok
     return good
 
 
@@ -402,6 +411,7 @@ def main():
                         help='verify a payload above the standalone entry ceiling with a split manifest')
     parser.add_argument('--repository', action='store_true', help='signed repository fallback and offline installed pieces')
     parser.add_argument('--consumers', action='store_true', help='publisher audit, site, and signed staged fetch')
+    parser.add_argument('--staged-fetch-only', action='store_true', help='run only the signed staged fetch rows')
     parser.add_argument('--released', type=Path, help='directory of version/paxage executables')
     opt = parser.parse_args()
     if (opt.large or opt.archive) and not sys.platform.startswith('linux'):
@@ -412,8 +422,8 @@ def main():
         d = Path(temp)
         if opt.repository:
             return int(not repository(d))
-        if opt.consumers:
-            return int(not consumers(d))
+        if opt.consumers or opt.staged_fetch_only:
+            return int(not consumers(d, fetch_only=opt.staged_fetch_only))
         if opt.released:
             return int(not released(d, opt.released.resolve()))
         if opt.large:
