@@ -8,6 +8,8 @@ use version
 use std.str as text
 use std.x.crypto.sha2 as sha2
 
+const MAX_SOURCE_DEPTH: int = 4096
+
 struct Walk {
     entries: List[payload.Entry],
     ids: List[str],
@@ -18,7 +20,7 @@ struct Walk {
 }
 
 fn walk(root: str, parent: str, depth: int, mut w: Walk) {
-    if depth > 4096 || w.error != "" { w.error = "bad-path"; return }
+    if depth > MAX_SOURCE_DEPTH || w.error != "" { w.error = "bad-path"; return }
     var dir = root
     if parent != "" { dir += "/{parent}" }
     let names = fs_read_dir(dir) else |e| match e {
@@ -94,6 +96,35 @@ fn walk(root: str, parent: str, depth: int, mut w: Walk) {
         })
         if kind == "dir" { walk(root, path, depth + 1, mut w); if w.error != "" { return } }
     }
+}
+
+/// Count the refused tree without retaining an inventory or following a link.
+struct Tally { entries: int, complete: bool }
+
+fn count_entries(dir: str, depth: int, mut tally: Tally) {
+    if depth > MAX_SOURCE_DEPTH { tally.complete = false; return }
+    let names = fs_read_dir(dir) else |_| { tally.complete = false; return }
+    for name in names {
+        tally.entries += 1
+        region child {
+            let path = "{dir}/{name}"
+            let stat = fs_lstat(path) else |_| { tally.complete = false; List[int]() }
+            if stat.len > 0 && stat[0] == 1 { count_entries(path, depth + 1, mut tally) }
+        }
+    }
+}
+
+fn node_refusal(root: str, package: str, limit: int) -> str {
+    var tally = Tally { entries: 0, complete: true }
+    count_entries(root, 0, mut tally)
+    var count = "{tally.entries}"
+    if tally.entries <= limit {
+        // The first walk already saw one more entry than the budget held.
+        count = "at least {limit + 1}"
+    } else if !tally.complete {
+        count = "at least {tally.entries}"
+    }
+    "node-limit: {package} has {count} entries; {limit} fit the manifest entry budget. Split the package into smaller packages."
 }
 
 fn zeros(n: int) -> List[byte] {
@@ -512,6 +543,9 @@ pub fn pack(root: str, template: literal.Data, outdir: str, epoch: int) -> str {
         setid: schema.declares_setid(template, 0),
     }
     walk(root, "", 0, mut w)
+    let name = schema.string(template, 0, "name")
+    let version = schema.string(template, 0, "version")
+    if w.error == "node-limit" { return node_refusal(root, "{name}-{version}", limit) }
     if w.error != "" { return w.error }
     payload.ordered(mut w.entries)
     var installed = 0
@@ -519,8 +553,6 @@ pub fn pack(root: str, template: literal.Data, outdir: str, epoch: int) -> str {
         if e.length > 17179869184 - installed { return "installed-limit" }
         installed += e.length
     }
-    let name = schema.string(template, 0, "name")
-    let version = schema.string(template, 0, "version")
     // Validate a bounded blueprint before creating any output. Digests have fixed
     // 64-byte hex width; placeholders validate shape, never claim content hashes.
     var blueprint_records = Text { bytes: List[byte](), error: "" }
