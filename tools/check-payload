@@ -397,10 +397,7 @@ def edges(d):
     verify(large,'extension-limit');large.unlink()
     oversized=d/'oversized-path.tar';oversized.write_bytes(extended(pax('path',b'u/'+b'a'*4095)))
     verify(oversized,'bad-path')
-    nodes=d/'nodes-source';nodes.mkdir();nodes_out=d/'nodes-out';nodes_out.mkdir()
-    for i in range(2000):(nodes/f'f{i:04}').touch()
-    invoke(['pack',nodes,template,nodes_out,'--epoch',0],1,'node-limit')
-    assert list(nodes_out.iterdir())==[],'F2-node-preflight-no-output'
+    pack_node_limits(d)
     bytes_source=d/'bytes-source';leaf=bytes_source/('a'*200)/('b'*200)/('c'*200);leaf.mkdir(parents=True)
     bytes_out=d/'bytes-out';bytes_out.mkdir()
     for i in range(1500):(leaf/f'f{i:04}').touch()
@@ -454,9 +451,46 @@ def setid_rows(d):
         verify(hostile,'set-id-mode')
     print('PASS F5.1-F6.4-setid-pack-read-stage exit=0',flush=True)
 
+def pack_node_limits(d):
+    template = ROOT / 'tests/manifests/valid.manifest'
+    good = True
+    for count in (1817, 1818, 2500):
+        source, out = d / f'nodes-{count}', d / f'nodes-out-{count}'
+        source.mkdir(); out.mkdir()
+        if count == 2500:
+            parent = source / 'nested'
+            parent.mkdir(); (source / 'spare').mkdir()
+            (parent / 'link').symlink_to('f0000')
+            regular = count - 3  # both directories and the link are records
+        else:
+            parent, regular = source, count
+        for i in range(regular):
+            (parent / f'f{i:04}').touch()
+        args = [str(BINARY), 'pack', str(source), str(template), str(out), '--epoch', '0']
+        if sys.platform.startswith('linux'):
+            args = ['prlimit', '--as=2147483648', '--', *args]
+        p = subprocess.run(args, capture_output=True, timeout=120)
+        if count == 1817:
+            manifest = out / 'sample-1-1.manifest'
+            ok = p.returncode == 0 and p.stderr == b'' and manifest.is_file() and b'schema: 1' in manifest.read_bytes()
+        else:
+            expected = f'paxage: node-limit: sample-1-1 has {count} files; 1817 fit the manifest node budget\n'.encode()
+            ok = p.returncode == 1 and p.stderr == expected and not list(out.iterdir())
+        if ok:
+            print(f'PASS F2-pack-node-count-{count}', flush=True)
+        else:
+            print(f'FAIL F2-pack-node-count-{count} exit={p.returncode} {p.stderr!r}', flush=True)
+        good &= ok
+    if not good:
+        raise SystemExit(1)
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'],prefix='payload-') as temp:
         d=Path(temp)
+        if '--pack-limits-only' in sys.argv:
+            pack_node_limits(d)
+            return
         if '--symlink-modes-only' in sys.argv:
             symlink_modes(d)
             return
