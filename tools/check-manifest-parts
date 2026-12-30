@@ -196,7 +196,7 @@ def big(d, count, archive=False):
     return passed and control
 
 
-def repository(d):
+def root_rows(d):
     # Sign fixtures with the same test-only entry points as the plain and indexed root rows.
     loader = importlib.machinery.SourceFileLoader('root_rows', str(ROOT / 'tools/check-package-index-root'))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -204,38 +204,43 @@ def repository(d):
     loader.exec_module(rows)
     rows.WORK = rows.pub.WORK = rows.ct.WORK = rows.oc.WORK = d
     rows.oc.TOOL, _ = rows.fx.openssl_binary()
+    return rows
+
+
+def split_version(site, name, version, broken):
     f6 = runpy.run_path(str(ROOT / 'tools/check-payload'))
+    raw = site.file(name, version, 'manifest').read_bytes()
+    tar = site.file(name, version, 'payload')
+    result = subprocess.run(bounded(['list-payload', tar, '--length', tar.stat().st_size, '--json']),
+                            capture_output=True, check=True, timeout=60)
+    records = f6['manifest_for'](json.loads(result.stdout)).split('files: [', 1)[1].split('], configs:', 1)[0]
+    entries = re.split(r'(?<= })[ ]*,[ ]*(?=file \{)', records)
+    refs = []
+    follow = ''
+    for line in reversed(entries):
+        part = piece([row(line)], follow)
+        follow = ref(part)
+        refs.append(sha(part))
+        (site.doc / 'targets' / refs[-1]).write_bytes(part)
+    if broken == 'missing':
+        (site.doc / 'targets' / refs[0]).unlink()
+    elif broken == 'hash':
+        wrong = site.doc / 'targets' / refs[0]
+        old = wrong.read_bytes()
+        wrong.write_bytes(b'x' + old[1:])
+    updated = re.sub(rb'files: \[.*?\], configs: \[\]',
+                     f'file_count: {len(entries)}, first: [{follow}]'.encode(), raw, count=1)
+    updated = updated.replace(b'schema: 1,', b'schema: 2,', 1)
+    assert updated != raw and b'file_count:' in updated
+    value = site.on[name, version][0]['value']
+    value['schema'] = 2
+    value['files']['manifest'] = {'sha256': sha(updated), 'length': len(updated)}
+    site.file(name, version, 'manifest').write_bytes(updated)
+    return refs
 
-    def split(site, name, version, broken):
-        raw = site.file(name, version, 'manifest').read_bytes()
-        tar = site.file(name, version, 'payload')
-        result = subprocess.run(bounded(['list-payload', tar, '--length', tar.stat().st_size, '--json']),
-                                capture_output=True, check=True, timeout=60)
-        records = f6['manifest_for'](json.loads(result.stdout)).split('files: [', 1)[1].split('], configs:', 1)[0]
-        entries = re.split(r'(?<= })[ ]*,[ ]*(?=file \{)', records)
-        refs = []
-        follow = ''
-        for line in reversed(entries):
-            part = piece([row(line)], follow)
-            follow = ref(part)
-            refs.append(sha(part))
-            (site.doc / 'targets' / refs[-1]).write_bytes(part)
-        if broken == 'missing':
-            (site.doc / 'targets' / refs[0]).unlink()
-        elif broken == 'hash':
-            wrong = site.doc / 'targets' / refs[0]
-            old = wrong.read_bytes()
-            wrong.write_bytes(b'x' + old[1:])
-        updated = re.sub(rb'files: \[.*?\], configs: \[\]',
-                         f'file_count: {len(entries)}, first: [{follow}]'.encode(), raw, count=1)
-        updated = updated.replace(b'schema: 1,', b'schema: 2,', 1)
-        assert updated != raw and b'file_count:' in updated
-        value = site.on[name, version][0]['value']
-        value['schema'] = 2
-        value['files']['manifest'] = {'sha256': sha(updated), 'length': len(updated)}
-        site.file(name, version, 'manifest').write_bytes(updated)
-        return refs
 
+def repository(d):
+    rows = root_rows(d)
     good = True
     for idx in (False, True):
         for problem in ('missing', 'hash'):
@@ -243,8 +248,8 @@ def repository(d):
             label = f'{kind}-{problem}'
             site = rows.Shelf(f'split-{label}')
             site.put(rows.ct.simple('broken'), rows.ct.simple('broken', '2-1'), rows.ct.simple('healthy'))
-            split(site, 'broken', '2-1', problem)
-            stored = split(site, 'healthy', '1-1', '')
+            split_version(site, 'broken', '2-1', problem)
+            stored = split_version(site, 'healthy', '1-1', '')
             site.publish(plain=() if idx else ('broken', 'healthy'), index=idx)
             with rows.Served(site.doc) as server:
                 root = site.root('fallback', server.url)
@@ -302,11 +307,100 @@ def repository(d):
     return good
 
 
+def consumers(d):
+    rows = root_rows(d)
+    good = True
+    for indexed in (False, True):
+        label = 'index' if indexed else 'plain'
+        shelf = rows.Shelf(f'consumer-{label}')
+        shelf.put(rows.ct.simple('healthy'), rows.ct.simple('ordinary'))
+        parts = split_version(shelf, 'healthy', '1-1', '')
+        shelf.publish(plain=('ordinary', 'healthy'), index=indexed)
+        verified = rows.pxg('repo', 'verify', '--repo', shelf.doc.as_uri(), '--root', shelf.site.root,
+                            '--state', d/f'{label}-verify-state', '--cache', d/f'{label}-verify-cache', '--now', rows.NOW)
+        ok = verified.returncode == 0 and 'verified targets' in verified.stdout
+        print(f'{"PASS" if ok else "FAIL"} manifest-parts-publisher-{label} {rows.ct.describe(verified)}', flush=True)
+        good &= ok
+        rendered = rows.pxg('repo', 'index', '--repo', shelf.doc.as_uri(), '--state', d/f'{label}-verify-state',
+                            '--cache', d/f'{label}-site-cache', '--out', d/f'{label}-site', '--now', rows.NOW)
+        pages = (d/f'{label}-site'/'packages'/'healthy').glob('**/files/*/index.html')
+        ok = rendered.returncode == 0 and any('usr/share/healthy/healthy' in page.read_text() for page in pages)
+        print(f'{"PASS" if ok else "FAIL"} manifest-parts-site-{label} {rows.ct.describe(rendered)}', flush=True)
+        good &= ok
+        for bad in (False, True):
+            suffix = f'{label}-{"bad" if bad else "good"}'
+            if bad:
+                (shelf.doc/'targets'/parts[0]).unlink()
+            with rows.Served(shelf.doc) as server:
+                state = d/f'{suffix}-state'
+                stage_dir = d/f'{suffix}-stage'
+                stage_dir.mkdir(mode=0o700)
+                rows.ok(rows.pxg('bootstrap', '--repo', server.url, '--root', shelf.site.root, '--state', state,
+                                 '--now', rows.NOW), f'manifest-parts-bootstrap-{suffix}')
+                p, asked = server.during(lambda: rows.pxg('fetch', '--repo', server.url, '--state', state,
+                                        '--cache', d/f'{suffix}-cache', '--target', 'healthy-1-1.payload.tar',
+                                        '--stage', stage_dir, '--now', rows.NOW))
+                payload = next((i for i, item in enumerate(asked) if item.endswith('healthy-1-1.payload.tar')), -1)
+                if bad:
+                    ok = p.returncode != 0 and 'manifest-parts-missing healthy 1-1' in p.stderr and payload < 0 and not list(stage_dir.iterdir())
+                else:
+                    ok = (p.returncode == 0 and (stage_dir/'usr/share/healthy/healthy').is_file() and payload >= 0
+                          and all(f'targets/{h}' in asked[:payload] for h in parts))
+                print(f'{"PASS" if ok else "FAIL"} manifest-parts-fetch-{suffix} {rows.ct.describe(p)} {asked}', flush=True)
+                good &= ok
+        bad = rows.pxg('repo', 'verify', '--repo', shelf.doc.as_uri(), '--root', shelf.site.root,
+                       '--state', d/f'{label}-bad-verify-state', '--cache', d/f'{label}-bad-verify-cache', '--now', rows.NOW)
+        ok = bad.returncode != 0 and 'manifest-parts-missing healthy 1-1' in bad.stderr
+        print(f'{"PASS" if ok else "FAIL"} manifest-parts-publisher-missing-{label} {rows.ct.describe(bad)}', flush=True)
+        good &= ok
+    return good
+
+
+def released(d, path):
+    rows = root_rows(d)
+    expected = ('0.5.1', '0.6.0', '0.6.1')
+    good = True
+    for indexed in (False, True):
+        kind = 'index' if indexed else 'plain'
+        shelf = rows.Shelf(f'old-{kind}')
+        shelf.put(rows.ct.simple('ordinary'), rows.ct.simple('split'))
+        split_version(shelf, 'split', '1-1', '')
+        shelf.publish(plain=('ordinary', 'split'), index=indexed)
+        roots = []
+        for version in expected:
+            binary = path / version / 'paxage'
+            root = d / f'old-{kind}-{version}'
+            root.mkdir(mode=0o755)
+            who = rows.ct.pxg('version', binary=binary)
+            init = rows.ct.pxg('init', '--root', root, '--repo', shelf.doc.as_uri(), '--pinned-root', shelf.site.root,
+                               '--arch', 'x86_64', '--slot', 'default', '--now', rows.NOW, binary=binary)
+            install = rows.ct.pxg('install', '--root', root, 'ordinary', '--now', rows.NOW, binary=binary)
+            status = rows.ct.pxg('status', '--root', root, binary=binary)
+            ok = (who.returncode == init.returncode == install.returncode == status.returncode == 0 and
+                  who.stdout.startswith(f'paxage {version} ') and 'installed ordinary 1-1 explicit' in status.stdout.splitlines() and
+                  not any(x.startswith('installed split ') for x in status.stdout.splitlines()))
+            print(f'{"PASS" if ok else "FAIL"} manifest-parts-released-install-{version}-{kind} {rows.ct.describe(install)}', flush=True)
+            good &= ok
+            roots.append((version, binary, root))
+        shelf.put(rows.ct.simple('ordinary', '2-1'))
+        shelf.publish(plain=('ordinary', 'split'), index=indexed)
+        for version, binary, root in roots:
+            upgrade = rows.ct.pxg('upgrade', '--root', root, '--now', rows.NOW, binary=binary)
+            status = rows.ct.pxg('status', '--root', root, binary=binary)
+            ok = (upgrade.returncode == status.returncode == 0 and 'installed ordinary 2-1 explicit' in status.stdout.splitlines() and
+                  not any(x.startswith('installed split ') for x in status.stdout.splitlines()))
+            print(f'{"PASS" if ok else "FAIL"} manifest-parts-released-upgrade-{version}-{kind} {rows.ct.describe(upgrade)}', flush=True)
+            good &= ok
+    return good
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--large', type=int, choices=(20000, 200000))
     parser.add_argument('--archive', action='store_true', help='verify a 100001-entry archive with a split manifest')
     parser.add_argument('--repository', action='store_true', help='signed repository fallback and offline installed pieces')
+    parser.add_argument('--consumers', action='store_true', help='publisher audit, site, and signed staged fetch')
+    parser.add_argument('--released', type=Path, help='directory of version/paxage executables')
     opt = parser.parse_args()
     if (opt.large or opt.archive) and not sys.platform.startswith('linux'):
         parser.error('large inventory rows need the Linux memory cap')
@@ -316,6 +410,10 @@ def main():
         d = Path(temp)
         if opt.repository:
             return int(not repository(d))
+        if opt.consumers:
+            return int(not consumers(d))
+        if opt.released:
+            return int(not released(d, opt.released.resolve()))
         if opt.large:
             return int(not big(d, opt.large))
         if opt.archive:
