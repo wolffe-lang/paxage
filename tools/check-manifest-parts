@@ -2,6 +2,10 @@
 """Independent fixtures for reading split inventories. Builds no writer and signs nothing."""
 import argparse
 import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import re
 import os
 from pathlib import Path
 import runpy
@@ -192,10 +196,117 @@ def big(d, count, archive=False):
     return passed and control
 
 
+def repository(d):
+    # Sign fixtures with the same test-only entry points as the plain and indexed root rows.
+    loader = importlib.machinery.SourceFileLoader('root_rows', str(ROOT / 'tools/check-package-index-root'))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    rows = importlib.util.module_from_spec(spec)
+    loader.exec_module(rows)
+    rows.WORK = rows.pub.WORK = rows.ct.WORK = rows.oc.WORK = d
+    rows.oc.TOOL, _ = rows.fx.openssl_binary()
+    f6 = runpy.run_path(str(ROOT / 'tools/check-payload'))
+
+    def split(site, name, version, broken):
+        raw = site.file(name, version, 'manifest').read_bytes()
+        tar = site.file(name, version, 'payload')
+        result = subprocess.run(bounded(['list-payload', tar, '--length', tar.stat().st_size, '--json']),
+                                capture_output=True, check=True, timeout=60)
+        records = f6['manifest_for'](json.loads(result.stdout)).split('files: [', 1)[1].split('], configs:', 1)[0]
+        entries = re.split(r'(?<= })[ ]*,[ ]*(?=file \{)', records)
+        refs = []
+        follow = ''
+        for line in reversed(entries):
+            part = piece([row(line)], follow)
+            follow = ref(part)
+            refs.append(sha(part))
+            (site.doc / 'targets' / refs[-1]).write_bytes(part)
+        if broken == 'missing':
+            (site.doc / 'targets' / refs[0]).unlink()
+        elif broken == 'hash':
+            wrong = site.doc / 'targets' / refs[0]
+            old = wrong.read_bytes()
+            wrong.write_bytes(b'x' + old[1:])
+        updated = re.sub(rb'files: \[.*?\], configs: \[\]',
+                         f'file_count: {len(entries)}, first: [{follow}]'.encode(), raw, count=1)
+        updated = updated.replace(b'schema: 1,', b'schema: 2,', 1)
+        assert updated != raw and b'file_count:' in updated
+        value = site.on[name, version][0]['value']
+        value['schema'] = 2
+        value['files']['manifest'] = {'sha256': sha(updated), 'length': len(updated)}
+        site.file(name, version, 'manifest').write_bytes(updated)
+        return refs
+
+    good = True
+    for idx in (False, True):
+        for problem in ('missing', 'hash'):
+            kind = 'index' if idx else 'plain'
+            label = f'{kind}-{problem}'
+            site = rows.Shelf(f'split-{label}')
+            site.put(rows.ct.simple('broken'), rows.ct.simple('broken', '2-1'), rows.ct.simple('healthy'))
+            split(site, 'broken', '2-1', problem)
+            stored = split(site, 'healthy', '1-1', '')
+            site.publish(plain=() if idx else ('broken', 'healthy'), index=idx)
+            with rows.Served(site.doc) as server:
+                root = site.root('fallback', server.url)
+                p, asked = server.during(lambda: rows.run(root, 'install', 'broken'))
+                named = any(line.startswith('ignored broken 2-1: manifest-parts-') for line in p.stdout.splitlines())
+                ok = (p.returncode == 0 and rows.installed(root) == {'broken': '1-1'} and named and
+                      not any(x.endswith('broken-2-1.payload.tar') for x in asked))
+                print(f'{"PASS" if ok else "FAIL"} manifest-parts-fallback-{label} {rows.ct.describe(p)}', flush=True)
+                good &= ok
+                root = site.root('exact', server.url)
+                p, asked = server.during(lambda: rows.run(root, 'install', 'broken=2-1'))
+                named = any(line.startswith('ignored broken 2-1: manifest-parts-') for line in p.stdout.splitlines())
+                ok = p.returncode != 0 and named and not rows.installed(root) and not any(x.endswith('broken-2-1.payload.tar') for x in asked)
+                print(f'{"PASS" if ok else "FAIL"} manifest-parts-exact-{label} {rows.ct.describe(p)}', flush=True)
+                good &= ok
+                healthy = site.root('healthy', server.url)
+                p, asked = server.during(lambda: rows.run(healthy, 'install', 'healthy'))
+                children = healthy / 'var/lib/paxage/generations/1/manifests'
+                ok = (p.returncode == 0 and rows.installed(healthy) == {'healthy': '1-1'} and
+                      all((children / h).is_file() and sha((children / h).read_bytes()) == h for h in stored))
+                print(f'{"PASS" if ok else "FAIL"} manifest-parts-kept-{label} {rows.ct.describe(p)}', flush=True)
+                good &= ok
+                if p.returncode == 0:
+                    # Carry pieces into the next generation even on an unrelated change.
+                    p = rows.run(healthy, 'install', 'broken=1-1')
+                    children = healthy / 'var/lib/paxage/generations/2/manifests'
+                    ok = p.returncode == 0 and all((children / h).is_file() for h in stored)
+                    print(f'{"PASS" if ok else "FAIL"} manifest-parts-carry-{label} {rows.ct.describe(p)}', flush=True)
+                    good &= ok
+            if ok:
+                # The repository socket is closed. Removing the other package must carry the
+                # split inventory locally into generation 3, not look at its cache or server.
+                carried = rows.run(healthy, 'remove', 'broken')
+                children = healthy / 'var/lib/paxage/generations/3/manifests'
+                kept = carried.returncode == 0 and all((children / h).is_file() for h in stored)
+                print(f'{"PASS" if kept else "FAIL"} manifest-parts-offline-keep-{label} {rows.ct.describe(carried)}', flush=True)
+                good &= kept
+                if kept:
+                    lost = children / stored[0]
+                    content = lost.read_bytes()
+                    lost.unlink()
+                    bad_verify = rows.run(healthy, 'verify')
+                    bad_rescue = rows.run(healthy, 'rescue')
+                    lost.write_bytes(content)
+                    refused = (bad_verify.returncode == 1 and bad_rescue.returncode == 9 and
+                               'database-invalid manifest' in bad_verify.stderr and 'database-invalid manifest' in bad_rescue.stderr)
+                    print(f'{"PASS" if refused else "FAIL"} manifest-parts-offline-missing-{label}', flush=True)
+                    good &= refused
+                v = rows.run(healthy, 'verify')
+                rescue = rows.run(healthy, 'rescue')
+                remove = rows.run(healthy, 'remove', 'healthy')
+                verified = v.returncode == rescue.returncode == remove.returncode == 0 and not rows.installed(healthy)
+                print(f'{"PASS" if verified else "FAIL"} manifest-parts-offline-{label}', flush=True)
+                good &= verified
+    return good
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--large', type=int, choices=(20000, 200000))
     parser.add_argument('--archive', action='store_true', help='verify a 100001-entry archive with a split manifest')
+    parser.add_argument('--repository', action='store_true', help='signed repository fallback and offline installed pieces')
     opt = parser.parse_args()
     if (opt.large or opt.archive) and not sys.platform.startswith('linux'):
         parser.error('large inventory rows need the Linux memory cap')
@@ -203,6 +314,8 @@ def main():
         parser.error('choose one large witness at a time')
     with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'], prefix='manifest-parts-') as temp:
         d = Path(temp)
+        if opt.repository:
+            return int(not repository(d))
         if opt.large:
             return int(not big(d, opt.large))
         if opt.archive:
