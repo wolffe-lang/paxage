@@ -154,3 +154,32 @@ pub fn page(mut r: transport.Repo, cache: str, sha256: str, length: int) -> io.I
     fs_sync_dir("{cache}/objects/sha256") else |_| { got.error = "cache-dir-sync" }
     got
 }
+
+/// Read an exact hash-named manifest sibling and keep it for installation. The manifest
+/// already authenticated the reference. The caller holds the cache lock.
+pub fn sibling(mut r: transport.Repo, cache: str, sha256: str, length: int) -> io.Input {
+    let object = "{cache}/objects/sha256/{sha256}"
+    let kept = io.read(object, length)
+    if kept.error == "" && kept.bytes.len == length && meta.digest(kept.bytes) == sha256 {
+        return kept
+    }
+    var got = transport.metadata(mut r, "targets/{sha256}", length)
+    if got.error == "metadata-byte-limit" || got.error == "metadata-length" {
+        got.error = "manifest-parts-length"
+    } else if got.error != "" {
+        got.error = "manifest-parts-missing"
+    } else if got.bytes.len != length {
+        got.error = "manifest-parts-length"
+    } else if meta.digest(got.bytes) != sha256 {
+        got.error = "manifest-parts-hash"
+    }
+    if got.error != "" { return got }
+    let part = "{cache}/.part/{sha256}.0"
+    let old = fs_lstat(part) else |_| { List[int]() }
+    if old.len != 0 { fs_remove(part) else |_| { got.error = "cache-part-reap"; return got } }
+    let error = io.create(part, got.bytes)
+    if error != "" { got.error = "cache-write"; return got }
+    fs_rename(part, object) else |_| { got.error = "cache-promote"; return got }
+    fs_sync_dir("{cache}/objects/sha256") else |_| { got.error = "cache-dir-sync" }
+    got
+}

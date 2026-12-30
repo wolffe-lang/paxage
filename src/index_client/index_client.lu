@@ -3,6 +3,8 @@
 
 use candidates
 use model
+use literal
+use manifest_parts
 use package_index as index
 use schema
 use trust_cache as cache
@@ -40,12 +42,12 @@ pub fn target(e: index.Entry, kind: str) -> meta.Entry {
 }
 
 /// A manifest that was fetched and checked against its entry.
-struct Got { p: model.Package, error: str }
+struct Got { p: model.Package, error: str, unavailable: bool }
 
 /// Fetches an entry's manifest and checks it as a listed one always is, and that it says what the index says of it.
 fn manifest(mut r: transport.Repo, dir: str, e: index.Entry, known: List[str]) -> Got {
     let t = target(e, "manifest")
-    var out = Got { p: candidates.bare("", "", "", ""), error: "" }
+    var out = Got { p: candidates.bare("", "", "", ""), error: "", unavailable: false }
     out.error = cache.fetch(mut r, dir, t)
     if out.error != "" { return out }
     let input = io.read("{dir}/objects/sha256/{t.digest}", 1048576)
@@ -53,12 +55,16 @@ fn manifest(mut r: transport.Repo, dir: str, e: index.Entry, known: List[str]) -
         out.error = "manifest-hash {t.path}"
         return out
     }
-    if package.ignored(package.unread(input.bytes, known)) {
+    if package.ignored(package.unread_split(input.bytes, known)) {
         out.error = "index-manifest {t.name} {t.package_version}"
         return out
     }
-    let d = package.parse(input.bytes)
+    let d = if e.schema == 2 then literal.parse(input.bytes) else package.parse(input.bytes)
     if d.error != "" { out.error = "{t.path}: {d.error}"; return out }
+    if (e.schema == 2) != manifest_parts.split(d) {
+        out.error = "index-manifest {t.name} {t.package_version}"
+        return out
+    }
     let identity = package.identity(d, t)
     if identity != "" || schema.string(d, 0, "slot") != e.key[3] {
         out.error = "target-identity {t.path}"
@@ -66,6 +72,14 @@ fn manifest(mut r: transport.Repo, dir: str, e: index.Entry, known: List[str]) -
     }
     let binding = package.binding(d, target(e, "buildinfo"))
     if binding != "" { out.error = "{binding} {t.path}"; return out }
+    if e.schema == 2 {
+        let parts = package.read_parts(mut r, dir, d)
+        if parts.error != "" {
+            out.error = copy parts.error
+            out.unavailable = package.unavailable(parts.error)
+            return out
+        }
+    }
     out.p = schema.package(d, 0)
     out
 }
@@ -85,7 +99,11 @@ pub fn feed(mut p: candidates.Search, mut r: transport.Repo, dir: str) {
             }
         } else {
             let got = manifest(mut r, dir, p.items[j.item].entry, p.known)
-            candidates.manifest(mut p, j.item, got.p, got.error)
+            if got.unavailable {
+                candidates.unavailable(mut p, j.item, got.error)
+            } else {
+                candidates.manifest(mut p, j.item, got.p, got.error)
+            }
         }
         if (p.pages + p.manifests) % 500 == 0 {
             eprint(
@@ -119,7 +137,9 @@ pub fn unreadable(p: candidates.Search, n: model.Need) -> bool {
     for o in p.owns {
         if o.p.name == n.name && candidates.meets(o.p.version, n) { return false }
     }
-    for i in p.items { if i.p.name == n.name && candidates.meets(i.p.version, n) { return false } }
+    for i in p.items {
+        if !i.unavailable && i.p.name == n.name && candidates.meets(i.p.version, n) { return false }
+    }
     for q in p.passed {
         if q.name == n.name &&
             q.arch == n.arch &&

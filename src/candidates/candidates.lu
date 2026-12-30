@@ -13,7 +13,7 @@ use version
 pub struct Own { p: model.Package, digest: str }
 
 /// A version the index lists and the search may choose. Until its manifest was read, p has only the key.
-pub struct Item { entry: index.Entry, p: model.Package, read: bool }
+pub struct Item { entry: index.Entry, p: model.Package, read: bool, unavailable: bool }
 
 /// A version the index lists that is passed over: `needs` is what this client lacks to read it, `mark` is
 /// `withdrawn: REASON` or `removed: REASON`.
@@ -320,7 +320,7 @@ fn claim(mut claims: List[Claim], e: index.Entry) {
 
 /// What a client that knows these features lacks to read an entry's manifest, or "".
 pub fn lacks(e: index.Entry, known: List[str]) -> str {
-    if e.schema > 1 { return "schema {e.schema}" }
+    if e.schema > 2 { return "schema {e.schema}" }
     var words = ""
     for f in e.features {
         if holds(known, f) { continue }
@@ -436,6 +436,7 @@ fn list(mut p: Search, e: index.Entry, alone: bool) {
         entry: copy e,
         p: bare(key[1], key[4], key[2], key[3]),
         read: false,
+        unavailable: false,
     })
     // The installed version with other bytes: the list's are the ones that count, as they are in a plain list.
     if here { read(mut p, p.items.len - 1) }
@@ -452,6 +453,15 @@ pub fn manifest(mut p: Search, item: int, m: model.Package, error: str) {
     p.items[item].p = copy m
     p.items[item].read = true
     (mut p.fresh).push(item)
+}
+
+/// Disqualify only this indexed candidate when its split inventory could not be read.
+pub fn unavailable(mut p: Search, item: int, reason: str) {
+    p.manifests += 1
+    p.items[item].read = true
+    p.items[item].unavailable = true
+    let q = copy p.items[item].p
+    (mut p.said).push("ignored {q.name} {q.version}: {reason}")
 }
 
 // ------------------------------------------------------------------ looking ahead
@@ -579,6 +589,7 @@ fn think(p: Search, wants: List[model.Need], held: List[str], budget: int, mut o
     }
     var from = List[int]()
     for k in 0..p.items.len {
+        if p.items[k].unavailable { continue }
         (mut s.packages).push(seen(p, p.items[k]))
         (mut part.unread).push(!p.items[k].read)
         (mut from).push(k)
@@ -588,7 +599,8 @@ fn think(p: Search, wants: List[model.Need], held: List[str], budget: int, mut o
         (mut s.installed).push(model.id(q))
         var listed = false
         for i in 0..p.items.len {
-            if p.items[i].p.name == q.name &&
+            if !p.items[i].unavailable &&
+                p.items[i].p.name == q.name &&
                 p.items[i].p.version == q.version &&
                 p.items[i].p.arch == q.arch &&
                 p.items[i].p.slot == q.slot {
@@ -707,7 +719,9 @@ pub fn newer(mut p: Search, k: int) -> Answer {
     let g = group(mut p, q.name, q.arch, q.slot)
     var best = ""
     for i in p.items {
-        if i.p.name != q.name || i.p.arch != q.arch || i.p.slot != q.slot { continue }
+        if i.unavailable || i.p.name != q.name || i.p.arch != q.arch || i.p.slot != q.slot {
+            continue
+        }
         if version.compare(i.p.version, q.version) <= 0 { continue }
         if best == "" || version.compare(i.p.version, best) > 0 { best = copy i.p.version }
     }

@@ -3,6 +3,9 @@
 use literal
 use schema
 use trust_metadata as meta
+use manifest_parts
+use transport
+use trust_cache as cache
 
 /// Parse and validate a manifest after its exact bytes have been authenticated.
 pub fn parse(bytes: List[byte]) -> literal.Data {
@@ -28,10 +31,15 @@ pub fn known(forget: List[str]) -> List[str] {
     out
 }
 
-/// Classify an authenticated manifest before it is validated: a manifest document with a schema
-/// above 1, or with schema 1 and features of which some are not in known, is one this client cannot
+/// Classify an authenticated manifest before validating it. The caller chooses whether its path can
+/// read split manifests. A newer schema or a feature it does not know is one it cannot
 /// read. Its features must be a list of identifier strings; anything else is malformed.
-pub fn unread(bytes: List[byte], known: List[str]) -> Unread {
+pub fn unread(bytes: List[byte], known: List[str]) -> Unread { classify(bytes, known, false) }
+
+/// As unread(), on paths that also authenticate and parse a split inventory.
+pub fn unread_split(bytes: List[byte], known: List[str]) -> Unread { classify(bytes, known, true) }
+
+fn classify(bytes: List[byte], known: List[str], split: bool) -> Unread {
     var out = Unread { schema: 0, features: List[str]() }
     let d = literal.parse(bytes)
     if d.error != "" || d.nodes.len == 0 { return out }
@@ -39,8 +47,8 @@ pub fn unread(bytes: List[byte], known: List[str]) -> Unread {
     let s = literal.field(d, 0, "schema")
     if s < 0 || d.nodes[s].kind != "int" { return out }
     let n = d.nodes[s].number
-    if n > 1 { out.schema = n; return out }
-    if n != 1 { return out }
+    if n > (if split then 2 else 1) { out.schema = n; return out }
+    if n < 1 { return out }
     let f = literal.field(d, 0, "features")
     if f < 0 || d.nodes[f].kind != "list" { return out }
     let words = literal.children(d, f)
@@ -85,3 +93,23 @@ pub fn binding(d: literal.Data, buildinfo: meta.Entry) -> str {
     if schema.string(d, 0, "buildinfo") != buildinfo.digest { return "buildinfo-hash" }
     ""
 }
+
+/// Authenticate a repository inventory one sibling at a time, before its payload can be chosen.
+pub fn read_parts(mut repo: transport.Repo, dir: str, d: literal.Data) -> manifest_parts.Reader {
+    var r = manifest_parts.start(d)
+    var next = manifest_parts.wants(r)
+    while next.sha256 != "" {
+        let got = cache.sibling(mut repo, dir, next.sha256, next.length)
+        let error = copy region {
+            if got.error != "" { copy got.error } else { manifest_parts.give(mut r, got.bytes) }
+        }
+        r.error = error
+        next = manifest_parts.wants(r)
+    }
+    manifest_parts.finish(mut r)
+    r
+}
+
+/// Failures of a schema-2 inventory remove that candidate, not the signed list.
+/// An I/O failure writing our own cache remains a command error.
+pub fn unavailable(error: str) -> bool { error != "" && !error.starts_with("cache-") }
