@@ -301,7 +301,9 @@ fn validate_entry(es: List[Entry], i: int) -> str {
         let at = find(es, e.target)
         if at < 0 || es[at].kind != "file" { return "bad-hardlink" }
         let f = copy es[at]
-        if f.mode != e.mode || f.owner != e.owner || f.group != e.group { return "hardlink-metadata" }
+        if f.mode != e.mode || f.owner != e.owner || f.group != e.group {
+            return "hardlink-metadata"
+        }
     }
     ""
 }
@@ -404,8 +406,12 @@ pub fn inspect_with_profile(mut s: Stream, profile: Profile) -> Inventory {
     if s.error != "" { return Inventory { entries: List[Entry](), error: s.error } }
     var es = List[Entry]()
     var scan = Scan {
-        keys: List[str](), values: List[str](),
-        pending: false, done: false, ext_bytes: 0, installed: 0,
+        keys: List[str](),
+        values: List[str](),
+        pending: false,
+        done: false,
+        ext_bytes: 0,
+        installed: 0,
     }
     var h = List[byte]()
     var buffer = List[byte]()

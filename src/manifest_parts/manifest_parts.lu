@@ -197,8 +197,11 @@ fn links(rows: List[Row], order: List[int], i: int) -> str {
     }
     if f.kind == "hardlink" {
         let at = find(rows, order, f.target)
-        if at < 0 || rows[at].file.kind != "file" || rows[at].file.mode != f.mode ||
-            rows[at].file.owner != f.owner || rows[at].file.group != f.group {
+        if at < 0 ||
+            rows[at].file.kind != "file" ||
+            rows[at].file.mode != f.mode ||
+            rows[at].file.owner != f.owner ||
+            rows[at].file.group != f.group {
             return "bad-link"
         }
     }
