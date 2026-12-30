@@ -15,6 +15,7 @@ use reserved
 use start
 use txn
 use literal
+use manifest_parts
 use staging
 use payload
 use intent
@@ -471,6 +472,41 @@ fn load_recovery(mut o: Open) -> RecoveryKernel {
                 o.error = "database-invalid manifest"
                 return kernel
             }
+            if manifest_parts.split(d) {
+                let split = txn.installed_parts(o.c, o.g.generation, d)
+                if split.error != "" {
+                    o.code = 1
+                    o.error = "database-invalid manifest"
+                    return kernel
+                }
+                if policy_applies &&
+                    why == "" &&
+                    literal.children(d, literal.field(d, 0, "actions")).len != 0 {
+                    why = copy "live-root-policy {p.name} actions"
+                }
+                if p.name == "pax-kernel" {
+                    kernel.version = copy p.version
+                    kernel.reason = copy p.reason
+                }
+                for row in split.rows {
+                    if policy_applies &&
+                        why == "" &&
+                        !gate.allowed(
+                            row.file.path,
+                            row.file.kind,
+                            row.file.mode,
+                            row.file.target,
+                        ) {
+                        why = copy "live-root-policy {row.file.path}"
+                    }
+                    if p.name == "pax-kernel" &&
+                        row.file.kind == "file" &&
+                        row.file.path == "usr/lib/pax/kernel/{p.version}/pax" {
+                        kernel.sha256 = copy row.file.hash
+                    }
+                }
+                continue
+            }
             if policy_applies && why == "" { why = copy recovery_policy(d, p.name) }
             if p.name == "pax-kernel" {
                 kernel.version = copy p.version
@@ -860,7 +896,7 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
             e = "manifest-hash {t.path}"
             break
         }
-        let why = package.unread(input.bytes, known)
+        let why = package.unread_split(input.bytes, known)
         if package.ignored(why) {
             if t.arch == o.g.arch {
                 (mut u.ignored).push(Ignored {
@@ -871,9 +907,10 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
             }
             continue
         }
-        let d = package.parse(input.bytes)
+        var d = literal.parse(input.bytes)
+        let split = manifest_parts.split(d)
+        if !split && d.error == "" { d.error = schema.manifest(d, 0) }
         if d.error != "" { e = "{t.path}: {d.error}"; break }
-        var p = txn.decode(input.bytes, "dependency")
         let identity = package.identity(d, t)
         if identity != "" {
             e = "{identity} {t.path}"
@@ -896,6 +933,20 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
         }
         if e != "" { break }
         if !bound { e = "target-incomplete {t.path}"; break }
+        var parts = manifest_parts.empty()
+        if split {
+            parts = package.read_parts(mut r, cache_dir(c), d)
+            if parts.error != "" {
+                if !package.unavailable(parts.error) { e = copy parts.error; break }
+                print("ignored {t.name} {t.package_version}: {parts.error}")
+                continue
+            }
+        }
+        var p = if split {
+            txn.decode_split(input.bytes, "dependency", d, parts)
+        } else {
+            txn.decode(input.bytes, "dependency")
+        }
         p.manifest_object = "{cache_dir(c)}/objects/sha256/{t.digest}"
         (mut u.pkgs).push(p)
     }
@@ -1063,7 +1114,17 @@ fn resolve_indexed(
             out.error = if provenance != "" then provenance else "manifest-hash {t.path}"
             break
         }
+        let d = literal.parse(input.bytes)
         var p = txn.decode(input.bytes, "dependency")
+        if manifest_parts.split(d) {
+            let parts = manifest_parts.local(d, object)
+            if parts.error != "" {
+                out.code = 1
+                out.error = "{t.path}: {parts.error}"
+                break
+            }
+            p = txn.decode_split(input.bytes, "dependency", d, parts)
+        }
         for n in explicit { if n == p.name { p.reason = "explicit" } }
         p.manifest_object = object
         (mut out.pkgs).push(p)
@@ -1693,6 +1754,11 @@ fn mutate(
     // Removing a package that owns the client's directory stays possible: it is the way out.
     if verb == "install" || verb == "upgrade" {
         for p in news {
+            // A directory root can exercise the reader. An installed PAX may not write
+            // this form until live and recovery client compatibility has its release gate.
+            if p.split_manifest && walk.installed(c.root) {
+                return finish_open(o, 1, "manifest-parts-recovery {p.name}")
+            }
             for rec in p.recs {
                 if reserved.owned(rec.path) { return finish_open(o, 1, "reserved-path {rec.path}") }
                 let kept = client_path.refusal(p.name, rec.path)
@@ -2186,7 +2252,9 @@ fn unsettled(c: txn.Ctx, generation: int) -> str {
     if g.error != "" { return "rescue-ambiguous-generation ({g.error})" }
     for p in g.packages {
         region one_manifest {
-            if txn.installed_manifest(c, g.generation, p).error != "" {
+            let d = txn.installed_manifest(c, g.generation, p)
+            if d.error != "" ||
+                manifest_parts.split(d) && txn.installed_parts(c, g.generation, d).error != "" {
                 return "rescue-ambiguous-generation (database-invalid manifest)"
             }
         }
