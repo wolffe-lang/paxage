@@ -213,12 +213,21 @@ def install(name):
 @row('index-provider')
 def provider(name):
     # Who provides the name asked for counts as much as the package of that name: the highest version is taken, as from a plain list.
-    s = Shelf('provider')
-    s.put(ct.simple('a'), ct.Package('z', '9-1', ct.simple('z').files, provides=[('a', '1-1')]))
     for kind in 'plain', 'index':
+        s = Shelf(f'provider-{kind}')
+        s.put(ct.simple('a'), ct.Package('z', '9-1', ct.simple('z').files, provides=[('a', '1-1')]))
         s.publish(plain=('a', 'z') if kind == 'plain' else (), index=kind == 'index')
         root = s.root(kind)
-        holds(root, run(root, 'install', 'a'), f'{name}-{kind}', {'z': '9-1'})
+        holds(root, run(root, 'install', 'a'), f'{name}-{kind}', {'z': '9-1'}, ['install z 9-1 (explicit)'])
+        p = run(root, 'status')
+        check(p.returncode == 0 and 'installed z 9-1 explicit' in p.stdout.splitlines(), f'{name}-{kind}-reason', ct.describe(p))
+        p = run(root, 'autoremove', '--yes')
+        holds(root, p, f'{name}-{kind}-retained', {'z': '9-1'}, ['autoremove ok nothing to do'])
+        s.put(ct.Package('z', '10-1', ct.simple('z').files, provides=[('a', '1-1')]))
+        s.publish(plain=('a', 'z') if kind == 'plain' else (), index=kind == 'index')
+        p = run(root, 'upgrade')
+        holds(root, p, f'{name}-{kind}-upgraded', {'z': '10-1'}, ['install z 10-1 (explicit)'])
+        holds(root, run(root, 'remove', 'z'), f'{name}-{kind}-removed', {})
 
 
 @row('index-replaces')
