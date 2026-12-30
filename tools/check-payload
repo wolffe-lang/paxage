@@ -213,6 +213,61 @@ def _roundtrip(d):
     print('canonical payload sha256='+hashlib.sha256(outputs[0]).hexdigest(),flush=True)
     print('PASS F6-roundtrip-determinism-authentication exit=0',flush=True)
 
+def symlink_modes(d):
+    # A v1 source link's mode can differ by umask on macOS; fix every other byte and mode.
+    artifacts = []
+    for mask in (0, 0o022):
+        source, out = d / f'mode-source-{mask}', d / f'mode-out-{mask}'
+        source.mkdir(); out.mkdir()
+        (source / 'target').write_bytes(b'data')
+        (source / 'target').chmod(0o644)
+        prior = os.umask(mask)
+        try:
+            os.symlink('target', source / 'link')
+        finally:
+            os.umask(prior)
+        invoke(['pack', source, ROOT/'tests/manifests/valid.manifest', out, '--epoch', 0])
+        payload = (out / 'sample-1-1.payload.tar').read_bytes()
+        manifest = (out / 'sample-1-1.manifest').read_bytes()
+        artifacts.append((payload, manifest))
+    pack_ok = artifacts[0] == artifacts[1] and artifacts[0][0][100:108] == b'0000777\0'
+    print(f'{"PASS" if pack_ok else "FAIL"} F6-pack-symlink-mode', flush=True)
+
+    # Independently encode both the traditional 0777 link and a legacy 0755 link.
+    target = dict(path='target', type='file', mode=0o644, owner=0, group=0, length=4,
+                  sha256=hashlib.sha256(b'data').hexdigest(), target='')
+    staged = True
+    for mode in (0o755, 0o777):
+        item = dict(path='link', type='symlink', mode=mode, owner=0, group=0, length=0,
+                    sha256='', target='target')
+        body = archive((header(b'link', b'2', 0, mode, b'target'), b''),
+                       (header(b'target', b'0', 4, 0o644), b'data'))
+        path, manifest = d / f'legacy-{mode}.tar', d / f'legacy-{mode}.manifest'
+        path.write_bytes(body)
+        text = manifest_for([item, target])
+        manifest.write_text(text)
+        verify(path, manifest=manifest)
+        wrong = d / f'wrong-{mode}.manifest'
+        wrong.write_text(manifest_for([{**item, 'mode': mode ^ 1}, target]))
+        verify(path, 'inventory-mismatch', manifest=wrong)
+        for mask in (0, 0o022):
+            into = d / f'legacy-stage-{mode}-{mask}'
+            into.mkdir(mode=0o700)
+            p = subprocess.run([str(BINARY), *map(str, stage_args(path, manifest, into))],
+                               capture_output=True, timeout=10, umask=mask)
+            link = into / 'link'
+            ok = (p.returncode == 0 and p.stderr == b'' and link.is_symlink() and os.readlink(link) == 'target'
+                  and (into / 'target').read_bytes() == b'data' and path.read_bytes() == body
+                  and manifest.read_text() == text)
+            if not ok:
+                print(f'FAIL F6-stage-symlink-mode-{mode:o}-{mask:o} exit={p.returncode} {p.stderr!r}', flush=True)
+            staged &= ok
+    if staged:
+        print('PASS F6-stage-symlink-modes', flush=True)
+    if not (pack_ok and staged):
+        raise SystemExit(1)
+
+
 def check_staged(rows,into):
     # Record modes before temporarily enabling reads/search for independent checks.
     expected=set()
@@ -407,15 +462,18 @@ def setid_rows(d):
 def main():
     with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'],prefix='payload-') as temp:
         d=Path(temp)
+        if '--symlink-modes-only' in sys.argv:
+            symlink_modes(d)
+            return
         if '--roundtrip-only' in sys.argv:
             if '--fuzz' in sys.argv: raise SystemExit('FAIL bounded-payload-cannot-fuzz')
-            roundtrip(d);setid_rows(d)
+            roundtrip(d);setid_rows(d);symlink_modes(d)
         else:
             if not sys.platform.startswith('linux'): raise SystemExit('FAIL payload-growth-requires-capped-Linux')
             import resource
             cap=resource.getrlimit(resource.RLIMIT_AS)[0]
             if cap==resource.RLIM_INFINITY or cap>2147483648: raise SystemExit('FAIL payload-growth-requires-2GiB-cap')
-            valid=vectors(d);roundtrip(d);setid_rows(d);edges(d)
+            valid=vectors(d);roundtrip(d);setid_rows(d);symlink_modes(d);edges(d)
             if '--fuzz' in sys.argv:fuzz(d,valid)
     subprocess.run([sys.executable, '-I', str(ROOT/'tools/check-archive-sink')], check=True)
     print('PASS payload-cli-e2e exit=0',flush=True)
