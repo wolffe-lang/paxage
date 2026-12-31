@@ -327,6 +327,22 @@ fn running_text() -> str {
     out + "PAX image: an older one only stores the package.</p>\n"
 }
 
+/// What a client from before 0.3.0 says at a package it cannot read, and how its user goes on. Only the get-started page has it.
+fn old_client_text() -> str {
+    var out = "<h2 id=\"old-client\">7. When an old pxg stops at every command</h2>\n<p>The versions 0.1.2 and 0.2.0 to 0.2.2 of "
+    out += "pxg stop when this repository has a package they cannot read, whatever you asked for. They say a line such as "
+    out += "<code>paxage: pxg-upgrade-first-1-1.manifest: unsupported-feature</code>. What you installed is not harmed. Such a "
+    out += "version cannot fetch a newer one, so put 0.6.1 or newer in its place by hand and go on with the same root:</p>\n"
+    out += "<pre><code>ROOT=/absolute/path/to/your/root\nV=0.6.1\nT=aarch64-apple-darwin          # on Linux: x86_64-unknown-linux-gnu\n"
+    out += "U=https://github.com/wolffe-lang/paxage/releases/download/v$V\ncurl -fLO \"$U/paxage-$V-$T.tar.gz\"\n"
+    out += "curl -fLO \"$U/paxage-$V-$T.tar.gz.sha256\"\n"
+    out += "shasum -a 256 -c \"paxage-$V-$T.tar.gz.sha256\" &amp;&amp;      # on Linux: sha256sum -c\n"
+    out += "tar -xzf \"paxage-$V-$T.tar.gz\" &amp;&amp;\n\"./paxage-$V-$T/pxg\" verify --root \"$ROOT\" &amp;&amp;\n"
+    out += "install -m 755 \"paxage-$V-$T/pxg\" \"$(command -v pxg)\"</code></pre>\n<p>The last command replaces the pxg that your "
+    out += "shell finds; when that belongs to root, put <code>sudo</code> before it. On an installed PAX, use a newer PAX image "
+    out + "instead.</p>\n"
+}
+
 fn anchor() -> str {
     "https://github.com/wolffe-lang/paxage/blob/trunk/docs/TRUST-ANCHOR.md#check-a-download-before-bootstrap"
 }
@@ -1235,6 +1251,7 @@ fn single_pages(input: Input, s: Survey, to: Target) -> Tree {
     started += "newer versions are listed. The first command moves nothing extra: outside <code>/</code>, an install "
     started += "brings the other packages up to date as well.</p>\n"
     started += running_text()
+    started += old_client_text()
     put_text(mut t, "get-started/index.html", shell("Get started", 1, s.now, s.deadline, started))
     var status = "<p>Signed time: not recorded.</p>\n<p>Generation: {generation}</p>\n"
     status += "<p>Verification time: {s.now}. Earliest expiry: {s.deadline}.</p>\n<p>{s.counts}</p>\n"

@@ -94,6 +94,8 @@ later step answers such paths from the root.
   has the commands of the maintenance prompt: `init` with PAX's own repository and trust anchor, `install NAME` and
   `upgrade NAME`. Then it says how pxg replaces itself: the self-test, what "on trial" means, how a trial is finished, what a
   failure does, and that 0.6.0 is the lowest version to go back to ([Transactions](TRANSACTIONS.md) X14).
+- **An old client.** The get-started page says that 0.1.2 and 0.2.0 to 0.2.2 stop at a package they cannot read, what they print, and
+  how to put 0.6.1 or newer in their place with the same root.
 - **Pages of `pxg`.** A version that can be installed says whether a running PAX can take it as its client: from 0.6.0-1 on it
   can, and before that it cannot, because such a client has no trial.
 - **Status.** Each role's version, envelope SHA-256 and length (the bytes the trust state accepted), its expiry,
