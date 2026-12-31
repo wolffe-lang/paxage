@@ -87,7 +87,7 @@ def release_client(work, env, archive):
     # Read only the expected regular member; don't unpack archive paths or links.
     with tarfile.open(archive, 'r:gz') as bundle:
         member = bundle.getmember(f'{stem}/pxg')
-        if not member.isfile() or not 0 < member.size <= 16 * 1024 * 1024:
+        if not member.isfile() or not 0 < member.size <= 64 * 1024 * 1024:
             raise Failure('release', 'missing or invalid pxg archive member')
         with bundle.extractfile(member) as source, client.open('xb') as output:
             shutil.copyfileobj(source, output)
