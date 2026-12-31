@@ -19,11 +19,11 @@ import tempfile
 CHECKOUT = Path(__file__).resolve().parent.parent
 REPO = 'https://pkg.lupp.us/pax/'
 ROOT_PIN = 'c770e228533144c436ae8e5ee8d62de0a74f56c5bf9e7aade0259701b7b2b0f3'
-RELEASE = '0.2.2'
+RELEASE = '0.6.1'
 # GitHub release asset digests, not fetched checksum sidecars.
 CLIENTS = {
-    ('Darwin', 'arm64'): ('aarch64-apple-darwin', 'd221e7d4245939dc8655acffab8199e71f795b5953756805db31c549824b6cec'),
-    ('Linux', 'x86_64'): ('x86_64-unknown-linux-gnu', '741b8dee5d65769cacf0f7e396418b4e36b047c06c15f7d4a3e87758c447b3a2'),
+    ('Darwin', 'arm64'): ('aarch64-apple-darwin', '1a9aa2e884ce0ccacfcea853dfcb9ad42f72cc0e28329b4c8479cf3801c8e4ea'),
+    ('Linux', 'x86_64'): ('x86_64-unknown-linux-gnu', '3eb61592daf513fa25ac71255a231839cfe57f894b8e8ddfb6f6763625c1c6b6'),
 }
 # Same public certificate bundle as First Package and the metadata canary.
 CA_URL = 'https://curl.se/ca/cacert-2026-10-20.pem'
@@ -132,7 +132,7 @@ def install(pxg, root, spec, env, *, now=None, tls_roots=None):
 def assert_status(pxg, root, env, generation, packages):
     status = json.loads(checked([pxg, 'status', '--root', root, '--json'], env, 'status'))
     expected = dict(generation=generation, pending='', ownership='logical', packages=packages,
-                    residuals=[], proposals=[], accounts=[], pending_actions=[])
+                    residuals=[], proposals=[], accounts=[], pending_actions=[], client=None)
     if status != expected:
         raise Failure('status', f'expected {expected!r}, got {status!r}')
 
