@@ -400,6 +400,14 @@ def main():
         words = ('on trial', 'exit', 'retry', 'restart', 'put back', 'install pxg=VERSION', '0.6.0 is the lowest')
         check(not [w for w in words if w not in part], row, repr([w for w in words if w not in part]))
 
+    def row_old_client(row):
+        # Clients before 0.3.0 stop at a package they cannot read: which, what they say, and the way to a newer one.
+        p, out = render(row, pair)
+        start = (out / 'get-started/index.html').read_text() if p.returncode == 0 else ''
+        part = start.partition('id="old-client"')[2]
+        words = ('0.1.2 and 0.2.0 to 0.2.2', 'unsupported-feature', 'shasum -a 256 -c', 'verify --root', 'install -m 755', 'newer PAX image')
+        check(not [w for w in words if w not in part], row, repr([w for w in words if w not in part]))
+
     def row_own_page(row):
         # A version of the client says whether a running PAX can take it. The first that can is 0.6.0; another package says nothing of it.
         clients = [Package('pxg', v) for v in ('0.5.0-1', '0.6.0-1', '0.10.0-1')]
@@ -881,7 +889,8 @@ def main():
     rows = [
         ('site-pages-tree', row_tree), ('site-catalogue-rows', row_catalogue),
         ('site-go-back', row_go_back), ('site-go-back-missing', row_go_back_missing),
-        ('site-running-pax', row_running), ('site-client-trial', row_trial), ('site-client-page', row_own_page),
+        ('site-running-pax', row_running), ('site-client-trial', row_trial), ('site-old-client', row_old_client),
+        ('site-client-page', row_own_page),
         ('site-client-page-missing', row_own_page_missing),
         ('site-version-order', row_order), ('site-version-labels', row_labels), ('site-version-token', row_token),
         ('site-duplicate-version', row_duplicate),
