@@ -36,6 +36,11 @@ step cli tools/check-e2e
 step manifest-refusals python3 -I tools/check-manifest-refusals target/bin/paxage
 step manifest-work python3 -I tools/check-manifest-budget steps "${WOLF_BIN:-.wolf-bin/wolf}"
 step manifest-rescue python3 -I tools/check-manifest-budget resources target/bin/paxage
+# Packages whose file list is in pieces. The check wants a scratch directory by name.
+parts() { TMPDIR=${TMPDIR:-/tmp} python3 -I tools/check-manifest-parts "$@"; }
+step manifest-parts parts
+step manifest-parts-repository parts --repository
+step manifest-parts-consumers parts --consumers
 step ceremony python3 -I tools/check-ceremony
 step openssl-ceremony python3 -I tools/check-openssl-ceremony
 step package-index-publish python3 -I tools/check-package-index-publish
