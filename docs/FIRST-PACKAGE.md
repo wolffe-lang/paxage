@@ -8,7 +8,7 @@ claimed here. macOS roots are development roots and carry no durability claim;
 a Linux package may be inspected or staged there, but its ELF is not a macOS
 program to execute.
 
-Use the [released client](../README.md#install), Python 3 and curl. Keep the
+Use the [released client](../README.md#install), not one of the 0.2 releases, Python 3 and curl. Keep the
 client outside the working directory and replace the absolute path below. Run
 as an ordinary user, including in a container. The trust commands refuse at
 effective UID 0 with `privileged-trust-refused`. **Stop if any command fails.** Do not run
@@ -102,7 +102,7 @@ Update must succeed before a target is usable. An expired timestamp, rollback,
 bad signature or TLS error is a refusal, not permission to delete this state or
 fetch through another transport.
 
-There is no live list/search verb in 0.2.1. After a successful update, inspect
+There is no live list/search verb. After a successful update, inspect
 its authenticated current targets file. The current pointer chooses the
 accepted generation; do not select an arbitrary saved file by its name.
 
