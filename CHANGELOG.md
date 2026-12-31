@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.2 — 2026-12-31
+
+- Experimental preview: it can read packages with very many files, and it keeps a package that you asked for by a name it provides. Existing packages, repositories and installed systems stay as they are.
+- What to do: on Linux and macOS, use this version in place of 0.6.1. On an installed PAX there is still nothing to do: it needs an image whose client can replace itself.
+- **The versions 0.1.2 and 0.2.0 to 0.2.2 stop working with `https://pkg.lupp.us/pax/`** once it has a package that needs a newer format, which is planned for the days around this release. Whatever you ask for, they then print `paxage: pxg-upgrade-first-1-1.manifest: unsupported-feature` and change nothing. They cannot fetch a newer version themselves. Unpack 0.6.1 or newer, run its `pxg verify --root ROOT` on your root, and put it in the place of the old `pxg`. The root and what is installed in it stay as they are. The package site has the commands under "When an old pxg stops at every command". On an installed PAX, use a newer PAX image.
+- A package installed by a name it provides now counts as asked for, so `autoremove` keeps it (#266). A package that an older client installed that way is still recorded as a dependency: install it once by its own name before you run `autoremove`.
+- A package can have more files than one manifest has room for: the file list then stands in separate pieces, each checked by length and hash before it is read ([Format](docs/FORMAT.md) F5.2). This version reads and installs such packages into a directory. An installed PAX does not take them yet, and `pack` does not write them yet, so no such package exists today. A version whose pieces are missing or damaged is left out and named, and everything else can still be installed. 0.6.0 and 0.6.1 skip such a package.
+- Reading a payload needs much less memory: at 100,000 files the peak went from 1,369 MiB to 39 MiB, and at 20,000 files from 267 MiB to 20 MiB.
+- When a package has too many files for its manifest, `pack` now names the package, how many entries it has and how many fit, and says to split it (#239). The limit is the same.
+- `pack` records every symlink with mode 0777, whatever the host gives it, so the same tree makes the same package on Linux and macOS. Symlinks are staged under any umask (#82, #214). Older packages stay valid.
+- `check-manifest` refuses a schema number it does not know as `bad-schema` before it looks at the other fields, wherever `schema` stands.
+- The guides say why the trust commands refuse root (#118), and which directories `repo verify` and `repo index` need.
+
 ## 0.6.1 — 2026-12-29
 
 - Experimental preview: a faster 0.6.0. No command, exit code, message, limit or file format changes.
