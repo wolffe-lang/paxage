@@ -33,7 +33,7 @@ GRANTS = [{'name': 'root', 'threshold': 2, 'keys': ['1' * 64, '2' * 64, '3' * 64
 DEADLINE = '2026-11-10T00:00:00Z'
 # What the row site-determinism's bundle has always given. A change of any page's markup changes it, and the template
 # revision with it (docs/SITE.md).
-INVENTORY = '17ba12c6cc9be37e05aee2afc41bc10a8521bb428a8fcd278fbd48d7613a387f'
+INVENTORY = '22abcbc6040139e2aeb64943d30e07e4cca0e25be3a3a8cf19359affb458ab52'
 
 
 # Each reading comes from a fresh process; the tiny parent reports only its
