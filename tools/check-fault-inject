@@ -447,16 +447,19 @@ def main():
             'FAULT_FIRED': str(fired_log),
         })
         fired_ok = fired_log.is_file() and 'FIRED write-fail' in fired_log.read_text()
+        tree_ok = ct.tree_digest(root) == before_b
+        tx_ok = no_pending_tx(root)
         row(f'fault-copy-fd-backup-{word}',
-            fired_ok and p.returncode != 0
+            fired_ok and p.returncode == 1
             and f'backup-write {upg_idx}: {word}' in p.stderr
-            and (root / 'usr/share/multi/a.dat').read_bytes() == b'alpha-v1-payload!\n',
-            f'fired={fired_ok} {ct.describe(p)}')
+            and tree_ok and tx_ok,
+            f'fired={fired_ok} tree_ok={tree_ok} tx_ok={tx_ok} {ct.describe(p)}')
 
         # Applied-file write failure during install (copy_source -> walk.copy_fd).
         root = fresh_root(repo, f'copyfd-apply-{word}')
         fired_log = WORK / f'fired-copyfd-apply-{word}.log'
         fired_log.unlink(missing_ok=True)
+        before_a = ct.tree_digest(root)
         p = ct.pxg('install', '--root', root, 'multi', '--now', ct.NOW, env={
             'LD_PRELOAD': str(preload),
             'FAULT_MODE': 'write-fail',
@@ -465,12 +468,14 @@ def main():
             'FAULT_FIRED': str(fired_log),
         })
         fired_ok = fired_log.is_file() and 'FIRED write-fail' in fired_log.read_text()
+        tree_ok = ct.tree_digest(root) == before_a
+        tx_ok = no_pending_tx(root)
         row(f'fault-copy-fd-apply-{word}',
-            fired_ok and p.returncode != 0
+            fired_ok and p.returncode == 1
             and 'write usr/share/multi/' in p.stderr
             and f': {word}' in p.stderr
-            and not (root / 'usr/share/multi/a.dat').exists(),
-            f'fired={fired_ok} {ct.describe(p)}')
+            and tree_ok and tx_ok,
+            f'fired={fired_ok} tree_ok={tree_ok} tx_ok={tx_ok} {ct.describe(p)}')
 
     red = [n for n, good in RESULTS if not good]
     if red:

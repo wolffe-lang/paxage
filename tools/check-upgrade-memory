@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / 'target/upgrade-memory'
 PER_PACKAGE = 500
 DEFAULT_FILES = '1000,2000'
-# Linear growth is ~97 KiB/file today (quadratic planning before the fix grew >300 KiB/file).
+# Linear growth is ~97 KiB/file today (before the fix: 237.0 MiB at 1,000 files and
+# 475.0 MiB at 2,000 files, linear at 243.8 KiB/file; time was quadratic, memory was not).
 MAX_GROWTH_KIB_PER_FILE = 115.0
 MAX_TOTAL_KIB_PER_FILE = 125.0
 
@@ -86,8 +87,9 @@ def measure(files):
     want = files - PER_PACKAGE // 2
     ct.check(there == want, 'upgrade-memory-files', f'{there} of {want}')
     kib_per_file = mib * 1024.0 / files
+    ref = '; pacman ~16.5 MiB' if files == 2000 else ''
     print(
-        f'  {files} files in one upgrade: {mib:.1f} MiB ({kib_per_file:.1f} KiB/file; pacman ~16.5 MiB)',
+        f'  {files} files in one upgrade: {mib:.1f} MiB ({kib_per_file:.1f} KiB/file{ref})',
         flush=True,
     )
     return mib
