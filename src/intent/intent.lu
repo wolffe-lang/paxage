@@ -55,19 +55,22 @@ fn append(mut out: List[byte], s: str) { for b in s.bytes() { (mut out).push(b) 
 /// Canonical bytes of an intent, trailer included.
 pub fn render(i: Intent) -> List[byte] {
     var out = List[byte]()
+    (mut out).reserve(i.ops.len * 280 + 256)
     append(
         mut out,
         "paxage-intent\t1\ntransaction\t{i.transaction}\nfrom\t{i.from}\nto\t{i.to}\ndatabase\t{i.database}\nops\t{i.ops.len}\n",
     )
     for op in i.ops {
-        var backup = 0
-        if op.backup { backup = 1 }
-        append(
-            mut out,
-            "op\t{op.index}\t{op.action}\t{op.path}\t{want_fields(op.old)}\t{want_fields(op.new)}\t{backup}\n",
-        )
+        region row {
+            var backup = 0
+            if op.backup { backup = 1 }
+            append(
+                mut out,
+                "op\t{op.index}\t{op.action}\t{op.path}\t{want_fields(op.old)}\t{want_fields(op.new)}\t{backup}\n",
+            )
+        }
     }
-    let hash = sha2.to_hex(sha2.sum256(out))
+    let hash = copy region digest { sha2.to_hex(sha2.sum256(out)) }
     append(mut out, "end\t{hash}\n")
     out
 }

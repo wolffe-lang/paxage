@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Upgrading many files needs less memory: 2,000 small files went from 475 MiB to about 190 MiB. It still grows by about 100 KiB for each file. Large files are checked with about 7 percent fewer instructions. No command, message, exit code, limit or file format changes.
+- Upgrading many files needs much less memory: 2,000 small files went from 475 MiB to about 23 MiB, and 4,000 small files take about 37 MiB, growing by about 7 KiB for each file. Large files are checked with about 7 percent fewer instructions. No command, message, exit code, limit or file format changes.
 
 ## 0.6.2 — 2026-12-31
 

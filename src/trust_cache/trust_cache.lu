@@ -19,6 +19,10 @@ fn extra(fd: int) -> bool {
 
 /// Hash a whole regular file within an explicit bound, including exact EOF.
 pub fn measure(path: str, cap: int) -> Object {
+    copy region measure_one { measure_inner(path, cap) }
+}
+
+fn measure_inner(path: str, cap: int) -> Object {
     let fd = fs_open_mode(path, 21) else |_| {
         return Object { length: 0, digest: "", error: "target-file" }
     }

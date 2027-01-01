@@ -417,11 +417,10 @@ fn remove_fd(parent: int, name: str, depth: int) -> str {
         return "remove-list {name}"
     }
     for row in rows {
-        let n = str_from_utf8(row[1..row.len]) else |_| {
-            fs_close(child) else |_| {}
-            return "remove-name {name}"
+        let e = copy region rm_one {
+            let n = str_from_utf8(row[1..row.len]) else |_| { "" }
+            if n == "" { "remove-name {name}" } else { remove_fd(child, n, depth + 1) }
         }
-        let e = remove_fd(child, n, depth + 1)
         if e != "" { fs_close(child) else |_| {}; return e }
     }
     fs_sync(child) else |_| {}
