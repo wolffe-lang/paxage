@@ -4,18 +4,18 @@
     check-upgrade-memory [--files 1000,2000] [--report]
 
 Installs 500-file packages (default: 1,000 and 2,000 ordinary files), publishes a new
-version replacing them, and measures each upgrade's peak resident memory. Planning an
-upgrade must not copy whole package records per file: memory still grows linearly at
-about 97 KiB per file (91, 189 and 387 MB at 1,000, 2,000 and 4,000 files; pacman uses
-about 16.5 MiB on the 2,000-file case), so this check judges the per-file growth rate
-between sizes rather than a tight fixed byte ceiling that could flake by one page on
-another host.
+version replacing them, and measures each upgrade's peak resident memory from a small
+parent (`time -v` on Linux, `time -l` on macOS) so Python's own RSS does not mask the
+child's peak. Per-file temporaries must be reclaimed inside regions so memory grows by
+only a few KiB per file (about 16, 23 and 37 MiB at 1,000, 2,000 and 4,000 files, or
+about 7 KiB per file; pacman uses about 16.5 MiB on the 2,000-file case), and this
+check judges the per-file growth rate between sizes as well as the per-file total.
 """
 import argparse
 import importlib.machinery
 import importlib.util
-import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -26,10 +26,12 @@ ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / 'target/upgrade-memory'
 PER_PACKAGE = 500
 DEFAULT_FILES = '1000,2000'
-# Linear growth is ~97 KiB/file today (before the fix: 237.0 MiB at 1,000 files and
-# 475.0 MiB at 2,000 files, linear at 243.8 KiB/file; time was quadratic, memory was not).
-MAX_GROWTH_KIB_PER_FILE = 115.0
-MAX_TOTAL_KIB_PER_FILE = 125.0
+# Linear growth is ~7 KiB/file after region scoping and index sorting (before region
+# scoping: 93.5, 191.4 and 388.9 MiB at 1,000, 2,000 and 4,000 files = 100.8 KiB/file;
+# before the plan-copy fix: 237.0 MiB at 1,000 and 475.0 MiB at 2,000 = 243.8 KiB/file,
+# linear — time was quadratic, memory was not).
+MAX_GROWTH_KIB_PER_FILE = 15.0
+MAX_TOTAL_KIB_PER_FILE = 25.0
 
 
 def load(name, file):
@@ -50,18 +52,61 @@ def package(name, version, tag):
     return ct.Package(name, version, files)
 
 
-def peak(*args):
-    """Exit status, output and peak resident memory in MiB of one command."""
-    with tempfile.TemporaryFile() as out:
-        p = subprocess.Popen([str(ct.BIN), *map(str, args)], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
-        _, status, used = os.wait4(p.pid, 0)
-        p.returncode = os.waitstatus_to_exitcode(status)
+def find_time():
+    found = shutil.which('time')
+    if not found and Path('/usr/bin/time').is_file():
+        found = '/usr/bin/time'
+    if not found:
+        raise RuntimeError('upgrade-memory: external `time` binary not found on PATH')
+    return found
+
+
+def parse_maxrss_kib(stderr_text):
+    if sys.platform == 'darwin':
+        m = re.search(r'(\d+)\s+maximum resident set size', stderr_text)
+        if not m:
+            raise RuntimeError(f'upgrade-memory: could not parse macOS time -l: {stderr_text[-300:]}')
+        return int(m.group(1)) / 1024.0
+    m = re.search(r'Maximum resident set size \(kbytes\):\s*(\d+)', stderr_text)
+    if not m:
+        raise RuntimeError(f'upgrade-memory: could not parse GNU time -v: {stderr_text[-300:]}')
+    return float(int(m.group(1)))
+
+
+def peak(time_bin, *args):
+    """Exit status, output and peak resident memory in MiB measured from a small parent."""
+    flag = '-l' if sys.platform == 'darwin' else '-v'
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.run(
+            [time_bin, flag, str(ct.BIN), *map(str, args)],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+        )
         out.seek(0)
-        text = out.read().decode(errors='replace')
-    return p.returncode, text, used.ru_maxrss / (1048576 if sys.platform == 'darwin' else 1024)
+        err.seek(0)
+        stdout_text = out.read().decode(errors='replace')
+        stderr_text = err.read().decode(errors='replace')
+    kib = parse_maxrss_kib(stderr_text)
+    return p.returncode, stdout_text + stderr_text, kib / 1024.0
 
 
-def measure(files):
+def measure_floor(time_bin):
+    true_bin = shutil.which('true') or '/bin/true'
+    flag = '-l' if sys.platform == 'darwin' else '-v'
+    p = subprocess.run(
+        [time_bin, flag, true_bin],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(f'upgrade-memory: time floor probe failed: {p.stderr[-200:]}')
+    return parse_maxrss_kib(p.stderr)
+
+
+def measure(time_bin, floor_kib, files):
     fixture = ct.fixture_dir(WORK / f'fixture-{files}')
     ct.fixture_dir(fixture / 'packages')
     repo = ct.Repo(fixture)
@@ -81,8 +126,9 @@ def measure(files):
     pkgs_v2.append(ct.Package(last, '2-1', last_files))
     repo.publish(pkgs_v2)
 
-    code, text, mib = peak('upgrade', '--root', root, '--now', ct.NOW)
+    code, text, mib = peak(time_bin, 'upgrade', '--root', root, '--now', ct.NOW)
     ct.check(code == 0 and 'upgrade ok generation=2' in text, 'upgrade-memory-upgrade', f'exit={code} {text[-200:]}')
+    ct.check(mib * 1024.0 > floor_kib, f'upgrade-memory-floor-{files}', f'{mib * 1024.0:.0f} <= floor {floor_kib:.0f}')
     there = sum(len(list((root / 'usr/share' / n).iterdir())) for n in names)
     want = files - PER_PACKAGE // 2
     ct.check(there == want, 'upgrade-memory-files', f'{there} of {want}')
@@ -103,11 +149,14 @@ def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True, mode=0o755)
+    time_bin = find_time()
+    floor_kib = measure_floor(time_bin)
+    print(f'  rusage parent={time_bin} floor={floor_kib / 1024.0:.2f} MiB', flush=True)
     sizes = [int(n) for n in a.files.split(',')]
     measured = []
     for files in sizes:
         try:
-            mib = measure(files)
+            mib = measure(time_bin, floor_kib, files)
             measured.append((files, mib))
             if not a.report:
                 kib_per_file = mib * 1024.0 / files
