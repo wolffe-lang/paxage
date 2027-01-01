@@ -52,19 +52,24 @@ pub fn copy_verified(source: str, dest: str, expected: meta.Entry) -> str {
     }
     var error = ""
     var remaining = expected.length
-    var buffer = List[byte]()
     var hash = sha2.new256()
     while remaining > 0 && error == "" {
         var amount = remaining
         if amount > 65536 { amount = 65536 }
-        let got = payload.read_into(input, mut buffer, amount) else |_| {
-            error = "target-length"
-            break
+        var got_len = 0
+        var read_err = false
+        var write_err = false
+        region chunk {
+            let got = fs_read_chunk(input, amount) else |_| { read_err = true; List[byte]() }
+            got_len = got.len
+            if !read_err && got_len > 0 {
+                sha2.update256(mut hash, got)
+                fs_write_chunk(output, got) else |_| { write_err = true }
+            }
         }
-        if got == 0 { error = "target-length"; break }
-        remaining -= got
-        sha2.update256(mut hash, buffer)
-        fs_write_chunk(output, buffer) else |_| { error = "target-write" }
+        if read_err || got_len == 0 { error = "target-length"; break }
+        if write_err { error = "target-write"; break }
+        remaining -= got_len
     }
     if error == "" && extra(input) { error = "target-length" }
     if error == "" && sha2.to_hex(sha2.final256(take hash)) != expected.digest {

@@ -293,15 +293,16 @@ pub fn sync(d: Dir) -> str {
     ""
 }
 
-/// msg with the host's reason when it is one an operator acts on, named as the injected
-/// failpoints name them: ENOSPC (28) is no-space and EIO (5) is io. Call it in the failing
-/// call's own else arm, before any other fs call: os_error() is the last fallible call's.
-pub fn because(msg: str) -> str {
-    let n = os_error()
+fn because_code(msg: str, n: int) -> str {
     if n == 28 { return "{msg}: no-space" }
     if n == 5 { return "{msg}: io" }
     msg
 }
+
+/// msg with the host's reason when it is one an operator acts on, named as the injected
+/// failpoints name them: ENOSPC (28) is no-space and EIO (5) is io. Call it in the failing
+/// call's own else arm, before any other fs call: os_error() is the last fallible call's.
+pub fn because(msg: str) -> str { because_code(msg, os_error()) }
 
 /// copy_fd's write failures start with "!" (never a digest), then the reason.
 pub fn copy_failed(h: str) -> bool { text.starts_with(h, "!") }
@@ -436,16 +437,25 @@ pub fn remove_tree(d: Dir, name: str) -> str { remove_fd(d.fd, name, 0) }
 /// Copy exactly length bytes from fd into out, returning the SHA-256 of what was copied.
 pub fn copy_fd(input: int, out: int, length: int) -> str {
     var remaining = length
-    var buffer = List[byte]()
     var st = sha2.new256()
     while remaining > 0 {
         var n = remaining
         if n > 65536 { n = 65536 }
-        let got = payload.read_into(input, mut buffer, n) else |_| { return "" }
-        if got == 0 { return "" }
-        fs_write_chunk(out, buffer) else |_| { return because("!") }
-        sha2.update256(mut st, buffer)
-        remaining -= got
+        var got_len = 0
+        var read_err = false
+        var write_err = false
+        var err_no = 0
+        region chunk {
+            let got = fs_read_chunk(input, n) else |_| { read_err = true; List[byte]() }
+            got_len = got.len
+            if !read_err && got_len > 0 {
+                fs_write_chunk(out, got) else |_| { write_err = true; err_no = os_error() }
+                if !write_err { sha2.update256(mut st, got) }
+            }
+        }
+        if read_err || got_len == 0 { return "" }
+        if write_err { return because_code("!", err_no) }
+        remaining -= got_len
     }
     sha2.to_hex(sha2.final256(take st))
 }
