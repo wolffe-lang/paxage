@@ -431,6 +431,47 @@ def main():
         and ct.tree_digest(kroot) == before_k,
         ct.describe(kr))
 
+    # Check #14: real write(2) failures inside walk.copy_fd for backup and applied file (ENOSPC -> no-space, EIO -> io).
+    for err_no, word in ((28, 'no-space'), (5, 'io')):
+        # Backup write failure during upgrade.
+        root = WORK / f'root-copyfd-backup-{word}'
+        ct.clone(upg_base, root)
+        fired_log = WORK / f'fired-copyfd-backup-{word}.log'
+        fired_log.unlink(missing_ok=True)
+        before_b = ct.tree_digest(root)
+        p = ct.pxg('upgrade', '--root', root, '--now', ct.NOW, env={
+            'LD_PRELOAD': str(preload),
+            'FAULT_MODE': 'write-fail',
+            'FAULT_WRITE_SUBSTR': '/backup/',
+            'FAULT_ERRNO': str(err_no),
+            'FAULT_FIRED': str(fired_log),
+        })
+        fired_ok = fired_log.is_file() and 'FIRED write-fail' in fired_log.read_text()
+        row(f'fault-copy-fd-backup-{word}',
+            fired_ok and p.returncode != 0
+            and f'backup-write {upg_idx}: {word}' in p.stderr
+            and (root / 'usr/share/multi/a.dat').read_bytes() == b'alpha-v1-payload!\n',
+            f'fired={fired_ok} {ct.describe(p)}')
+
+        # Applied-file write failure during install (copy_source -> walk.copy_fd).
+        root = fresh_root(repo, f'copyfd-apply-{word}')
+        fired_log = WORK / f'fired-copyfd-apply-{word}.log'
+        fired_log.unlink(missing_ok=True)
+        p = ct.pxg('install', '--root', root, 'multi', '--now', ct.NOW, env={
+            'LD_PRELOAD': str(preload),
+            'FAULT_MODE': 'write-fail',
+            'FAULT_WRITE_SUBSTR': '/.paxage-',
+            'FAULT_ERRNO': str(err_no),
+            'FAULT_FIRED': str(fired_log),
+        })
+        fired_ok = fired_log.is_file() and 'FIRED write-fail' in fired_log.read_text()
+        row(f'fault-copy-fd-apply-{word}',
+            fired_ok and p.returncode != 0
+            and 'write usr/share/multi/' in p.stderr
+            and f': {word}' in p.stderr
+            and not (root / 'usr/share/multi/a.dat').exists(),
+            f'fired={fired_ok} {ct.describe(p)}')
+
     red = [n for n, good in RESULTS if not good]
     if red:
         print(f'fault-inject: {len(red)} of {len(RESULTS)} rows red: {" ".join(red)}', flush=True)

@@ -1506,6 +1506,31 @@ def remove_residual(r):
     check(not (root / 'etc/alpha.conf').exists() and 'purge etc/alpha.conf' in p.stdout, 'remove-purge', p.stdout)
 
 
+@row('remove-unchanged-config-removes-dir')
+def remove_unchanged_config_removes_dir(r):
+    fx = fixture_dir(r.repo.work / 'cfgonly-repo')
+    fixture_dir(fx / 'packages')
+    repo = Repo(fx)
+    repo.setup()
+    repo.publish([Package(
+        'cfgonly', '1-1',
+        {
+            'etc': ('dir', 0o755),
+            'etc/cfgonly': ('dir', 0o755),
+            'etc/cfgonly/app.conf': ('file', 0o644, b'mode=default\n'),
+        },
+        configs=['etc/cfgonly/app.conf'],
+    )])
+    root = r.fresh('remove-unchanged-config-removes-dir')
+    ok(pxg('init', '--root', root, '--repo', repo.url, '--pinned-root', repo.pinned,
+           '--arch', ARCH, '--slot', SLOT, '--now', NOW), 'cfgonly-init')
+    ok(pxg('install', '--root', root, 'cfgonly', '--now', NOW), 'cfgonly-install')
+    check((root / 'etc/cfgonly/app.conf').is_file(), 'cfgonly-installed')
+    ok(pxg('remove', '--root', root, 'cfgonly', '--now', NOW), 'cfgonly-remove')
+    check(not (root / 'etc/cfgonly/app.conf').exists(), 'cfgonly-file-gone')
+    check(not (root / 'etc/cfgonly').exists(), 'cfgonly-dir-gone')
+
+
 @row('remove-required-refused')
 def remove_required(r):
     root = r.ready('remove-required', 'beta')

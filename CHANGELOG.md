@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Hot bulk file reads (`payload.digest`, `payload.inspect_with_profile`, `walk.copy_fd`, `trust_cache.copy_verified` and `packing.pack`) consume `fs_read_chunk` directly instead of copying each chunk through `payload.read_into`. `walk.copy_fd` carries backup, applied-file and rescue copies and `payload.digest` carries stage readback; the order and arguments of every mutating system call, every digest check and every refusal message are unchanged from 0.6.2.
+- Planning a many-file upgrade no longer copies whole package records per file or rescans owned paths quadratically in `txn.plan`: a 2,000-file upgrade dropped from 475 MiB to about 190 MiB (~97 KiB per file; `pacman` uses about 16.5 MiB) and 28% fewer instructions.
+- Added `tools/check-read-copy`, `tools/check-fault-inject` (including `tests/fault-inject.c` preload rows for archive, stage, target, backup, rescue, kernel-reserve and `walk.copy_fd` `no-space`/`io` write failures) and `tools/check-upgrade-memory` to `tools/gauntlet`.
+
 ## 0.6.2 — 2026-12-31
 
 - Experimental preview: it can read packages with very many files, and it keeps a package that you asked for by a name it provides. Existing packages, repositories and installed systems stay as they are.

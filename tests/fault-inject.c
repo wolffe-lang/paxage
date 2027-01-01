@@ -3,9 +3,11 @@
  * failpoint hook exists, without changing the shipped binary or failpoint trace.
  *
  * Environment controls:
- *   FAULT_MODE          seek-zero-flip | seek-member-flip | stage-close-flip | stage-close-crash
+ *   FAULT_MODE          seek-zero-flip | seek-member-flip | stage-close-flip | stage-close-crash | write-fail
  *   FAULT_ARCHIVE       exact path of the cached payload object
  *   FAULT_STAGE_SUFFIX  path suffix of the staged file to fault on close
+ *   FAULT_WRITE_SUBSTR  path substring of the target file whose write(2) fails
+ *   FAULT_ERRNO         errno to return on write-fail (e.g. 28=ENOSPC, 5=EIO)
  *   FAULT_SEEK_AT       target offset for seek-member-flip
  *   FAULT_OFFSET        byte offset to flip (^= 1) in target file (default 0)
  *   FAULT_FIRED         log path written once when the fault fires
@@ -138,4 +140,24 @@ int close(int fd) {
         }
     }
     return rc;
+}
+
+ssize_t write(int fd, const void *buf, size_t count) {
+    if (fd > 2 && !fired) {
+        const char *mode = getenv("FAULT_MODE");
+        const char *substr = getenv("FAULT_WRITE_SUBSTR");
+        if (mode && substr && *substr && strcmp(mode, "write-fail") == 0) {
+            char path[4096];
+            if (path_of(fd, path, sizeof path) > 0 && strstr(path, substr) != NULL) {
+                const char *es = getenv("FAULT_ERRNO");
+                int err = es ? (int)strtol(es, NULL, 10) : EIO;
+                if (err <= 0) err = EIO;
+                fired = 1;
+                record_fired(mode, path, err);
+                errno = err;
+                return -1;
+            }
+        }
+    }
+    return (ssize_t)syscall(SYS_write, fd, buf, count);
 }
