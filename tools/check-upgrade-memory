@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Peak memory of upgrading many files in one transaction (docs/TRANSACTIONS.md X5).
+
+    check-upgrade-memory [--files 2000] [--report]
+
+Installs four 500-file packages (2,000 ordinary files), publishes a new version that
+replaces all of them, and measures the upgrade's peak resident memory. Planning an
+upgrade must not copy whole package records per file.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+WORK = ROOT / 'target/upgrade-memory'
+PER_PACKAGE = 500
+FILES = 2000
+BOUND_MB = 192
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / 'tools' / file))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+ct = load('check_transactions', 'check-transactions')
+ct.WORK, ct.KEEP_GOING = WORK, True
+
+
+def package(name, version, tag):
+    files = {f'usr/share/{name}/f{i:04d}': ('file', 0o644, f'{name} {tag} {i}\n'.encode())
+             for i in range(PER_PACKAGE)}
+    return ct.Package(name, version, files)
+
+
+def peak(*args):
+    """Exit status, output and peak resident memory in MB of one command."""
+    with tempfile.TemporaryFile() as out:
+        p = subprocess.Popen([str(ct.BIN), *map(str, args)], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        _, status, used = os.wait4(p.pid, 0)
+        p.returncode = os.waitstatus_to_exitcode(status)
+        out.seek(0)
+        text = out.read().decode(errors='replace')
+    return p.returncode, text, used.ru_maxrss / (1048576 if sys.platform == 'darwin' else 1024)
+
+
+def measure(files):
+    fixture = ct.fixture_dir(WORK / f'fixture-{files}')
+    ct.fixture_dir(fixture / 'packages')
+    repo = ct.Repo(fixture)
+    repo.setup()
+    names = [f'u{i}' for i in range(files // PER_PACKAGE)]
+    repo.publish([package(n, '1-1', 'old') for n in names])
+    root = WORK / f'root-{files}'
+    root.mkdir(mode=0o755)
+    ct.ok(ct.pxg('init', '--root', root, '--repo', repo.url, '--pinned-root', repo.pinned, '--arch', ct.ARCH, '--slot',
+                 ct.SLOT, '--now', ct.NOW), 'upgrade-memory-init')
+    ct.ok(ct.pxg('install', '--root', root, *names, '--now', ct.NOW, timeout=600), 'upgrade-memory-seed')
+    # Publish v2: first three packages replace all files; last package replaces half and removes half.
+    pkgs_v2 = [package(n, '2-1', 'new') for n in names[:-1]]
+    last = names[-1]
+    last_files = {f'usr/share/{last}/f{i:04d}': ('file', 0o644, f'{last} new {i}\n'.encode())
+                  for i in range(PER_PACKAGE // 2)}
+    pkgs_v2.append(ct.Package(last, '2-1', last_files))
+    repo.publish(pkgs_v2)
+
+    code, text, mb = peak('upgrade', '--root', root, '--now', ct.NOW)
+    ct.check(code == 0 and 'upgrade ok generation=2' in text, 'upgrade-memory-upgrade', f'exit={code} {text[-200:]}')
+    there = sum(len(list((root / 'usr/share' / n).iterdir())) for n in names)
+    want = files - PER_PACKAGE // 2
+    ct.check(there == want, 'upgrade-memory-files', f'{there} of {want}')
+    print(f'  {files} files in one upgrade: {mb:.0f} MB', flush=True)
+    return mb
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--files', default=str(FILES))
+    ap.add_argument('--report', action='store_true')
+    a = ap.parse_args()
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True, mode=0o755)
+    for files in (int(n) for n in a.files.split(',')):
+        try:
+            mb = measure(files)
+            if not a.report:
+                ct.check(mb <= BOUND_MB, 'upgrade-memory', f'{files} files: {mb:.0f} MB, at most {BOUND_MB}')
+        except ct.RowFailed:
+            continue
+    if ct.FAILED:
+        print(f'upgrade-memory: {len(ct.FAILED)} red rows: {" ".join(ct.FAILED)}', flush=True)
+        return 1
+    print('PASS upgrade-memory-all', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
