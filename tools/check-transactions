@@ -2794,6 +2794,85 @@ def status_exit(r):
     ok(pxg('status', '--root', root), 'status-exit-installed')
 
 
+def apply_paths(p):
+    """Apply operation paths from a failpoint trace, in exact execution order."""
+    out = []
+    for name, info in trace_points(p, 'apply:'):
+        if name.endswith(':walk') and 'path=' in info:
+            out.append(info.split('path=', 1)[1].split()[0])
+    return out
+
+
+@row('apply-order')
+def apply_order(r):
+    if not FPBIN.exists():
+        emit(False, 'apply-order', f'missing {FPBIN}')
+    v1 = Package('orderpkg', '1-1', {
+        'usr': ('dir', 0o755),
+        'usr/share': ('dir', 0o755),
+        'usr/share/orderpkg': ('dir', 0o755),
+        'usr/share/orderpkg/a': ('dir', 0o755),
+        'usr/share/orderpkg/b': ('dir', 0o755),
+        'usr/share/orderpkg/b/sub': ('dir', 0o755),
+        'usr/share/orderpkg/a/first': ('file', 0o644, b'first 1\n'),
+        'usr/share/orderpkg/a/gone-a': ('file', 0o644, b'gone-a\n'),
+        'usr/share/orderpkg/a/second': ('file', 0o644, b'second 1\n'),
+        'usr/share/orderpkg/b/gone-b': ('file', 0o644, b'gone-b\n'),
+        'usr/share/orderpkg/b/sub/gone-c': ('file', 0o644, b'gone-c\n'),
+    })
+    v2 = Package('orderpkg', '2-1', {
+        'usr': ('dir', 0o755),
+        'usr/share': ('dir', 0o755),
+        'usr/share/orderpkg': ('dir', 0o755),
+        'usr/share/orderpkg/a': ('dir', 0o755),
+        'usr/share/orderpkg/c': ('dir', 0o755),
+        'usr/share/orderpkg/c/deep': ('dir', 0o755),
+        'usr/share/orderpkg/a/first': ('file', 0o644, b'first 2\n'),
+        'usr/share/orderpkg/a/second': ('file', 0o644, b'second 2\n'),
+        'usr/share/orderpkg/c/deep/leaf': ('file', 0o644, b'leaf 2\n'),
+        'usr/share/orderpkg/c/mid': ('file', 0o644, b'mid 2\n'),
+    })
+    try:
+        r.repo.publish(universe() + [v1])
+        root = r.ready('apply-order', 'orderpkg')
+        r.repo.publish(universe() + [v2])
+        upg = pxg('upgrade', '--root', root, '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        ok(upg, 'apply-order-upgrade-ok', last='upgrade ok generation=2')
+        want_upgrade = [
+            'usr/share/orderpkg/c',
+            'usr/share/orderpkg/c/deep',
+            'usr/share/orderpkg/a/first',
+            'usr/share/orderpkg/a/second',
+            'usr/share/orderpkg/c/deep/leaf',
+            'usr/share/orderpkg/c/mid',
+            'usr/share/orderpkg/b/sub/gone-c',
+            'usr/share/orderpkg/b/gone-b',
+            'usr/share/orderpkg/a/gone-a',
+            'usr/share/orderpkg/b/sub',
+            'usr/share/orderpkg/b',
+        ]
+        got_upgrade = apply_paths(upg)
+        check(got_upgrade == want_upgrade, 'apply-order-upgrade', f'got={got_upgrade} want={want_upgrade}')
+        rem = pxg('remove', '--root', root, 'orderpkg', binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        ok(rem, 'apply-order-remove-ok', last='remove ok generation=3')
+        want_remove = [
+            'usr/share/orderpkg/c/mid',
+            'usr/share/orderpkg/c/deep/leaf',
+            'usr/share/orderpkg/a/second',
+            'usr/share/orderpkg/a/first',
+            'usr/share/orderpkg/c/deep',
+            'usr/share/orderpkg/c',
+            'usr/share/orderpkg/a',
+            'usr/share/orderpkg',
+            'usr/share',
+            'usr',
+        ]
+        got_remove = apply_paths(rem)
+        check(got_remove == want_remove, 'apply-order-remove', f'got={got_remove} want={want_remove}')
+    finally:
+        r.repo.publish(universe())
+
+
 @row('race-ancestors')
 def races(r):
     if not FPBIN.exists():
