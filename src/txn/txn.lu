@@ -542,12 +542,16 @@ fn sift_paths(paths: List[str], mut ord: List[int], start: int, end: int, desc: 
         let left = root * 2 + 1
         if left >= end { break }
         var best = root
-        let cl = version.lexical(paths[ord[left]], paths[ord[best]])
-        if !desc && cl > 0 || desc && cl < 0 { best = left }
+        if !desc && paths[ord[left]] > paths[ord[best]] ||
+            desc && paths[ord[left]] < paths[ord[best]] {
+            best = left
+        }
         let right = left + 1
         if right < end {
-            let cr = version.lexical(paths[ord[right]], paths[ord[best]])
-            if !desc && cr > 0 || desc && cr < 0 { best = right }
+            if !desc && paths[ord[right]] > paths[ord[best]] ||
+                desc && paths[ord[right]] < paths[ord[best]] {
+                best = right
+            }
         }
         if best == root { break }
         let tmp = ord[root]
@@ -564,6 +568,14 @@ fn sort_path_order(paths: List[str], desc: bool) -> List[int] {
     (mut ord).reserve(n)
     for i in 0..n { (mut ord).push(i) }
     if n < 2 { return ord }
+    var sorted = true
+    for i in 1..n {
+        if !desc && paths[i - 1] > paths[i] || desc && paths[i - 1] < paths[i] {
+            sorted = false
+            break
+        }
+    }
+    if sorted { return ord }
     var start = n / 2
     while start > 0 {
         start -= 1
