@@ -581,7 +581,6 @@ pub fn pack(root: str, template: literal.Data, outdir: str, epoch: int) -> str {
     var profile = payload.package_profile()
     if w.setid { profile = payload.setid_profile() }
     var sink = writer_start(fd, profile)
-    var buffer = List[byte]()
     for i in 0..w.entries.len {
         var e = copy w.entries[i]
         error = writer_begin(mut sink, Header {
@@ -614,15 +613,21 @@ pub fn pack(root: str, template: literal.Data, outdir: str, epoch: int) -> str {
             while s.pos < e.length {
                 var n = e.length - s.pos
                 if n > 65536 { n = 65536 }
-                let got = payload.read_into(src, mut buffer, n) else |_| {
-                    error = "pack-read"
-                    break
+                var got_len = 0
+                var read_err = false
+                var write_err = false
+                region chunk {
+                    let got = fs_read_chunk(src, n) else |_| { read_err = true; List[byte]() }
+                    got_len = got.len
+                    if !read_err && got_len > 0 {
+                        sha2.update256(mut st, got)
+                        let werr = writer_data(mut sink, got)
+                        if werr != "" { write_err = true }
+                    }
                 }
-                if got == 0 { error = "pack-read"; break }
-                s.pos += got
-                sha2.update256(mut st, buffer)
-                error = writer_data(mut sink, buffer)
-                if error != "" { break }
+                if read_err || got_len == 0 { error = "pack-read"; break }
+                if write_err { error = writer_error(sink); break }
+                s.pos += got_len
             }
             let after = fs_fstat_record(src) else |_| {
                 fs_close(src) else |_| {}

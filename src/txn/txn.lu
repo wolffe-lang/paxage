@@ -89,7 +89,14 @@ fn sub(s: str, a: int, b: int) -> str { text.get(s, a, b) else |_| { "" } }
 
 /// Decode an already validated manifest's records, configs and actions.
 pub fn decode(bytes: List[byte], reason: str) -> Pkg {
-    let d = literal.parse(bytes)
+    copy region decode_one {
+        let d = literal.parse(bytes)
+        decoded(bytes, reason, d, manifest_parts.empty(), false)
+    }
+}
+
+/// Decode a manifest whose literal tree is already parsed in the caller's region.
+pub fn decode_parsed(bytes: List[byte], reason: str, d: literal.Data) -> Pkg {
     decoded(bytes, reason, d, manifest_parts.empty(), false)
 }
 
@@ -139,9 +146,8 @@ fn decoded(
         split_manifest: split,
         manifest_refs: List[manifest_parts.Ref](),
     }
-    if d.error != "" || split && parts.error != "" || !split && schema.manifest(d, 0) != "" {
-        return p
-    }
+    let schema_bad = !split && region check_schema { schema.manifest(d, 0) != "" }
+    if d.error != "" || split && parts.error != "" || schema_bad { return p }
     p.name = schema.string(d, 0, "name")
     p.version = schema.string(d, 0, "version")
     p.arch = schema.string(d, 0, "arch")
@@ -194,11 +200,6 @@ fn rec_index(p: Pkg, path: str) -> int {
     -1
 }
 
-fn is_config(p: Pkg, path: str) -> bool {
-    for c in p.configs { if c == path { return true } }
-    false
-}
-
 /// What a manifest record requires of the live name.
 pub fn want_of(p: Pkg, r: Rec) -> intent.Want {
     var w = intent.Want {
@@ -248,9 +249,11 @@ pub fn matches(l: walk.Ident, w: intent.Want, logical: bool) -> bool {
 }
 
 fn same_inode(r: walk.Root, a: str, b: str) -> bool {
-    let x = walk.look_path(r, a, false)
-    let y = walk.look_path(r, b, false)
-    x.kind == "file" && y.kind == "file" && x.dev == y.dev && x.ino == y.ino
+    region check {
+        let x = walk.look_path(r, a, false)
+        let y = walk.look_path(r, b, false)
+        x.kind == "file" && y.kind == "file" && x.dev == y.dev && x.ino == y.ino
+    }
 }
 
 // ------------------------------------------------------------------ planning
@@ -310,16 +313,6 @@ fn ensure_parents(c: Ctx, mut w: Work, mut owned: List[db.Owned], rel: str, pack
         (mut w.msrc).push(none_source())
         (mut owned).push(db.Owned { path: prefix, package })
     }
-}
-
-fn baseline(old: db.Db, path: str) -> str {
-    for b in old.baselines { if b.path == path { return b.sha256 } }
-    ""
-}
-
-fn proposal_of(old: db.Db, path: str) -> int {
-    for i in 0..old.proposals.len { if old.proposals[i].path == path { return i } }
-    -1
 }
 
 /// Whether this plan places a package's file at rel. An account edit computed from
@@ -467,20 +460,172 @@ fn index_owners(pkgs: List[Pkg]) -> Map[str, int] {
     m
 }
 
-fn find_pkg(pkgs: List[Pkg], name: str) -> int {
-    for i in 0..pkgs.len { if pkgs[i].name == name { return i } }
+fn index_owner_recs(pkgs: List[Pkg]) -> Map[str, int] {
+    var m = Map[str, int]()
+    for i in 0..pkgs.len {
+        for j in 0..pkgs[i].recs.len {
+            if pkgs[i].recs[j].kind == "dir" { continue }
+            m[pkgs[i].recs[j].path] = j
+        }
+    }
+    m
+}
+
+fn index_pkg_names(pkgs: List[Pkg]) -> Map[str, int] {
+    var m = Map[str, int]()
+    for i in 0..pkgs.len { m[pkgs[i].name] = i }
+    m
+}
+
+fn index_all_paths(pkgs: List[Pkg]) -> Map[str, int] {
+    var m = Map[str, int]()
+    for i in 0..pkgs.len {
+        for r in pkgs[i].recs { m[r.path] = 1 }
+    }
+    m
+}
+
+fn index_configs(pkgs: List[Pkg]) -> Map[str, int] {
+    var m = Map[str, int]()
+    for i in 0..pkgs.len {
+        for c in pkgs[i].configs { m["{pkgs[i].name}\t{c}"] = 1 }
+    }
+    m
+}
+
+fn index_baselines(old: db.Db) -> Map[str, str] {
+    var m = Map[str, str]()
+    for b in old.baselines { m[b.path] = b.sha256 }
+    m
+}
+
+fn index_proposals(old: db.Db) -> Map[str, int] {
+    var m = Map[str, int]()
+    for i in 0..old.proposals.len { m[old.proposals[i].path] = i }
+    m
+}
+
+fn pkg_rec_index(pkgs: List[Pkg], idx: int, path: str) -> int {
+    for i in 0..pkgs[idx].recs.len {
+        if pkgs[idx].recs[i].path == path { return i }
+    }
     -1
 }
 
-fn rec_less(a: Rec, b: Rec) -> bool { version.lexical(a.path, b.path) < 0 }
+fn want_of_at(pkgs: List[Pkg], idx: int, r: Rec) -> intent.Want {
+    var w = intent.Want {
+        kind: r.kind,
+        mode: r.mode,
+        uid: r.owner,
+        gid: r.group,
+        length: r.length,
+        sha256: r.sha256,
+        target: r.target,
+    }
+    if r.kind == "symlink" { w.mode = 0; w.length = 0 }
+    if r.kind == "hardlink" {
+        w.kind = "link"
+        let at = pkg_rec_index(pkgs, idx, r.target)
+        if at >= 0 {
+            w.length = pkgs[idx].recs[at].length
+            w.sha256 = pkgs[idx].recs[at].sha256
+        }
+    }
+    w
+}
 
-fn op_less(a: intent.Op, b: intent.Op) -> bool { version.lexical(a.path, b.path) < 0 }
+struct Gone { rec: Rec, pkg: str, idx: int }
 
-fn op_more(a: intent.Op, b: intent.Op) -> bool { version.lexical(a.path, b.path) > 0 }
+fn sift_paths(paths: List[str], mut ord: List[int], start: int, end: int, desc: bool) {
+    var root = start
+    loop {
+        let left = root * 2 + 1
+        if left >= end { break }
+        var best = root
+        if !desc && paths[ord[left]] > paths[ord[best]] ||
+            desc && paths[ord[left]] < paths[ord[best]] {
+            best = left
+        }
+        let right = left + 1
+        if right < end {
+            if !desc && paths[ord[right]] > paths[ord[best]] ||
+                desc && paths[ord[right]] < paths[ord[best]] {
+                best = right
+            }
+        }
+        if best == root { break }
+        let tmp = ord[root]
+        ord[root] = ord[best]
+        ord[best] = tmp
+        root = best
+    }
+}
+
+/// In-place index heapsort over unique path keys (zero element copies).
+fn sort_path_order(paths: List[str], desc: bool) -> List[int] {
+    let n = paths.len
+    var ord = List[int]()
+    (mut ord).reserve(n)
+    for i in 0..n { (mut ord).push(i) }
+    if n < 2 { return ord }
+    var sorted = true
+    for i in 1..n {
+        if !desc && paths[i - 1] > paths[i] || desc && paths[i - 1] < paths[i] {
+            sorted = false
+            break
+        }
+    }
+    if sorted { return ord }
+    var start = n / 2
+    while start > 0 {
+        start -= 1
+        sift_paths(paths, mut ord, start, n, desc)
+    }
+    var end = n
+    while end > 1 {
+        end -= 1
+        let tmp = ord[0]
+        ord[0] = ord[end]
+        ord[end] = tmp
+        sift_paths(paths, mut ord, 0, end, desc)
+    }
+    ord
+}
+
+fn order_recs(recs: List[Rec]) -> List[int] {
+    copy region ord_tmp {
+        var keys = List[str]()
+        (mut keys).reserve(recs.len)
+        for r in recs { (mut keys).push(r.path) }
+        sort_path_order(keys, false)
+    }
+}
+
+fn order_gones_desc(gones: List[Gone]) -> List[int] {
+    copy region ord_tmp {
+        var keys = List[str]()
+        (mut keys).reserve(gones.len)
+        for g in gones { (mut keys).push(g.rec.path) }
+        sort_path_order(keys, true)
+    }
+}
+
+fn order_ops(ops: List[intent.Op], desc: bool) -> List[int] {
+    copy region ord_tmp {
+        var keys = List[str]()
+        (mut keys).reserve(ops.len)
+        for o in ops { (mut keys).push(o.path) }
+        sort_path_order(keys, desc)
+    }
+}
 
 /// Plan the move from old (with its decoded packages) to next. purge names packages
 /// whose residual configs are deleted. Read-only: no name is written.
 pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[str]) -> Plan {
+    copy region plan_work { plan_inner(c, old, olds, news, purge) }
+}
+
+fn plan_inner(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[str]) -> Plan {
     var w = Work {
         mkdirs: List[intent.Op](),
         msrc: List[Source](),
@@ -505,11 +650,23 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
         error: "",
     }
     let logical = !c.privileged
+    let old_pkgs = index_pkg_names(olds)
+    let new_pkgs = index_pkg_names(news)
     let old_files = index_owners(olds)
     let new_files = index_owners(news)
+    let old_rec_idx = index_owner_recs(olds)
+    let new_all_paths = index_all_paths(news)
+    let old_configs = index_configs(olds)
+    let new_configs = index_configs(news)
+    let old_baselines = index_baselines(old)
+    let old_proposals = index_proposals(old)
+    var planned_dirs = Map[str, int]()
+    var planned_puts = Map[str, int]()
+    var prop_seen = Map[str, int]()
+    var deleted_paths = Map[str, int]()
     // Identity changes for the summary and the staging list.
     for p in news {
-        let at = find_pkg(olds, p.name)
+        let at = old_pkgs[p.name] else -1
         if at < 0 {
             (mut out.summary).push("install {p.name} {p.version} ({p.reason})")
             (mut out.stage).push(copy p)
@@ -521,51 +678,56 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
         }
     }
     for p in olds {
-        if find_pkg(news, p.name) < 0 { (mut out.summary).push("remove {p.name} {p.version}") }
+        let in_new = new_pkgs[p.name] else -1
+        if in_new < 0 { (mut out.summary).push("remove {p.name} {p.version}") }
     }
-    var adds = List[Pkg]()
-    for p in out.stage { (mut adds).push(copy p) }
     // New and changed records, path order (parents before children).
     var proposals = List[db.Proposal]()
     var residuals = List[db.Residual]()
     var baselines = List[db.Baseline]()
-    for p in news {
-        let at = find_pkg(olds, p.name)
-        let unchanged = at >= 0 && olds[at].digest == p.digest
-        for cfg in p.configs {
-            if unchanged {
-                (mut baselines).push(db.
-                    Baseline { path: cfg, package: p.name, sha256: baseline(old, cfg) })
-            }
-        }
+    for pi in 0..news.len {
+        let pname = news[pi].name
+        let at = old_pkgs[pname] else -1
+        let unchanged = at >= 0 && olds[at].digest == news[pi].digest
         if unchanged {
-            for pr in old.proposals { if pr.package == p.name { (mut proposals).push(copy pr) } }
+            for cfg in news[pi].configs {
+                let bsha = old_baselines[cfg] else ""
+                (mut baselines).push(db.Baseline { path: cfg, package: pname, sha256: bsha })
+            }
+            for pr in old.proposals {
+                if pr.package == pname {
+                    (mut proposals).push(copy pr)
+                    prop_seen[pr.path] = 1
+                }
+            }
             continue
         }
-        var recs = copy p.recs
-        list.sort_by(mut recs, rec_less)
-        for r in recs {
-            let want = want_of(p, r)
+        let rec_ord = order_recs(news[pi].recs)
+        for ri in rec_ord {
+            let r = copy news[pi].recs[ri]
+            let want = want_of_at(news, pi, r)
             if r.kind != "dir" {
                 let other = new_files[r.path] else -1
-                if other >= 0 && news[other].name != p.name {
+                if other >= 0 && news[other].name != pname {
                     out.error = "file-conflict {r.path} owner={news[other].name}"
                     return out
                 }
             }
             let prior = old_files[r.path] else -1
-            if r.kind != "dir" &&
-                prior >= 0 &&
-                olds[prior].name != p.name &&
-                find_pkg(news, olds[prior].name) >= 0 {
-                out.error = "file-conflict {r.path} owner={olds[prior].name}"
-                return out
+            if r.kind != "dir" && prior >= 0 && olds[prior].name != pname {
+                let prev_in_new = new_pkgs[olds[prior].name] else -1
+                if prev_in_new >= 0 {
+                    out.error = "file-conflict {r.path} owner={olds[prior].name}"
+                    return out
+                }
             }
-            let live = walk.look_path(c.root, r.path, true)
+            let live = copy region look { walk.look_path(c.root, r.path, true) }
             if live.kind == "error" { out.error = live.error; return out }
             if r.kind == "dir" {
                 if live.kind == "absent" {
-                    if !planned_dir(w, r.path) {
+                    let seen_dir = planned_dirs[r.path] else 0
+                    if seen_dir == 0 {
+                        planned_dirs[r.path] = 1
                         (mut w.mkdirs).push(op("mkdir", r.path, intent.nothing(), want, false))
                         (mut w.msrc).push(none_source())
                     }
@@ -573,10 +735,7 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
                     out.error = "unowned-collision {r.path}"
                     return out
                 } else if !matches(live, want, logical) {
-                    var owned_before = false
-                    for q in olds {
-                        if q.name == p.name && rec_index(q, r.path) >= 0 { owned_before = true }
-                    }
+                    let owned_before = at >= 0 && pkg_rec_index(olds, at, r.path) >= 0
                     if !owned_before { out.error = "directory-conflict {r.path}"; return out }
                     (mut w.chmetas).push(op("chmeta", r.path, want_of_live(live), want, false))
                 }
@@ -592,21 +751,23 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
                 if want.kind == "link" {
                     (mut w.links).push(op("link", r.path, intent.nothing(), want, false))
                 } else {
+                    planned_puts[r.path] = 1
                     (mut w.puts).push(op("put", r.path, intent.nothing(), want, false))
                     (mut w.psrc).push(Source {
-                        rel: "{tx_rel(next.transaction)}/stage/{p.name}/{r.path}",
+                        rel: "{tx_rel(next.transaction)}/stage/{pname}/{r.path}",
                         bytes: List[byte](),
                     })
                 }
-                if is_config(p, r.path) {
+                let is_cfg = new_configs["{pname}\t{r.path}"] else 0
+                if is_cfg != 0 {
                     (mut baselines).push(db.
-                        Baseline { path: r.path, package: p.name, sha256: r.sha256 })
+                        Baseline { path: r.path, package: pname, sha256: r.sha256 })
                 }
                 continue
             }
             // Owned by the package's previous version (or a package this plan removes).
-            let prev = copy olds[prior]
-            let prev_rec = copy prev.recs[rec_index(prev, r.path)]
+            let prev_i = old_rec_idx[r.path] else -1
+            let prev_rec = copy olds[prior].recs[prev_i]
             var old_want = want_of_live(live)
             var backup = live.kind == "file"
             if prev_rec.kind == "hardlink" &&
@@ -617,17 +778,19 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
                 old_want.target = prev_rec.target
                 backup = false
             }
-            if is_config(p, r.path) {
-                let b = baseline(old, r.path)
+            let is_cfg = new_configs["{pname}\t{r.path}"] else 0
+            if is_cfg != 0 {
+                let b = old_baselines[r.path] else ""
                 let n = r.sha256
-                (mut baselines).push(db.Baseline { path: r.path, package: p.name, sha256: n })
+                (mut baselines).push(db.Baseline { path: r.path, package: pname, sha256: n })
                 if live.kind == "absent" { continue }
                 let l = live.sha256
                 if l == b {
                     if n != b {
+                        planned_puts[r.path] = 1
                         (mut w.puts).push(op("put", r.path, old_want, want, backup))
                         (mut w.psrc).push(Source {
-                            rel: "{tx_rel(next.transaction)}/stage/{p.name}/{r.path}",
+                            rel: "{tx_rel(next.transaction)}/stage/{pname}/{r.path}",
                             bytes: List[byte](),
                         })
                     }
@@ -635,8 +798,8 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
                 }
                 if n == b || l == n { continue }
                 let ppath = "{r.path}.paxage-new"
-                let plive = walk.look_path(c.root, ppath, true)
-                let mine_prop = proposal_of(old, ppath)
+                let plive = copy region look { walk.look_path(c.root, ppath, true) }
+                let mine_prop = old_proposals[ppath] else -1
                 if plive.kind != "absent" && mine_prop < 0 {
                     out.error = "proposal-exists {ppath}"
                     return out
@@ -647,90 +810,87 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
                 }
                 var pold = intent.nothing()
                 if plive.kind == "file" { pold = want_of_live(plive) }
+                planned_puts[ppath] = 1
                 (mut w.puts).push(op("put", ppath, pold, want, plive.kind == "file"))
                 (mut w.psrc).push(Source {
-                    rel: "{tx_rel(next.transaction)}/stage/{p.name}/{r.path}",
+                    rel: "{tx_rel(next.transaction)}/stage/{pname}/{r.path}",
                     bytes: List[byte](),
                 })
-                (mut proposals).push(db.Proposal { path: ppath, package: p.name, sha256: n })
+                (mut proposals).push(db.Proposal { path: ppath, package: pname, sha256: n })
+                prop_seen[ppath] = 1
                 (mut out.summary).push("proposal {ppath}")
                 continue
             }
             if matches(live, want, logical) && want.kind != "link" { continue }
-            if live.kind != "absent" && !matches(live, want_of(prev, prev_rec), logical) {
+            if live.kind != "absent" && !matches(live, want_of_at(olds, prior, prev_rec), logical) {
                 (mut out.summary).push("replace-modified {r.path}")
             }
             if want.kind == "link" {
-                if matches(live, want, logical) && same_inode(c.root, r.path, r.target) {
-                    var target_changes = false
-                    for x in w.puts { if x.path == r.target { target_changes = true } }
-                    if !target_changes { continue }
+                let target_changes = (planned_puts[r.target] else 0) != 0
+                if matches(live, want, logical) &&
+                    same_inode(c.root, r.path, r.target) &&
+                    !target_changes {
+                    continue
                 }
                 (mut w.links).push(op("link", r.path, old_want, want, backup))
             } else {
+                planned_puts[r.path] = 1
                 (mut w.puts).push(op("put", r.path, old_want, want, backup))
                 (mut w.psrc).push(Source {
-                    rel: "{tx_rel(next.transaction)}/stage/{p.name}/{r.path}",
+                    rel: "{tx_rel(next.transaction)}/stage/{pname}/{r.path}",
                     bytes: List[byte](),
                 })
             }
         }
         for pr in old.proposals {
-            if pr.package != p.name { continue }
-            var kept = false
-            for x in proposals { if x.path == pr.path { kept = true } }
-            if !kept { (mut proposals).push(copy pr) }
+            if pr.package != pname { continue }
+            let kept = prop_seen[pr.path] else 0
+            if kept == 0 {
+                (mut proposals).push(copy pr)
+                prop_seen[pr.path] = 1
+            }
         }
     }
     // Paths the old set owned that the new set does not.
-    var gone = List[Rec]()
-    var gone_pkg = List[str]()
-    for q in olds {
-        let still = find_pkg(news, q.name)
-        if still >= 0 && news[still].digest == q.digest { continue }
-        for r in q.recs {
-            var kept = false
-            for p in news { if rec_index(p, r.path) >= 0 { kept = true } }
-            for x in gone { if x.path == r.path { kept = true } }
-            if kept { continue }
-            (mut gone).push(copy r)
-            (mut gone_pkg).push(q.name)
+    var gone = List[Gone]()
+    var gone_seen = Map[str, int]()
+    for qi in 0..olds.len {
+        let still = new_pkgs[olds[qi].name] else -1
+        if still >= 0 && news[still].digest == olds[qi].digest { continue }
+        for r in olds[qi].recs {
+            let in_new = new_all_paths[r.path] else 0
+            if in_new != 0 { continue }
+            let seen = gone_seen[r.path] else 0
+            if seen != 0 { continue }
+            gone_seen[r.path] = 1
+            (mut gone).push(Gone { rec: copy r, pkg: olds[qi].name, idx: qi })
         }
     }
     // Deepest first: reverse path order.
-    var order = List[int]()
-    for i in 0..gone.len { (mut order).push(i) }
-    var i = 1
-    while i < order.len {
-        var j = i
-        while j > 0 && version.lexical(gone[order[j]].path, gone[order[j - 1]].path) > 0 {
-            let t = order[j]
-            order[j] = order[j - 1]
-            order[j - 1] = t
-            j -= 1
-        }
-        i += 1
-    }
-    for k in order {
-        let r = copy gone[k]
-        let pname = gone_pkg[k]
-        let q = copy olds[find_pkg(olds, pname)]
-        let live = walk.look_path(c.root, r.path, true)
+    let gone_ord = order_gones_desc(gone)
+    for gi in gone_ord {
+        let g = copy gone[gi]
+        let r = copy g.rec
+        let pname = g.pkg
+        let qi = g.idx
+        let live = copy region look { walk.look_path(c.root, r.path, true) }
         if live.kind == "error" { out.error = live.error; return out }
         if live.kind == "absent" { continue }
         if r.kind == "dir" {
             if live.kind != "dir" { continue }
-            if empty_after(c, w, r.path) {
+            if empty_after(c, deleted_paths, r.path) {
+                deleted_paths[r.path] = 1
                 (mut w.
                     rmdirs).push(op("rmdir", r.path, want_of_live(live), intent.nothing(), false))
             }
             continue
         }
-        let w_old = want_of(q, r)
-        if is_config(q, r.path) {
-            if live.kind == "file" &&
-                live.sha256 == baseline(old, r.path) &&
-                matches(live, w_old, logical) {
+        let w_old = want_of_at(olds, qi, r)
+        let is_cfg = old_configs["{pname}\t{r.path}"] else 0
+        if is_cfg != 0 {
+            let bsha = old_baselines[r.path] else ""
+            if live.kind == "file" && live.sha256 == bsha && matches(live, w_old, logical) {
+                deleted_paths[r.path] = 1
                 (mut w.deletes).push(op("delete", r.path, w_old, intent.nothing(), true))
             } else {
                 (mut residuals).push(db.Residual { path: r.path, package: pname })
@@ -739,6 +899,7 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
             continue
         }
         if matches(live, w_old, logical) {
+            deleted_paths[r.path] = 1
             if w_old.kind == "link" && !same_inode(c.root, r.path, r.target) {
                 (mut w.
                     deletes).push(op("delete", r.path, want_of_live(live), intent.nothing(), true))
@@ -754,25 +915,28 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
     }
     // Proposals of removed packages.
     for pr in old.proposals {
-        if find_pkg(news, pr.package) >= 0 { continue }
-        let live = walk.look_path(c.root, pr.path, true)
+        let in_new = new_pkgs[pr.package] else -1
+        if in_new >= 0 { continue }
+        let live = copy region look { walk.look_path(c.root, pr.path, true) }
         if live.kind == "file" && live.sha256 == pr.sha256 {
+            deleted_paths[pr.path] = 1
             (mut w.deletes).push(op("delete", pr.path, want_of_live(live), intent.nothing(), true))
         }
     }
     // Residuals: keep old ones unless purged or reclaimed by a package.
     for res in old.residuals {
-        var claimed = false
-        for p in news { if rec_index(p, res.path) >= 0 { claimed = true } }
-        if claimed { continue }
+        let claimed = new_all_paths[res.path] else 0
+        if claimed != 0 { continue }
         var purged = false
         for n in purge { if n == res.package { purged = true } }
-        if purged && find_pkg(news, res.package) < 0 {
-            let live = walk.look_path(c.root, res.path, true)
-            var cfg = false
-            for q in olds { if q.name == res.package && is_config(q, res.path) { cfg = true } }
-            for b in old.baselines { if b.path == res.path { cfg = true } }
+        let in_new = new_pkgs[res.package] else -1
+        if purged && in_new < 0 {
+            let live = copy region look { walk.look_path(c.root, res.path, true) }
+            var cfg = (old_configs["{res.package}\t{res.path}"] else 0) != 0
+            let bsha = old_baselines[res.path] else ""
+            if bsha != "" { cfg = true }
             if live.kind == "file" && (cfg || text.starts_with(res.path, "etc/")) {
+                deleted_paths[res.path] = 1
                 (mut w.deletes).push(
                     op("delete", res.path, want_of_live(live), intent.nothing(), true),
                 )
@@ -789,12 +953,14 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
     list.reverse(mut dirs_rev)
     var kept_dirs = List[db.Owned]()
     for o in dirs_rev {
-        if find_pkg(news, o.package) >= 0 || o.package == "" {
+        let in_new = new_pkgs[o.package] else -1
+        if in_new >= 0 || o.package == "" {
             (mut kept_dirs).push(copy o)
             continue
         }
-        let live = walk.look_path(c.root, o.path, false)
-        if live.kind == "dir" && empty_after(c, w, o.path) {
+        let live = copy region look { walk.look_path(c.root, o.path, false) }
+        if live.kind == "dir" && empty_after(c, deleted_paths, o.path) {
+            deleted_paths[o.path] = 1
             (mut w.rmdirs).push(op("rmdir", o.path, want_of_live(live), intent.nothing(), false))
         } else if live.kind != "absent" {
             (mut kept_dirs).push(copy o)
@@ -803,11 +969,12 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
     list.reverse(mut kept_dirs)
     for o in kept_dirs { (mut next.directories).push(copy o) }
     for pe in old.pending {
-        if find_pkg(news, pe.package) >= 0 { (mut next.pending).push(copy pe) }
+        let in_new = new_pkgs[pe.package] else -1
+        if in_new >= 0 { (mut next.pending).push(copy pe) }
     }
-    plan_accounts(c, mut w, old, mut next, adds)
+    plan_accounts(c, mut w, old, mut next, out.stage)
     if w.error != "" { out.error = w.error; return out }
-    plan_directories(c, mut w, old, mut next, adds)
+    plan_directories(c, mut w, old, mut next, out.stage)
     if w.error != "" { out.error = w.error; return out }
     for pe in next.pending {
         var listed = false
@@ -832,7 +999,7 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
         out.error = "installed-packages-limit: {next.packages.len} packages would be installed, and the record of a root holds {db.limit()}"
         return out
     }
-    let unreadable = db.unreadable(next)
+    let unreadable = copy region check_db { db.unreadable(next) }
     if unreadable != "" {
         out.error = "installed-record: the record of this plan could not be read back ({unreadable})"
         return out
@@ -840,18 +1007,15 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
     // Final order: mkdir shallowest-first, chmeta, puts, links, deletes, rmdirs deepest-first.
     var ops = List[intent.Op]()
     var srcs = List[Source]()
-    var mks = copy w.mkdirs
-    list.sort_by(mut mks, op_less)
-    for x in mks { (mut ops).push(copy x); (mut srcs).push(none_source()) }
+    let mk_ord = order_ops(w.mkdirs, false)
+    for idx in mk_ord { (mut ops).push(copy w.mkdirs[idx]); (mut srcs).push(none_source()) }
     for x in w.chmetas { (mut ops).push(copy x); (mut srcs).push(none_source()) }
     for k in 0..w.puts.len { (mut ops).push(copy w.puts[k]); (mut srcs).push(copy w.psrc[k]) }
     for x in w.links { (mut ops).push(copy x); (mut srcs).push(none_source()) }
-    var dels = copy w.deletes
-    list.sort_by(mut dels, op_more)
-    for x in dels { (mut ops).push(copy x); (mut srcs).push(none_source()) }
-    var rms = copy w.rmdirs
-    list.sort_by(mut rms, op_more)
-    for x in rms { (mut ops).push(copy x); (mut srcs).push(none_source()) }
+    let del_ord = order_ops(w.deletes, true)
+    for idx in del_ord { (mut ops).push(copy w.deletes[idx]); (mut srcs).push(none_source()) }
+    let rm_ord = order_ops(w.rmdirs, true)
+    for idx in rm_ord { (mut ops).push(copy w.rmdirs[idx]); (mut srcs).push(none_source()) }
     for k in 0..ops.len { ops[k].index = k }
     out.ops = ops
     out.sources = srcs
@@ -859,21 +1023,20 @@ pub fn plan(c: Ctx, old: db.Db, olds: List[Pkg], news: List[Pkg], purge: List[st
     out
 }
 
-fn deleted(w: Work, path: str) -> bool {
-    for o in w.deletes { if o.path == path { return true } }
-    for o in w.rmdirs { if o.path == path { return true } }
-    false
+/// Whether a live directory holds nothing once this plan's deletions run.
+fn empty_after(c: Ctx, deleted_paths: Map[str, int], rel: str) -> bool {
+    region check { empty_after_inner(c, deleted_paths, rel) }
 }
 
-/// Whether a live directory holds nothing once this plan's deletions run.
-fn empty_after(c: Ctx, w: Work, rel: str) -> bool {
+fn empty_after_inner(c: Ctx, deleted_paths: Map[str, int], rel: str) -> bool {
     let d = walk.dir(c.root, rel)
     if d.error != "" { return false }
     let listed = walk.names(d)
     walk.close(d)
     if listed.error != "" { return false }
     for n in listed.list {
-        if !deleted(w, walk.join(rel, n)) { return false }
+        let gone = deleted_paths[walk.join(rel, n)] else 0
+        if gone == 0 { return false }
     }
     true
 }
@@ -913,6 +1076,10 @@ fn remove_name(d: walk.Dir, name: str) -> str {
 
 /// Read a small state file through the walk, bounded.
 pub fn read_rel(c: Ctx, rel: str, cap: int) -> List[byte] {
+    copy region io_read { read_rel_inner(c, rel, cap) }
+}
+
+fn read_rel_inner(c: Ctx, rel: str, cap: int) -> List[byte] {
     let d = walk.dir(c.root, walk.parent_of(rel))
     if d.error != "" { return List[byte]() }
     let fd = fs_open_at(d.fd, walk.base_of(rel), 21, 0) else |_| {
@@ -1087,22 +1254,24 @@ pub fn installed_parts(c: Ctx, generation: int, d: literal.Data) -> manifest_par
 }
 
 fn installed_pkg(c: Ctx, generation: int, p: db.Installed) -> Pkg {
-    let bytes = installed_bytes(c, generation, p)
-    let d = literal.parse(bytes)
-    var pkg = if manifest_parts.split(d) && sha2.to_hex(sha2.sum256(bytes)) == p.manifest {
-        decode_split(bytes, p.reason, d, installed_parts(c, generation, d))
-    } else {
-        decoded(bytes, p.reason, d, manifest_parts.empty(), false)
+    copy region decode_one {
+        let bytes = installed_bytes(c, generation, p)
+        let d = literal.parse(bytes)
+        var pkg = if manifest_parts.split(d) && sha2.to_hex(sha2.sum256(bytes)) == p.manifest {
+            decode_split(bytes, p.reason, d, installed_parts(c, generation, d))
+        } else {
+            decoded(bytes, p.reason, d, manifest_parts.empty(), false)
+        }
+        if bytes.len == 0 ||
+            pkg.digest != p.manifest ||
+            pkg.name != p.name ||
+            pkg.version != p.version ||
+            pkg.arch != p.arch ||
+            pkg.slot != p.slot {
+            pkg.name = ""
+        }
+        pkg
     }
-    if bytes.len == 0 ||
-        pkg.digest != p.manifest ||
-        pkg.name != p.name ||
-        pkg.version != p.version ||
-        pkg.arch != p.arch ||
-        pkg.slot != p.slot {
-        pkg.name = ""
-    }
-    pkg
 }
 
 /// The installed packages' manifests from generation g, decoded.
@@ -1264,15 +1433,21 @@ fn apply_one(c: Ctx, t: str, o: intent.Op, src: Source) -> str {
     step(c, "apply:{i}", "", e)
 }
 
+fn validate_one(c: Ctx, o: intent.Op, logical: bool) -> str {
+    let live = walk.look_path(c.root, o.path, true)
+    if live.kind == "error" { return live.error }
+    if !matches(live, o.new, logical) { return "validate {o.path}" }
+    if o.new.kind == "link" && !same_inode(c.root, o.path, o.new.target) {
+        return "validate {o.path}"
+    }
+    ""
+}
+
 fn validate(c: Ctx, ops: List[intent.Op]) -> str {
     let logical = !c.privileged
     for o in ops {
-        let live = walk.look_path(c.root, o.path, true)
-        if live.kind == "error" { return live.error }
-        if !matches(live, o.new, logical) { return "validate {o.path}" }
-        if o.new.kind == "link" && !same_inode(c.root, o.path, o.new.target) {
-            return "validate {o.path}"
-        }
+        let e = copy region val { validate_one(c, o, logical) }
+        if e != "" { return e }
     }
     ""
 }
@@ -1347,10 +1522,12 @@ fn stage_one(c: Ctx, t: str, p: Pkg) -> str {
     if p.split_manifest { profile.max_entries = p.recs.len }
     let inv = payload.inspect_with_profile(mut stream, profile)
     if inv.error != "" { fs_close(fd) else |_| {}; return "{p.name}: {inv.error}" }
-    let m = if p.split_manifest {
-        match_split(p.recs, inv.entries)
-    } else {
-        staging.manifest(inv.entries, literal.parse(p.bytes))
+    let m = copy region check_mf {
+        if p.split_manifest {
+            match_split(p.recs, inv.entries)
+        } else {
+            staging.manifest(inv.entries, literal.parse(p.bytes))
+        }
     }
     if m != "" { fs_close(fd) else |_| {}; return "{p.name}: {m}" }
     e = staging.stage_private(fd, inv.entries, path)
@@ -1650,15 +1827,15 @@ fn cleanup(c: Ctx, t: str, prefix: str) -> str {
         if !walk.missing(td) { return td.error }
     } else {
         // The backup is the only other copy of a replaced kernel: keep it as the reserve first.
-        let (kept, lost, kept_error) = keep_reserve(c, t)
+        let (kept, lost, kept_error) = copy region reserve_check { keep_reserve(c, t) }
         if lost != "" { note = "kernel-not-kept: {lost}" }
         var e = step(c, "{prefix}cleanup:reserve", "", kept_error)
-        if e == "" && kept != "" { e = prune_reserve(c, kept) }
+        if e == "" && kept != "" { e = copy region { prune_reserve(c, kept) } }
         e = step(c, "{prefix}cleanup:reserve-prune", "", e)
-        if e == "" { e = walk.remove_tree(td, "backup") }
+        if e == "" { e = copy region rm_bak { walk.remove_tree(td, "backup") } }
         if e == "" { e = walk.sync(td) }
         e = step(c, "{prefix}cleanup:backup", "", e)
-        if e == "" { e = walk.remove_tree(td, "stage") }
+        if e == "" { e = copy region rm_stg { walk.remove_tree(td, "stage") } }
         if e == "" { e = walk.sync(td) }
         e = step(c, "{prefix}cleanup:stage", "", e)
         if e == "" { e = remove_name(td, "intent") }
@@ -1820,6 +1997,36 @@ fn relink(c: Ctx, t: str, o: intent.Op) -> str {
     e
 }
 
+fn undo_check_backup(c: Ctx, t: str, o: intent.Op) -> str {
+    let b = walk.look_path(c.root, "{tx_rel(t)}/backup/{o.index}", true)
+    if b.kind != "file" || b.sha256 != o.old.sha256 || b.length != o.old.length {
+        return "rescue-missing-backup {o.path}"
+    }
+    ""
+}
+
+fn undo_classify_one(c: Ctx, o: intent.Op, logical: bool) -> (str, str) {
+    let live = walk.look_path(c.root, o.path, true)
+    if live.kind == "error" { return ("", "rescue-unknown-state {o.path} ({live.error})") }
+    if matches(live, o.old, logical) {
+        return ("old", "")
+    } else if matches(live, o.new, logical) {
+        return ("new", "")
+    } else if o.old.kind == "link" && live.kind == "absent" {
+        return ("new", "")
+    }
+    ("", "rescue-unknown-state {o.path}")
+}
+
+fn undo_verify_one(c: Ctx, o: intent.Op, logical: bool) -> str {
+    let live = walk.look_path(c.root, o.path, true)
+    if !matches(live, o.old, logical) { return "rescue-unknown-state {o.path} (after undo)" }
+    if o.old.kind == "link" && !same_inode(c.root, o.path, o.old.target) {
+        return "rescue-unknown-state {o.path} (link)"
+    }
+    ""
+}
+
 /// Undo an uncommitted transaction from its intent. Every operation is classified
 /// before anything is written; an unknown identity refuses with zero writes.
 pub fn undo(c: Ctx, it: intent.Intent) -> str {
@@ -1827,48 +2034,38 @@ pub fn undo(c: Ctx, it: intent.Intent) -> str {
     let logical = !c.privileged
     for o in it.ops {
         if !o.backup { continue }
-        let b = walk.look_path(c.root, "{tx_rel(t)}/backup/{o.index}", true)
-        if b.kind != "file" || b.sha256 != o.old.sha256 || b.length != o.old.length {
-            return "rescue-missing-backup {o.path}"
-        }
+        let e = copy region chk_bak { undo_check_backup(c, t, o) }
+        if e != "" { return e }
     }
     var states = List[str]()
     for o in it.ops {
-        let live = walk.look_path(c.root, o.path, true)
-        if live.kind == "error" { return "rescue-unknown-state {o.path} ({live.error})" }
-        if matches(live, o.old, logical) {
-            (mut states).push("old")
-        } else if matches(live, o.new, logical) {
-            (mut states).push("new")
-        } else if o.old.kind == "link" && live.kind == "absent" {
-            (mut states).push("new")
-        } else {
-            return "rescue-unknown-state {o.path}"
-        }
+        let (st, err) = copy region chk_live { undo_classify_one(c, o, logical) }
+        if err != "" { return err }
+        (mut states).push(st)
     }
     var k = it.ops.len
     while k > 0 {
         k -= 1
         let o = copy it.ops[k]
-        var e = remove_temps(c, t, o)
-        if e == "" && states[k] == "new" && o.old.kind != "link" { e = restore(c, t, o) }
+        var e = copy region undo_one {
+            var err = remove_temps(c, t, o)
+            if err == "" && states[k] == "new" && o.old.kind != "link" { err = restore(c, t, o) }
+            err
+        }
         e = step(c, "rescue:undo:{k}", "path={o.path}", e)
         if e != "" { return e }
     }
     for o in it.ops {
         if o.old.kind != "link" { continue }
-        var e = relink(c, t, o)
+        var e = copy region relink_one { relink(c, t, o) }
         e = step(c, "rescue:relink:{o.index}", "", e)
         if e != "" { return e }
     }
     for o in it.ops {
-        let live = walk.look_path(c.root, o.path, true)
-        if !matches(live, o.old, logical) { return "rescue-unknown-state {o.path} (after undo)" }
-        if o.old.kind == "link" && !same_inode(c.root, o.path, o.old.target) {
-            return "rescue-unknown-state {o.path} (link)"
-        }
+        let e = copy region ver_one { undo_verify_one(c, o, logical) }
+        if e != "" { return e }
     }
-    discard(c, t, it.to, "rescue:")
+    copy region clean { discard(c, t, it.to, "rescue:") }
 }
 
 /// Finish a committed transaction: only cleanup remains (X6).
@@ -1926,6 +2123,10 @@ pub fn storage(c: Ctx) -> str {
 
 /// Check a changed directory itself as well as its parent, and both ends of a hard link.
 pub fn paths_on_root(c: Ctx, ops: List[intent.Op]) -> str {
+    copy region check_paths { paths_on_root_inner(c, ops) }
+}
+
+fn paths_on_root_inner(c: Ctx, ops: List[intent.Op]) -> str {
     var seen = Map[str, int]()
     for o in ops {
         var paths = [walk.parent_of(o.path)]
@@ -1937,8 +2138,20 @@ pub fn paths_on_root(c: Ctx, ops: List[intent.Op]) -> str {
             let known = seen[path] else -1
             if known >= 0 { continue }
             seen[path] = 1
-            let far = boundary(c, path)
+            let far = copy region check { boundary(c, path) }
             if far != "" { return far }
+        }
+    }
+    ""
+}
+
+fn temp_room_one(c: Ctx, planned: Map[str, int], t: str, o: intent.Op) -> str {
+    let parent = walk.parent_of(o.path)
+    for leaf in [".paxage-{t}-{o.index}", ".paxage-{t}-u{o.index}"] {
+        let path = walk.join(parent, leaf)
+        let used = planned[path] else 0
+        if used != 0 || walk.look_path(c.root, path, false).kind != "absent" {
+            return "temporary-conflict {path}"
         }
     }
     ""
@@ -1947,29 +2160,38 @@ pub fn paths_on_root(c: Ctx, ops: List[intent.Op]) -> str {
 /// Undo removes these names, even when an operation never started. Reserve
 /// both the forward and inverse names before writing the transaction.
 fn temporary_room(c: Ctx, ops: List[intent.Op], t: str, to: int) -> str {
+    copy region check_temp { temporary_room_inner(c, ops, t, to) }
+}
+
+fn temporary_room_inner(c: Ctx, ops: List[intent.Op], t: str, to: int) -> str {
     for path in ["{state()}/current.{t}", "{state()}/generations/{to}"] {
-        if walk.look_path(c.root, path, false).kind != "absent" {
-            return "temporary-conflict {path}"
-        }
+        let conflict = region check { walk.look_path(c.root, path, false).kind != "absent" }
+        if conflict { return "temporary-conflict {path}" }
     }
     var planned = Map[str, int]()
     for o in ops { planned[o.path] = 1 }
     for o in ops {
-        let parent = walk.parent_of(o.path)
-        for leaf in [".paxage-{t}-{o.index}", ".paxage-{t}-u{o.index}"] {
-            let path = walk.join(parent, leaf)
-            let used = planned[path] else 0
-            if used != 0 || walk.look_path(c.root, path, false).kind != "absent" {
-                return "temporary-conflict {path}"
-            }
-        }
+        let err = copy region check { temp_room_one(c, planned, t, o) }
+        if err != "" { return err }
     }
+    ""
+}
+
+fn link_room_one(c: Ctx, aliases: Map[str, int], o: intent.Op) -> str {
+    let live = walk.look_path(c.root, o.path, false)
+    if live.kind != o.old.kind { return "live-changed {o.path}" }
+    let count = aliases[o.path] else 0
+    if live.nlink != count + 1 { return "untracked-hardlink {o.path}" }
     ""
 }
 
 /// A byte-copy preimage can restore an inode class only if every alias
 /// is also accounted for by a relink operation in this very transaction.
 fn link_room(c: Ctx, ops: List[intent.Op]) -> str {
+    copy region check_links { link_room_inner(c, ops) }
+}
+
+fn link_room_inner(c: Ctx, ops: List[intent.Op]) -> str {
     var aliases = Map[str, int]()
     for o in ops {
         if o.old.kind != "link" { continue }
@@ -1979,10 +2201,8 @@ fn link_room(c: Ctx, ops: List[intent.Op]) -> str {
     }
     for o in ops {
         if o.old.kind != "file" && o.old.kind != "symlink" { continue }
-        let live = walk.look_path(c.root, o.path, false)
-        if live.kind != o.old.kind { return "live-changed {o.path}" }
-        let count = aliases[o.path] else 0
-        if live.nlink != count + 1 { return "untracked-hardlink {o.path}" }
+        let err = copy region check { link_room_one(c, aliases, o) }
+        if err != "" { return err }
     }
     ""
 }
@@ -2041,26 +2261,28 @@ fn keep_piece(c: Ctx, from: int, md: walk.Dir, pkg: Pkg, part: manifest_parts.Re
 pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     let to = from + 1
     let t = "t{to}"
-    if !intent.valid_ops(p.ops) {
+    if !region check_ops { intent.valid_ops(p.ops) } {
         return Done { generation: -1, error: "invalid transaction plan" }
     }
     // The next generation's bytes are fixed now so the intent can bind them.
-    let db_bytes = db.render(p.next).bytes()
-    let intent_bytes = intent.render(intent.Intent {
-        transaction: t,
-        from,
-        to,
-        database: sha2.to_hex(sha2.sum256(db_bytes)),
-        ops: copy p.ops,
-        error: "",
-    })
+    let db_bytes = copy region render_db { db.render(p.next).bytes() }
+    let intent_bytes = copy region render_intent {
+        intent.render(intent.Intent {
+            transaction: "t{to}",
+            from,
+            to,
+            database: sha2.to_hex(sha2.sum256(db_bytes)),
+            ops: copy p.ops,
+            error: "",
+        })
+    }
     if !intent.fits(intent_bytes.len) {
         return Done {
             generation: -1,
             error: "transaction-limit: the record of this transaction could not be read back",
         }
     }
-    let stored = storage(c)
+    let stored = copy region check_storage { storage(c) }
     if stored != "" { return Done { generation: -1, error: stored } }
     let boundary_error = paths_on_root(c, p.ops)
     if boundary_error != "" { return Done { generation: -1, error: boundary_error } }
@@ -2068,7 +2290,7 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     if conflict != "" { return Done { generation: -1, error: conflict } }
     let links = link_room(c, p.ops)
     if links != "" { return Done { generation: -1, error: links } }
-    var room = capacity(c, p)
+    var room = copy region check_cap { capacity(c, p) }
     room = step(c, "capacity", "", room)
     if room != "" { return Done { generation: -1, error: room } }
     let all = walk.dir(c.root, "{state()}/transactions")
@@ -2086,14 +2308,14 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     e = step(c, "transaction-ready", "", e)
     if e != "" { return rollback(c, t, to, false, e) }
     for pkg in p.stage {
-        e = stage_one(c, t, pkg)
+        e = copy region stage_pkg { stage_one(c, t, pkg) }
         if e != "" { return rollback(c, t, to, false, "stage: {e}") }
     }
     e = step(c, "stage", "", "")
     if e != "" { return rollback(c, t, to, false, e) }
     for o in p.ops {
         if !o.backup { continue }
-        e = backup_one(c, t, o)
+        e = copy region bak { backup_one(c, t, o) }
         e = step(c, "backup:{o.index}", "path={o.path}", e)
         if e != "" { return rollback(c, t, to, false, e) }
     }
@@ -2117,11 +2339,11 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
     e = step(c, "intent", "", e)
     if e != "" { return rollback(c, t, to, true, e) }
     for k in 0..p.ops.len {
-        e = apply_one(c, t, p.ops[k], p.sources[k])
+        e = copy region app { apply_one(c, t, p.ops[k], p.sources[k]) }
         if e != "" { return rollback(c, t, to, true, e) }
     }
     e = validate(c, p.ops)
-    if e == "" { e = accounts_consistent(c, p.next) }
+    if e == "" { e = copy region check_acct { accounts_consistent(c, p.next) } }
     e = step(c, "validate", "", e)
     if e != "" { return rollback(c, t, to, true, e) }
     // Generation N: manifests by digest, then db.pxg, all synced.
@@ -2193,7 +2415,7 @@ pub fn execute(c: Ctx, p: Plan, from: int) -> Done {
             error: "{e}; committed generation {to}; run pxg rescue to finish",
         }
     }
-    let note = cleanup(c, t, "")
+    let note = copy region clean { cleanup(c, t, "") }
     e = if not_kept(note) then "" else note
     if e != "" {
         return Done {

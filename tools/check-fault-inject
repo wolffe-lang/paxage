@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""Fault-injection rows for every verification check across cache, stage, temp, target, backup and reserve.
+
+Drives target/bin/paxage and target/bin/paxage-failpoint with tests/fault-inject.c (LD_PRELOAD)
+and failpoint pauses, proving every digest check refuses with its exact words and leaves no
+corrupted live tree or lingering transaction behind.
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+WORK = ROOT / 'target/fault-inject'
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / 'tools' / file))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+ct = load('check_transactions', 'check-transactions')
+ct.WORK, ct.KEEP_GOING = WORK, True
+
+RESULTS = []
+
+
+def row(name, good, detail=''):
+    if good:
+        print(f'PASS {name}', flush=True)
+    else:
+        print(f'FAIL {name}' + (f' {detail}' if detail else ''), flush=True)
+    RESULTS.append((name, bool(good)))
+    return bool(good)
+
+
+def build_preload():
+    src = ROOT / 'tests/fault-inject.c'
+    out = WORK / 'fault-inject.so'
+    cc = os.environ.get('CC', 'cc')
+    subprocess.run([cc, '-shared', '-fPIC', '-O2', '-Wall', '-Werror', str(src), '-o', str(out)],
+                   check=True)
+    return out
+
+
+def flip_file(path, offset=0):
+    data = bytearray(path.read_bytes())
+    data[offset] ^= 1
+    path.write_bytes(bytes(data))
+
+
+def resume_paused(proc, fifo):
+    try:
+        with open(fifo, 'w') as f:
+            f.write('go\n')
+    finally:
+        fifo.unlink(missing_ok=True)
+    out, err = proc.communicate(timeout=60)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def tar_member_offsets(tar_path):
+    """Return dict path -> (header_offset, data_offset, size) for regular files."""
+    out = {}
+    with tarfile.open(tar_path, 'r:') as tf:
+        for m in tf.getmembers():
+            if m.isfile():
+                out[m.name] = (m.offset, m.offset_data, m.size)
+    return out
+
+
+def multi_pkg(version='1-1', tag='v1'):
+    return ct.Package(
+        'multi',
+        version,
+        {
+            'usr': ('dir', 0o755),
+            'usr/share': ('dir', 0o755),
+            'usr/share/multi': ('dir', 0o755),
+            'usr/share/multi/a.dat': ('file', 0o644, f'alpha-{tag}-payload!\n'.encode()),
+            'usr/share/multi/m.dat': ('file', 0o644, (f'middle-{tag}-' * 200).encode()),
+            'usr/share/multi/z.dat': ('file', 0o644, f'omega-{tag}-tail-end!\n'.encode()),
+        },
+    )
+
+
+def fresh_root(repo, label):
+    root = WORK / f'root-{label}'
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(mode=0o755)
+    p = ct.pxg('init', '--root', root, '--repo', repo.url, '--pinned-root', repo.pinned,
+               '--arch', ct.ARCH, '--slot', ct.SLOT, '--now', ct.NOW)
+    if p.returncode != 0:
+        raise RuntimeError(f'init {label}: {ct.describe(p)}')
+    return root
+
+
+def no_pending_tx(root):
+    tx_dir = root / 'var/lib/paxage/transactions'
+    return not tx_dir.exists() or list(tx_dir.iterdir()) == []
+
+
+def payload_sha_for(repo, pkg_name, ver):
+    suffix = f'.{pkg_name}-{ver}.payload.tar'
+    for p in sorted((repo.repo / 'targets').iterdir()):
+        if p.name.endswith(suffix):
+            return p.name[:-len(suffix)]
+    raise RuntimeError(f'payload target not found for {pkg_name}-{ver}')
+
+
+def publish_mismatched_manifest(fixture_base, label, target_file):
+    """Build a validly signed repository where manifest sha256 disagrees for target_file."""
+    fx = ct.fixture_dir(WORK / f'fixture-{label}')
+    ct.fixture_dir(fx / 'packages')
+    repo = ct.Repo(fx)
+    repo.setup()
+    pkg = multi_pkg('1-1', 'signed-bad')
+    mf, bi = pkg.build(fx / 'packages')
+    text = mf.read_text(encoding='utf-8')
+    idx = text.index(f'path: "{target_file}"')
+    sha_at = text.index('sha256: "', idx) + len('sha256: "')
+    old_hex = text[sha_at:sha_at + 64]
+    flipped = ('1' if old_hex[0] == '0' else '0') + old_hex[1:]
+    mf.write_text(text[:sha_at] + flipped + text[sha_at + 64:], encoding='utf-8')
+    # Publish using the tampered manifest + original payload: repo signs both with matching payload_sha256.
+    repo.built[(pkg.name, pkg.version)] = (mf, bi)
+    repo.publish([pkg])
+    return repo
+
+
+def find_put_op_index(repo, root, pkg_name, target_rel):
+    """Trace an install/upgrade on a throwaway copy to find the op index for target_rel."""
+    probe = WORK / f'trace-{time.monotonic_ns()}'
+    ct.clone(root, probe)
+    p = ct.pxg('install', '--root', probe, pkg_name, '--now', ct.NOW,
+               binary=ct.FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+    shutil.rmtree(probe)
+    for line in p.stderr.splitlines():
+        if line.startswith('FAILPOINT apply:') and f'path={target_rel}' in line:
+            return int(line.split()[1].split(':')[1])
+    raise RuntimeError(f'no apply hook found for {target_rel}: {p.stderr[-400:]}')
+
+
+def find_upgrade_op_index(root, target_rel):
+    probe = WORK / f'trace-upg-{time.monotonic_ns()}'
+    ct.clone(root, probe)
+    p = ct.pxg('upgrade', '--root', probe, '--now', ct.NOW,
+               binary=ct.FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+    shutil.rmtree(probe)
+    for line in p.stderr.splitlines():
+        if line.startswith('FAILPOINT apply:') and f'path={target_rel}' in line:
+            return int(line.split()[1].split(':')[1])
+    raise RuntimeError(f'no upgrade apply hook found for {target_rel}: {p.stderr[-400:]}')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--bin', dest='bin_path', type=Path, default=None)
+    ap.add_argument('--fpbin', dest='fpbin_path', type=Path, default=None)
+    args = ap.parse_args()
+    if args.bin_path is not None:
+        ct.BIN = args.bin_path.resolve()
+    if args.fpbin_path is not None:
+        ct.FPBIN = args.fpbin_path.resolve()
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True, mode=0o755)
+    preload = build_preload()
+
+    fx = ct.fixture_dir(WORK / 'fixture-main')
+    ct.fixture_dir(fx / 'packages')
+    repo = ct.Repo(fx)
+    repo.setup()
+    repo.publish([multi_pkg('1-1', 'v1')])
+    sha_v1 = payload_sha_for(repo, 'multi', '1-1')
+    tar_v1 = repo.repo / 'targets' / f'{sha_v1}.multi-1-1.payload.tar'
+    offsets = tar_member_offsets(tar_v1)
+    first_hdr, first_data, first_size = offsets['usr/share/multi/a.dat']
+    last_hdr, last_data, last_size = offsets['usr/share/multi/z.dat']
+    pad_off = first_data + first_size  # first_size is 19 bytes -> 493 zero-padding bytes follow
+
+    # 1. Check #2: payload-hash (cache flipped at transaction-ready before stage_one opens it).
+    root = fresh_root(repo, 'payload-hash')
+    before = ct.tree_digest(root)
+    proc, fifo, line = ct.paused(root, 'transaction-ready',
+                                 'install', '--root', root, 'multi', '--now', ct.NOW)
+    cache_obj = root / 'var/cache/paxage/objects/sha256' / sha_v1
+    flip_file(cache_obj, first_data)
+    p = resume_paused(proc, fifo)
+    row('fault-payload-hash',
+        'PAUSED transaction-ready' in line and p.returncode == 1
+        and 'stage: payload-hash multi' in p.stderr
+        and ct.tree_digest(root) == before and no_pending_tx(root),
+        f'line={line!r} {ct.describe(p)}')
+
+    # 2 & 3. Check #3: validly signed repo where manifest member sha256 disagrees (first & last file).
+    for which, rel in (('first', 'usr/share/multi/a.dat'), ('last', 'usr/share/multi/z.dat')):
+        bad_repo = publish_mismatched_manifest(WORK, f'signed-mismatch-{which}', rel)
+        root = fresh_root(bad_repo, f'signed-mismatch-{which}')
+        before = ct.tree_digest(root)
+        p = ct.pxg('install', '--root', root, 'multi', '--now', ct.NOW)
+        row(f'fault-signed-mismatch-{which}',
+            p.returncode == 1 and 'stage: multi: inventory-mismatch' in p.stderr
+            and ct.tree_digest(root) == before and no_pending_tx(root),
+            ct.describe(p))
+
+    # 4-8. Post-whole-archive-digest archive flips via LD_PRELOAD (first/last member, first/last header, padding).
+    post_whole_cases = [
+        ('fault-post-whole-member-first', first_data, ('stage: multi: inventory-mismatch',)),
+        ('fault-post-whole-member-last', last_data, ('stage: multi: inventory-mismatch',)),
+        ('fault-post-whole-header-first', first_hdr, ('stage: multi: checksum',)),
+        ('fault-post-whole-header-last', last_hdr, ('stage: multi: checksum',)),
+        ('fault-post-whole-padding', pad_off, ('stage: multi: nonzero-padding',)),
+    ]
+    for name, off, needles in post_whole_cases:
+        root = fresh_root(repo, name)
+        before = ct.tree_digest(root)
+        fired = WORK / f'{name}.fired'
+        cache_obj = root / 'var/cache/paxage/objects/sha256' / sha_v1
+        p = ct.pxg('install', '--root', root, 'multi', '--now', ct.NOW, env={
+            'LD_PRELOAD': str(preload),
+            'FAULT_MODE': 'seek-zero-flip',
+            'FAULT_ARCHIVE': str(cache_obj),
+            'FAULT_OFFSET': str(off),
+            'FAULT_FIRED': str(fired),
+        })
+        did_fire = fired.exists() and 'FIRED seek-zero-flip' in fired.read_text()
+        row(name,
+            did_fire and p.returncode == 1 and any(n in p.stderr for n in needles)
+            and ct.tree_digest(root) == before and no_pending_tx(root),
+            f'fired={did_fire} {ct.describe(p)}')
+
+    # 9. Check #4/#5: archive flipped between inspect (#3) and extract (#4) -> stage-digest.
+    for which, seek_at in (('first', first_data), ('last', last_data)):
+        name = f'fault-archive-before-extract-{which}'
+        root = fresh_root(repo, name)
+        before = ct.tree_digest(root)
+        fired = WORK / f'{name}.fired'
+        cache_obj = root / 'var/cache/paxage/objects/sha256' / sha_v1
+        p = ct.pxg('install', '--root', root, 'multi', '--now', ct.NOW, env={
+            'LD_PRELOAD': str(preload),
+            'FAULT_MODE': 'seek-member-flip',
+            'FAULT_ARCHIVE': str(cache_obj),
+            'FAULT_SEEK_AT': str(seek_at),
+            'FAULT_OFFSET': str(seek_at),
+            'FAULT_FIRED': str(fired),
+        })
+        did_fire = fired.exists() and 'FIRED seek-member-flip' in fired.read_text()
+        row(name,
+            did_fire and p.returncode == 1 and 'stage: multi: stage-digest' in p.stderr
+            and ct.tree_digest(root) == before and no_pending_tx(root),
+            f'fired={did_fire} {ct.describe(p)}')
+
+    # 10. Check #5: staged file flipped between extract write (#4) and verify readback (#5) -> stage-digest.
+    for which, rel in (('first', 'usr/share/multi/a.dat'), ('last', 'usr/share/multi/z.dat')):
+        name = f'fault-stage-before-verify-{which}'
+        root = fresh_root(repo, name)
+        before = ct.tree_digest(root)
+        fired = WORK / f'{name}.fired'
+        p = ct.pxg('install', '--root', root, 'multi', '--now', ct.NOW, env={
+            'LD_PRELOAD': str(preload),
+            'FAULT_MODE': 'stage-close-flip',
+            'FAULT_STAGE_SUFFIX': f'/transactions/t1/stage/multi/{rel}',
+            'FAULT_OFFSET': '0',
+            'FAULT_FIRED': str(fired),
+        })
+        did_fire = fired.exists() and 'FIRED stage-close-flip' in fired.read_text()
+        row(name,
+            did_fire and p.returncode == 1 and 'stage: multi: stage-digest' in p.stderr
+            and ct.tree_digest(root) == before and no_pending_tx(root),
+            f'fired={did_fire} {ct.describe(p)}')
+
+    # 11. Crash between stage write and verify/refusal, followed by pxg rescue.
+    name = 'fault-stage-crash-rescue'
+    root = fresh_root(repo, name)
+    before = ct.tree_digest(root)
+    fired = WORK / f'{name}.fired'
+    p = ct.pxg('install', '--root', root, 'multi', '--now', ct.NOW, env={
+        'LD_PRELOAD': str(preload),
+        'FAULT_MODE': 'stage-close-crash',
+        'FAULT_STAGE_SUFFIX': '/transactions/t1/stage/multi/usr/share/multi/a.dat',
+        'FAULT_FIRED': str(fired),
+    })
+    did_fire = fired.exists() and 'FIRED stage-close-crash' in fired.read_text()
+    has_tx = (root / 'var/lib/paxage/transactions/t1').is_dir()
+    no_intent = not (root / 'var/lib/paxage/transactions/t1/intent').exists()
+    r_proc = ct.pxg('rescue', '--root', root)
+    v_proc = ct.pxg('verify', '--root', root)
+    row(name,
+        did_fire and p.returncode == 134 and has_tx and no_intent
+        and r_proc.returncode == 0 and v_proc.returncode == 0
+        and ct.tree_digest(root) == before and no_pending_tx(root),
+        f'fired={did_fire} cut={ct.describe(p)} rescue={ct.describe(r_proc)} verify={ct.describe(v_proc)}')
+
+    # 12. Check #6: stage file flipped at stage:pause -> content PATH.
+    root = fresh_root(repo, 'content-stage')
+    before = ct.tree_digest(root)
+    proc, fifo, line = ct.paused(root, 'stage', 'install', '--root', root, 'multi', '--now', ct.NOW)
+    flip_file(root / 'var/lib/paxage/transactions/t1/stage/multi/usr/share/multi/a.dat', 0)
+    p = resume_paused(proc, fifo)
+    row('fault-content-stage-hook',
+        'PAUSED stage' in line and p.returncode == 1
+        and 'content usr/share/multi/a.dat' in p.stderr
+        and ct.tree_digest(root) == before and no_pending_tx(root),
+        f'line={line!r} {ct.describe(p)}')
+
+    # 13 & 14. Check #7: temp flipped at apply:i:temp:pause and target flipped at apply:i:renamed:pause -> validate PATH.
+    base_clean = fresh_root(repo, 'validate-base')
+    op_idx = find_put_op_index(repo, base_clean, 'multi', 'usr/share/multi/a.dat')
+    for mode, hook, rel_target in (
+        ('fault-validate-temp-flip', f'apply:{op_idx}:temp', f'usr/share/multi/.paxage-t1-{op_idx}'),
+        ('fault-validate-renamed-flip', f'apply:{op_idx}:renamed', 'usr/share/multi/a.dat'),
+    ):
+        root = fresh_root(repo, mode)
+        proc, fifo, line = ct.paused(root, hook, 'install', '--root', root, 'multi', '--now', ct.NOW)
+        flip_file(root / rel_target, 0)
+        p = resume_paused(proc, fifo)
+        # Validate catches the corrupted live file before commit; undo refuses to touch unknown bytes.
+        row(mode,
+            f'PAUSED {hook}' in line and p.returncode == 1
+            and 'validate usr/share/multi/a.dat' in p.stderr
+            and 'rollback refused: rescue-unknown-state usr/share/multi/a.dat' in p.stderr
+            and ct.installed(root) == {},
+            f'line={line!r} installed={ct.installed(root)} {ct.describe(p)}')
+
+    # Upgrade rows: Checks #6 (at intent), #9 (backup live-changed), #10 (pre-apply live-changed), #12 (rescue-missing-backup).
+    upg_base = fresh_root(repo, 'upg-base')
+    ct.ok(ct.pxg('install', '--root', upg_base, 'multi', '--now', ct.NOW), 'fault-upg-seed')
+    repo.publish([multi_pkg('2-1', 'v2')])
+    upg_idx = find_upgrade_op_index(upg_base, 'usr/share/multi/a.dat')
+
+    # Check #6 on upgrade at intent:pause.
+    root = WORK / 'root-content-intent'
+    ct.clone(upg_base, root)
+    before = ct.tree_digest(root)
+    proc, fifo, line = ct.paused(root, 'intent', 'upgrade', '--root', root, '--now', ct.NOW)
+    flip_file(root / 'var/lib/paxage/transactions/t2/stage/multi/usr/share/multi/a.dat', 0)
+    p = resume_paused(proc, fifo)
+    row('fault-content-intent-hook',
+        'PAUSED intent' in line and p.returncode == 1
+        and 'content usr/share/multi/a.dat' in p.stderr
+        and ct.tree_digest(root) == before and no_pending_tx(root),
+        f'line={line!r} {ct.describe(p)}')
+
+    # Check #9: live file changed before backup -> live-changed PATH.
+    root = WORK / 'root-backup-live'
+    ct.clone(upg_base, root)
+    proc, fifo, line = ct.paused(root, 'stage', 'upgrade', '--root', root, '--now', ct.NOW)
+    flip_file(root / 'usr/share/multi/a.dat', 0)
+    p = resume_paused(proc, fifo)
+    row('fault-backup-live-changed',
+        'PAUSED stage' in line and p.returncode == 1
+        and 'live-changed usr/share/multi/a.dat' in p.stderr and no_pending_tx(root),
+        f'line={line!r} {ct.describe(p)}')
+
+    # Check #10: live file changed at intent and at apply:i:walk -> live-changed PATH.
+    for label, hook in (('intent', 'intent'), ('walk', f'apply:{upg_idx}:walk')):
+        root = WORK / f'root-preapply-{label}'
+        ct.clone(upg_base, root)
+        proc, fifo, line = ct.paused(root, hook, 'upgrade', '--root', root, '--now', ct.NOW)
+        flip_file(root / 'usr/share/multi/a.dat', 0)
+        p = resume_paused(proc, fifo)
+        row(f'fault-preapply-live-changed-{label}',
+            f'PAUSED {hook}' in line and p.returncode == 1
+            and 'live-changed usr/share/multi/a.dat' in p.stderr,
+            f'line={line!r} {ct.describe(p)}')
+
+    # Check #12: corrupted backup refused by rescue -> rescue-missing-backup PATH.
+    root = WORK / 'root-rescue-backup'
+    ct.clone(upg_base, root)
+    cut = ct.pxg('upgrade', '--root', root, '--now', ct.NOW,
+                 binary=ct.FPBIN, env={'PAXAGE_FAILPOINT': 'intent:crash'})
+    flip_file(root / f'var/lib/paxage/transactions/t2/backup/{upg_idx}', 0)
+    before_rescue = ct.tree_digest(root)
+    resc = ct.pxg('rescue', '--root', root)
+    row('fault-rescue-missing-backup',
+        cut.returncode == 134 and resc.returncode != 0
+        and 'rescue-missing-backup usr/share/multi/a.dat' in resc.stderr
+        and ct.tree_digest(root) == before_rescue,
+        f'cut={ct.describe(cut)} rescue={ct.describe(resc)}')
+
+    # Check #13: kernel reserve member byte tampered (tar headers/padding still valid; self-computed whole hash passes) -> reserve-digest.
+    kfx = ct.fixture_dir(WORK / 'fixture-kernel')
+    ct.fixture_dir(kfx / 'packages')
+    krepo = ct.Repo(kfx)
+    krepo.setup()
+    k1 = ct.Package('pax-kernel', '1-1', {
+        'usr': ('dir', 0o755), 'usr/lib': ('dir', 0o755), 'usr/lib/pax': ('dir', 0o755),
+        'usr/lib/pax/kernel': ('dir', 0o755), 'usr/lib/pax/kernel/1-1': ('dir', 0o755),
+        'usr/lib/pax/kernel/1-1/pax': ('file', 0o644, b'pax kernel 1-1 image bytes\n'),
+    })
+    k2 = ct.Package('pax-kernel', '2-1', {
+        'usr': ('dir', 0o755), 'usr/lib': ('dir', 0o755), 'usr/lib/pax': ('dir', 0o755),
+        'usr/lib/pax/kernel': ('dir', 0o755), 'usr/lib/pax/kernel/2-1': ('dir', 0o755),
+        'usr/lib/pax/kernel/2-1/pax': ('file', 0o644, b'pax kernel 2-1 image bytes\n'),
+    })
+    krepo.publish([k1])
+    kroot = fresh_root(krepo, 'reserve-tamper')
+    ct.ok(ct.pxg('install', '--root', kroot, 'pax-kernel', '--now', ct.NOW), 'fault-reserve-k1')
+    krepo.publish([k2])
+    ct.ok(ct.pxg('upgrade', '--root', kroot, '--now', ct.NOW), 'fault-reserve-k2')
+    reserve_dir = kroot / 'var/lib/paxage/kernel-reserve'
+    res_payload = next(reserve_dir.iterdir())
+    res_offsets = tar_member_offsets(res_payload)
+    _, k_data_off, _ = res_offsets['usr/lib/pax/kernel/1-1/pax']
+    flip_file(res_payload, k_data_off)
+    # Simulate rolled-back kernel trial booting k1 while database holds k2.
+    (kroot / 'proc').mkdir(exist_ok=True)
+    k1_sha = hashlib.sha256(b'pax kernel 1-1 image bytes\n').hexdigest()
+    k2_sha = hashlib.sha256(b'pax kernel 2-1 image bytes\n').hexdigest()
+    (kroot / 'proc/pax-boot').write_text(f'trial 0 of 3 cmos 0x76-0x77 off\nkernel-sha256 {k1_sha}\n')
+    (kroot / 'var/lib/pax-boot').mkdir(parents=True, exist_ok=True)
+    (kroot / 'var/lib/pax-boot/state').write_text(ct.BOOT_STATE.format(d=k1_sha, f=k2_sha, e='e' * 64))
+    before_k = ct.tree_digest(kroot)
+    kr = ct.pxg('rescue', '--root', kroot)
+    row('fault-reserve-member-tampered',
+        kr.returncode == 0 and 'rescue: kernel not reconciled: reserve-digest' in kr.stdout
+        and ct.tree_digest(kroot) == before_k,
+        ct.describe(kr))
+
+    # Check #14: real write(2) failures inside walk.copy_fd for backup and applied file (ENOSPC -> no-space, EIO -> io).
+    for err_no, word in ((28, 'no-space'), (5, 'io')):
+        # Backup write failure during upgrade.
+        root = WORK / f'root-copyfd-backup-{word}'
+        ct.clone(upg_base, root)
+        fired_log = WORK / f'fired-copyfd-backup-{word}.log'
+        fired_log.unlink(missing_ok=True)
+        before_b = ct.tree_digest(root)
+        p = ct.pxg('upgrade', '--root', root, '--now', ct.NOW, env={
+            'LD_PRELOAD': str(preload),
+            'FAULT_MODE': 'write-fail',
+            'FAULT_WRITE_SUBSTR': '/backup/',
+            'FAULT_ERRNO': str(err_no),
+            'FAULT_FIRED': str(fired_log),
+        })
+        fired_ok = fired_log.is_file() and 'FIRED write-fail' in fired_log.read_text()
+        tree_ok = ct.tree_digest(root) == before_b
+        tx_ok = no_pending_tx(root)
+        row(f'fault-copy-fd-backup-{word}',
+            fired_ok and p.returncode == 1
+            and f'backup-write {upg_idx}: {word}' in p.stderr
+            and tree_ok and tx_ok,
+            f'fired={fired_ok} tree_ok={tree_ok} tx_ok={tx_ok} {ct.describe(p)}')
+
+        # Applied-file write failure during install (copy_source -> walk.copy_fd).
+        root = fresh_root(repo, f'copyfd-apply-{word}')
+        fired_log = WORK / f'fired-copyfd-apply-{word}.log'
+        fired_log.unlink(missing_ok=True)
+        before_a = ct.tree_digest(root)
+        p = ct.pxg('install', '--root', root, 'multi', '--now', ct.NOW, env={
+            'LD_PRELOAD': str(preload),
+            'FAULT_MODE': 'write-fail',
+            'FAULT_WRITE_SUBSTR': '/.paxage-',
+            'FAULT_ERRNO': str(err_no),
+            'FAULT_FIRED': str(fired_log),
+        })
+        fired_ok = fired_log.is_file() and 'FIRED write-fail' in fired_log.read_text()
+        tree_ok = ct.tree_digest(root) == before_a
+        tx_ok = no_pending_tx(root)
+        row(f'fault-copy-fd-apply-{word}',
+            fired_ok and p.returncode == 1
+            and 'write usr/share/multi/' in p.stderr
+            and f': {word}' in p.stderr
+            and tree_ok and tx_ok,
+            f'fired={fired_ok} tree_ok={tree_ok} tx_ok={tx_ok} {ct.describe(p)}')
+
+    # Check #15: a split manifest in a plain repository is read and verified once; a second open
+    # answered with different bytes must not happen or install an unverified manifest.
+    split_work = WORK / 'split-manifest'
+    split_work.mkdir(mode=0o755)
+    mp = load('check_manifest_parts', 'check-manifest-parts')
+    mp.BIN = ct.BIN
+    srows = mp.root_rows(split_work)
+    srows.ct.BIN = srows.pub.ct.BIN = srows.oc.BIN = ct.BIN
+    site = srows.Shelf('split-single-read')
+    site.put(srows.ct.simple('healthy'))
+    mp.split_version(site, 'healthy', '1-1', '')
+    site.publish(plain=('healthy',), index=False)
+    signed_mf_bytes = site.file('healthy', '1-1', 'manifest').read_bytes()
+    signed_mf_sha = hashlib.sha256(signed_mf_bytes).hexdigest()
+    assert b'actions: []' in signed_mf_bytes
+    forged_mf_bytes = signed_mf_bytes.replace(
+        b'actions: []',
+        b'actions: [action { kind: "account", name: "test-daemon", version: 1 }]',
+        1,
+    )
+    forged_mf_path = split_work / 'forged-split.manifest'
+    forged_mf_path.write_bytes(forged_mf_bytes)
+    sroot = site.root('single-read')
+    fired_log = WORK / 'fault-split-manifest-single-read.fired'
+    cache_mf = sroot / 'var/cache/paxage/objects/sha256' / signed_mf_sha
+    p = ct.pxg('install', '--root', sroot, 'healthy', '--now', ct.NOW, env={
+        'LD_PRELOAD': str(preload),
+        'FAULT_MODE': 'second-open-swap',
+        'FAULT_TARGET_PATH': str(cache_mf),
+        'FAULT_ALT_PATH': str(forged_mf_path),
+        'FAULT_FIRED': str(fired_log),
+    })
+    did_fire = fired_log.exists() and 'FIRED second-open-swap' in fired_log.read_text()
+    gen_mf = sroot / 'var/lib/paxage/generations/1/manifests' / signed_mf_sha
+    passwd_added = (sroot / 'etc/passwd').exists()
+    row('fault-split-manifest-single-read',
+        not did_fire and p.returncode == 0
+        and not passwd_added
+        and gen_mf.is_file() and gen_mf.read_bytes() == signed_mf_bytes
+        and srows.installed(sroot) == {'healthy': '1-1'},
+        f'fired={did_fire} passwd={passwd_added} gen_mf={gen_mf.is_file()} {ct.describe(p)}')
+
+    red = [n for n, good in RESULTS if not good]
+    if red:
+        print(f'fault-inject: {len(red)} of {len(RESULTS)} rows red: {" ".join(red)}', flush=True)
+        return 1
+    print(f'PASS fault-inject rows={len(RESULTS)}', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

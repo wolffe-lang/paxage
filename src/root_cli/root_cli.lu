@@ -853,6 +853,62 @@ fn no_pool(o: Open) -> candidates.Search {
     )
 }
 
+struct ManifestRead {
+    pkg: txn.Pkg,
+    ignored: Ignored,
+    has_ignored: bool,
+    split: bool,
+    split_bytes: List[byte],
+    buildinfo: str,
+    error: str,
+}
+
+fn read_manifest_entry(c: txn.Ctx, arch: str, t: meta.Entry, known: List[str]) -> ManifestRead {
+    var out = ManifestRead {
+        pkg: txn.decode(List[byte](), ""),
+        ignored: Ignored { name: "", version: "", needs: "" },
+        has_ignored: false,
+        split: false,
+        split_bytes: List[byte](),
+        buildinfo: "",
+        error: "",
+    }
+    let input = io.read("{cache_dir(c)}/objects/sha256/{t.digest}", 1048576)
+    if input.error != "" || meta.digest(input.bytes) != t.digest {
+        out.error = "manifest-hash {t.path}"
+        return out
+    }
+    let why = copy region check_unread { package.unread_split(input.bytes, known) }
+    if package.ignored(why) {
+        out.has_ignored = true
+        if t.arch == arch {
+            out.ignored = Ignored {
+                name: t.name,
+                version: t.package_version,
+                needs: package.needs(why),
+            }
+        }
+        return out
+    }
+    var d = literal.parse(input.bytes)
+    let split = manifest_parts.split(d)
+    if !split && d.error == "" {
+        d.error = copy region check_schema { schema.manifest(d, 0) }
+    }
+    if d.error != "" { out.error = "{t.path}: {d.error}"; return out }
+    let identity = package.identity(d, t)
+    if identity != "" { out.error = "{identity} {t.path}"; return out }
+    out.split = split
+    out.buildinfo = schema.string(d, 0, "buildinfo")
+    if !split {
+        out.pkg = txn.decode_parsed(input.bytes, "dependency", d)
+        out.pkg.manifest_object = "{cache_dir(c)}/objects/sha256/{t.digest}"
+    } else {
+        out.split_bytes = input.bytes
+    }
+    out
+}
+
 fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
     var u = Universe {
         pkgs: List[txn.Pkg](),
@@ -891,30 +947,11 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
         if t.kind != "manifest" || only_client(u) && t.name != "pxg" { continue }
         e = cache.fetch(mut r, cache_dir(c), t)
         if e != "" { break }
-        let input = io.read("{cache_dir(c)}/objects/sha256/{t.digest}", 1048576)
-        if input.error != "" || meta.digest(input.bytes) != t.digest {
-            e = "manifest-hash {t.path}"
-            break
-        }
-        let why = package.unread_split(input.bytes, known)
-        if package.ignored(why) {
-            if t.arch == o.g.arch {
-                (mut u.ignored).push(Ignored {
-                    name: t.name,
-                    version: t.package_version,
-                    needs: package.needs(why),
-                })
-            }
+        let mr = copy region parse_mf { read_manifest_entry(c, o.g.arch, t, known) }
+        if mr.error != "" { e = mr.error; break }
+        if mr.has_ignored {
+            if mr.ignored.name != "" { (mut u.ignored).push(copy mr.ignored) }
             continue
-        }
-        var d = literal.parse(input.bytes)
-        let split = manifest_parts.split(d)
-        if !split && d.error == "" { d.error = schema.manifest(d, 0) }
-        if d.error != "" { e = "{t.path}: {d.error}"; break }
-        let identity = package.identity(d, t)
-        if identity != "" {
-            e = "{identity} {t.path}"
-            break
         }
         var bound = false
         for b in loaded.value.targets.entries {
@@ -922,9 +959,8 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
                 b.name == t.name &&
                 b.package_version == t.package_version &&
                 b.arch == t.arch {
-                let binding = package.binding(d, b)
-                if binding != "" {
-                    e = "{binding} {t.path}"
+                if mr.buildinfo != b.digest {
+                    e = "buildinfo-hash {t.path}"
                     break
                 }
                 e = cache.fetch(mut r, cache_dir(c), b)
@@ -933,19 +969,19 @@ fn universe(o: Open, now: int, mut r: transport.Repo) -> Universe {
         }
         if e != "" { break }
         if !bound { e = "target-incomplete {t.path}"; break }
-        var parts = manifest_parts.empty()
-        if split {
-            parts = package.read_parts(mut r, cache_dir(c), d)
-            if parts.error != "" {
-                if !package.unavailable(parts.error) { e = copy parts.error; break }
-                print("ignored {t.name} {t.package_version}: {parts.error}")
-                continue
-            }
+        if !mr.split {
+            (mut u.pkgs).push(mr.pkg)
+            continue
         }
-        var p = if split {
-            txn.decode_split(input.bytes, "dependency", d, parts)
-        } else {
-            txn.decode(input.bytes, "dependency")
+        let d = literal.parse(mr.split_bytes)
+        let parts = package.read_parts(mut r, cache_dir(c), d)
+        if parts.error != "" {
+            if !package.unavailable(parts.error) { e = copy parts.error; break }
+            print("ignored {t.name} {t.package_version}: {parts.error}")
+            continue
+        }
+        var p = copy region decode_split_one {
+            txn.decode_split(mr.split_bytes, "dependency", d, parts)
         }
         p.manifest_object = "{cache_dir(c)}/objects/sha256/{t.digest}"
         (mut u.pkgs).push(p)
@@ -1108,29 +1144,40 @@ fn resolve_indexed(
         let t = index_client.target(e, "manifest")
         let object = "{dir}/objects/sha256/{t.digest}"
         let provenance = cache.fetch(mut r, dir, index_client.target(e, "buildinfo"))
-        let input = io.read(object, 1048576)
-        if provenance != "" || input.error != "" || meta.digest(input.bytes) != t.digest {
+        let (p_loaded, load_err) = copy region parse_mf {
+            load_indexed_manifest(object, t, provenance)
+        }
+        if load_err != "" {
             out.code = 1
-            out.error = if provenance != "" then provenance else "manifest-hash {t.path}"
+            out.error = load_err
             break
         }
-        let d = literal.parse(input.bytes)
-        var p = txn.decode(input.bytes, "dependency")
-        if manifest_parts.split(d) {
-            let parts = manifest_parts.local(d, object)
-            if parts.error != "" {
-                out.code = 1
-                out.error = "{t.path}: {parts.error}"
-                break
-            }
-            p = txn.decode_split(input.bytes, "dependency", d, parts)
-        }
+        var p = p_loaded
         for n in explicit { if n == p.name { p.reason = "explicit" } }
         p.manifest_object = object
         (mut out.pkgs).push(p)
     }
     fs_close(lock) else |_| {}
     out
+}
+
+fn load_indexed_manifest(object: str, t: meta.Entry, provenance: str) -> (txn.Pkg, str) {
+    let input = io.read(object, 1048576)
+    if provenance != "" || input.error != "" || meta.digest(input.bytes) != t.digest {
+        return (
+            txn.decode(List[byte](), ""),
+            if provenance != "" then provenance else "manifest-hash {t.path}",
+        )
+    }
+    let d = literal.parse(input.bytes)
+    if manifest_parts.split(d) {
+        let parts = manifest_parts.local(d, object)
+        if parts.error != "" {
+            return (txn.decode(List[byte](), ""), "{t.path}: {parts.error}")
+        }
+        return (txn.decode_split(input.bytes, "dependency", d, parts), "")
+    }
+    (txn.decode_parsed(input.bytes, "dependency", d), "")
 }
 
 /// A search that gave no plan, as the command's exit status and words. error is what stopped the reading, or "".
@@ -1656,14 +1703,16 @@ fn mutate(
             let moved = gate.held_changes(held_of(o.pkgs), held_of(news), requested, movable)
             if moved != "" { return finish_open(o, 5, "internal-plan-error: {moved}") }
         }
-        if verb == "upgrade" {
-            var shown = List[txn.Pkg]()
-            for q in news {
-                var named = form != "named"
-                for n in opts.names { if n == q.name { named = true } }
-                if named { (mut shown).push(copy q) }
+        if verb == "upgrade" && u.ignored.len > 0 {
+            region hb {
+                var shown = List[txn.Pkg]()
+                for q in news {
+                    var named = form != "named"
+                    for n in opts.names { if n == q.name { named = true } }
+                    if named { (mut shown).push(copy q) }
+                }
+                held_back(shown, u.ignored)
             }
-            held_back(shown, u.ignored)
         }
         if verb == "upgrade" && !live {
             // A directory root reports a replacement its explicit packages keep out,
@@ -1760,9 +1809,14 @@ fn mutate(
                 return finish_open(o, 1, "manifest-parts-recovery {p.name}")
             }
             for rec in p.recs {
-                if reserved.owned(rec.path) { return finish_open(o, 1, "reserved-path {rec.path}") }
-                let kept = client_path.refusal(p.name, rec.path)
-                if kept != "" { return finish_open(o, 1, kept) }
+                let deny = copy region chk {
+                    if reserved.owned(rec.path) {
+                        "reserved-path {rec.path}"
+                    } else {
+                        client_path.refusal(p.name, rec.path)
+                    }
+                }
+                if deny != "" { return finish_open(o, 1, deny) }
             }
         }
     }
@@ -1777,7 +1831,9 @@ fn mutate(
         }
     }
     var changed = plan.ops.len > 0
-    if db.render(plan.next) != db.render(rebased(o.g, plan.next)) { changed = true }
+    if !changed {
+        changed = region cmp_db { db.render(plan.next) != db.render(rebased(o.g, plan.next)) }
+    }
     for line in plan.summary { print(line) }
     if !changed {
         print("{verb} ok nothing to do")

@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Peak memory and per-file growth of upgrading many files in one transaction (docs/TRANSACTIONS.md X5).
+
+    check-upgrade-memory [--files 1000,2000] [--report]
+
+Installs 500-file packages (default: 1,000 and 2,000 ordinary files), publishes a new
+version replacing them, and measures each upgrade's peak resident memory from a small
+parent (`time -v` on Linux, `time -l` on macOS) so Python's own RSS does not mask the
+child's peak. Per-file temporaries must be reclaimed inside regions so memory grows by
+only a few KiB per file (about 16, 23 and 37 MiB at 1,000, 2,000 and 4,000 files, or
+about 7 KiB per file; pacman uses about 16.5 MiB on the 2,000-file case), and this
+check judges the per-file growth rate between sizes as well as the per-file total.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+WORK = ROOT / 'target/upgrade-memory'
+PER_PACKAGE = 500
+DEFAULT_FILES = '1000,2000'
+# Linear growth is ~7 KiB/file after region scoping and index sorting (before region
+# scoping: 93.5, 191.4 and 388.9 MiB at 1,000, 2,000 and 4,000 files = 100.8 KiB/file;
+# before the plan-copy fix: 237.0 MiB at 1,000 and 475.0 MiB at 2,000 = 243.8 KiB/file,
+# linear — time was quadratic, memory was not). A 10 KiB/file limit catches large per-file
+# region leaks such as validate_one (~13.4 KiB/file) and plan look_path (~13.0 KiB/file)
+# while leaving room above ~7.1 KiB/file; smaller leaks under ~1 KiB/file (such as plan
+# temporaries at ~8.0, stage_one at ~7.5, or link_room_one at ~7.3) fit under this bound.
+MAX_GROWTH_KIB_PER_FILE = 10.0
+MAX_TOTAL_KIB_PER_FILE = 25.0
+MAX_FLOOR_MIB = 8.0
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / 'tools' / file))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+ct = load('check_transactions', 'check-transactions')
+ct.WORK, ct.KEEP_GOING = WORK, True
+
+
+def package(name, version, tag):
+    files = {f'usr/share/{name}/f{i:04d}': ('file', 0o644, f'{name} {tag} {i}\n'.encode())
+             for i in range(PER_PACKAGE)}
+    return ct.Package(name, version, files)
+
+
+def find_time():
+    found = shutil.which('time')
+    if not found and Path('/usr/bin/time').is_file():
+        found = '/usr/bin/time'
+    if not found:
+        raise RuntimeError('upgrade-memory: external `time` binary not found on PATH')
+    return found
+
+
+def parse_maxrss_kib(stderr_text):
+    if sys.platform == 'darwin':
+        m = re.search(r'(\d+)\s+maximum resident set size', stderr_text)
+        if not m:
+            raise RuntimeError(f'upgrade-memory: could not parse macOS time -l: {stderr_text[-300:]}')
+        return int(m.group(1)) / 1024.0
+    m = re.search(r'Maximum resident set size \(kbytes\):\s*(\d+)', stderr_text)
+    if not m:
+        raise RuntimeError(f'upgrade-memory: could not parse GNU time -v: {stderr_text[-300:]}')
+    return float(int(m.group(1)))
+
+
+def peak(time_bin, *cmd):
+    """Exit status, output and peak resident memory in MiB measured from a small parent."""
+    flag = '-l' if sys.platform == 'darwin' else '-v'
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.run(
+            [time_bin, flag, *map(str, cmd)],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+        )
+        out.seek(0)
+        err.seek(0)
+        stdout_text = out.read().decode(errors='replace')
+        stderr_text = err.read().decode(errors='replace')
+    kib = parse_maxrss_kib(stderr_text)
+    return p.returncode, stdout_text + stderr_text, kib / 1024.0
+
+
+def measure_floor(time_bin):
+    true_bin = shutil.which('true') or '/bin/true'
+    code, text, mib = peak(time_bin, true_bin)
+    if code != 0:
+        raise RuntimeError(f'upgrade-memory: floor probe failed (exit={code}): {text[-200:]}')
+    return mib * 1024.0
+
+
+def measure(time_bin, floor_kib, files):
+    fixture = ct.fixture_dir(WORK / f'fixture-{files}')
+    ct.fixture_dir(fixture / 'packages')
+    repo = ct.Repo(fixture)
+    repo.setup()
+    names = [f'u{i}' for i in range(files // PER_PACKAGE)]
+    repo.publish([package(n, '1-1', 'old') for n in names])
+    root = WORK / f'root-{files}'
+    root.mkdir(mode=0o755)
+    ct.ok(ct.pxg('init', '--root', root, '--repo', repo.url, '--pinned-root', repo.pinned, '--arch', ct.ARCH, '--slot',
+                 ct.SLOT, '--now', ct.NOW), 'upgrade-memory-init')
+    ct.ok(ct.pxg('install', '--root', root, *names, '--now', ct.NOW, timeout=600), 'upgrade-memory-seed')
+    # Publish v2: first packages replace all files; last package replaces half and removes half.
+    pkgs_v2 = [package(n, '2-1', 'new') for n in names[:-1]]
+    last = names[-1]
+    last_files = {f'usr/share/{last}/f{i:04d}': ('file', 0o644, f'{last} new {i}\n'.encode())
+                  for i in range(PER_PACKAGE // 2)}
+    pkgs_v2.append(ct.Package(last, '2-1', last_files))
+    repo.publish(pkgs_v2)
+
+    code, text, mib = peak(time_bin, ct.BIN, 'upgrade', '--root', root, '--now', ct.NOW)
+    ct.check(code == 0 and 'upgrade ok generation=2' in text, 'upgrade-memory-upgrade', f'exit={code} {text[-200:]}')
+    ct.check(mib * 1024.0 > floor_kib, f'upgrade-memory-floor-{files}', f'{mib * 1024.0:.0f} <= floor {floor_kib:.0f}')
+    there = sum(len(list((root / 'usr/share' / n).iterdir())) for n in names)
+    want = files - PER_PACKAGE // 2
+    ct.check(there == want, 'upgrade-memory-files', f'{there} of {want}')
+    kib_per_file = mib * 1024.0 / files
+    ref = '; pacman ~16.5 MiB' if files == 2000 else ''
+    print(
+        f'  {files} files in one upgrade: {mib:.1f} MiB ({kib_per_file:.1f} KiB/file{ref})',
+        flush=True,
+    )
+    return mib
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--files', default=DEFAULT_FILES)
+    ap.add_argument('--report', action='store_true')
+    a = ap.parse_args()
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True, mode=0o755)
+    time_bin = find_time()
+    floor_kib = measure_floor(time_bin)
+    floor_mib = floor_kib / 1024.0
+    print(f'  rusage parent={time_bin} floor={floor_mib:.2f} MiB (at most {MAX_FLOOR_MIB:.0f})', flush=True)
+    if not a.report:
+        try:
+            ct.check(
+                floor_mib <= MAX_FLOOR_MIB,
+                'upgrade-memory-floor-parent',
+                f'true via peak(): {floor_mib:.2f} MiB, at most {MAX_FLOOR_MIB:.0f}',
+            )
+        except ct.RowFailed:
+            pass
+    sizes = [int(n) for n in a.files.split(',')]
+    measured = []
+    for files in sizes:
+        try:
+            mib = measure(time_bin, floor_kib, files)
+            measured.append((files, mib))
+            if not a.report:
+                kib_per_file = mib * 1024.0 / files
+                ct.check(
+                    kib_per_file <= MAX_TOTAL_KIB_PER_FILE,
+                    f'upgrade-memory-{files}',
+                    f'{files} files: {mib:.1f} MiB ({kib_per_file:.1f} KiB/file, at most {MAX_TOTAL_KIB_PER_FILE:.0f})',
+                )
+        except ct.RowFailed:
+            continue
+    if len(measured) >= 2:
+        (n0, m0), (n1, m1) = measured[0], measured[-1]
+        if n1 > n0:
+            slope = (m1 - m0) * 1024.0 / (n1 - n0)
+            print(
+                f'  per-file growth ({n0} -> {n1} files): {slope:.1f} KiB/file (at most {MAX_GROWTH_KIB_PER_FILE:.0f})',
+                flush=True,
+            )
+            if not a.report:
+                ct.check(
+                    slope <= MAX_GROWTH_KIB_PER_FILE,
+                    'upgrade-memory-growth',
+                    f'{n0} -> {n1} files: {slope:.1f} KiB/file, at most {MAX_GROWTH_KIB_PER_FILE:.0f}',
+                )
+    if ct.FAILED:
+        print(f'upgrade-memory: {len(ct.FAILED)} red rows: {" ".join(ct.FAILED)}', flush=True)
+        return 1
+    print('PASS upgrade-memory-all', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1506,6 +1506,31 @@ def remove_residual(r):
     check(not (root / 'etc/alpha.conf').exists() and 'purge etc/alpha.conf' in p.stdout, 'remove-purge', p.stdout)
 
 
+@row('remove-unchanged-config-removes-dir')
+def remove_unchanged_config_removes_dir(r):
+    fx = fixture_dir(r.repo.work / 'cfgonly-repo')
+    fixture_dir(fx / 'packages')
+    repo = Repo(fx)
+    repo.setup()
+    repo.publish([Package(
+        'cfgonly', '1-1',
+        {
+            'etc': ('dir', 0o755),
+            'etc/cfgonly': ('dir', 0o755),
+            'etc/cfgonly/app.conf': ('file', 0o644, b'mode=default\n'),
+        },
+        configs=['etc/cfgonly/app.conf'],
+    )])
+    root = r.fresh('remove-unchanged-config-removes-dir')
+    ok(pxg('init', '--root', root, '--repo', repo.url, '--pinned-root', repo.pinned,
+           '--arch', ARCH, '--slot', SLOT, '--now', NOW), 'cfgonly-init')
+    ok(pxg('install', '--root', root, 'cfgonly', '--now', NOW), 'cfgonly-install')
+    check((root / 'etc/cfgonly/app.conf').is_file(), 'cfgonly-installed')
+    ok(pxg('remove', '--root', root, 'cfgonly', '--now', NOW), 'cfgonly-remove')
+    check(not (root / 'etc/cfgonly/app.conf').exists(), 'cfgonly-file-gone')
+    check(not (root / 'etc/cfgonly').exists(), 'cfgonly-dir-gone')
+
+
 @row('remove-required-refused')
 def remove_required(r):
     root = r.ready('remove-required', 'beta')
@@ -2767,6 +2792,217 @@ def status_exit(r):
     check(p.returncode == 1 and 'recovery-needed t3' in p.stdout, 'status-exit-beside-install', describe(p))
     ok(resume(proc, fifo), 'status-exit-install')
     ok(pxg('status', '--root', root), 'status-exit-installed')
+
+
+def apply_paths(p):
+    """Apply operation paths from a failpoint trace, in exact execution order."""
+    out = []
+    for name, info in trace_points(p, 'apply:'):
+        if name.endswith(':walk') and 'path=' in info:
+            out.append(info.split('path=', 1)[1].split()[0])
+    return out
+
+
+@row('apply-order')
+def apply_order(r):
+    if not FPBIN.exists():
+        emit(False, 'apply-order', f'missing {FPBIN}')
+    v1 = Package('orderpkg', '1-1', {
+        'usr': ('dir', 0o755),
+        'usr/share': ('dir', 0o755),
+        'usr/share/orderpkg': ('dir', 0o755),
+        'usr/share/orderpkg/a': ('dir', 0o755),
+        'usr/share/orderpkg/b': ('dir', 0o755),
+        'usr/share/orderpkg/b/sub': ('dir', 0o755),
+        'usr/share/orderpkg/a/first': ('file', 0o644, b'first 1\n'),
+        'usr/share/orderpkg/a/gone-a': ('file', 0o644, b'gone-a\n'),
+        'usr/share/orderpkg/a/second': ('file', 0o644, b'second 1\n'),
+        'usr/share/orderpkg/b/gone-b': ('file', 0o644, b'gone-b\n'),
+        'usr/share/orderpkg/b/sub/gone-c': ('file', 0o644, b'gone-c\n'),
+    })
+    v2 = Package('orderpkg', '2-1', {
+        'usr': ('dir', 0o755),
+        'usr/share': ('dir', 0o755),
+        'usr/share/orderpkg': ('dir', 0o755),
+        'usr/share/orderpkg/a': ('dir', 0o755),
+        'usr/share/orderpkg/c': ('dir', 0o755),
+        'usr/share/orderpkg/c/deep': ('dir', 0o755),
+        'usr/share/orderpkg/a/first': ('file', 0o644, b'first 2\n'),
+        'usr/share/orderpkg/a/second': ('file', 0o644, b'second 2\n'),
+        'usr/share/orderpkg/c/deep/leaf': ('file', 0o644, b'leaf 2\n'),
+        'usr/share/orderpkg/c/mid': ('file', 0o644, b'mid 2\n'),
+    })
+    try:
+        r.repo.publish(universe() + [v1])
+        root = r.ready('apply-order', 'orderpkg')
+        r.repo.publish(universe() + [v2])
+        upg = pxg('upgrade', '--root', root, '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        ok(upg, 'apply-order-upgrade-ok', last='upgrade ok generation=2')
+        want_upgrade = [
+            'usr/share/orderpkg/c',
+            'usr/share/orderpkg/c/deep',
+            'usr/share/orderpkg/a/first',
+            'usr/share/orderpkg/a/second',
+            'usr/share/orderpkg/c/deep/leaf',
+            'usr/share/orderpkg/c/mid',
+            'usr/share/orderpkg/b/sub/gone-c',
+            'usr/share/orderpkg/b/gone-b',
+            'usr/share/orderpkg/a/gone-a',
+            'usr/share/orderpkg/b/sub',
+            'usr/share/orderpkg/b',
+        ]
+        got_upgrade = apply_paths(upg)
+        check(got_upgrade == want_upgrade, 'apply-order-upgrade', f'got={got_upgrade} want={want_upgrade}')
+        rem = pxg('remove', '--root', root, 'orderpkg', binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        ok(rem, 'apply-order-remove-ok', last='remove ok generation=3')
+        want_remove = [
+            'usr/share/orderpkg/c/mid',
+            'usr/share/orderpkg/c/deep/leaf',
+            'usr/share/orderpkg/a/second',
+            'usr/share/orderpkg/a/first',
+            'usr/share/orderpkg/c/deep',
+            'usr/share/orderpkg/c',
+            'usr/share/orderpkg/a',
+            'usr/share/orderpkg',
+            'usr/share',
+            'usr',
+        ]
+        got_remove = apply_paths(rem)
+        check(got_remove == want_remove, 'apply-order-remove', f'got={got_remove} want={want_remove}')
+    finally:
+        r.repo.publish(universe())
+
+
+def build_shuffled(work, pkg, order):
+    """Build pkg and rewrite its manifest files list in the given out-of-path order."""
+    mf, bi = pkg.build(work)
+    text = mf.read_text(encoding='utf-8')
+    head, rest = text.split('files: [', 1)
+    records_str, tail = rest.split('], configs:', 1)
+    entries = re.split(r'(?<= })[ ]*,[ ]*(?=file \{)', records_str)
+    by_path = {}
+    for entry in entries:
+        m = re.search(r'path: "([^"]+)"', entry)
+        assert m, f'missing path in {entry!r}'
+        by_path[m.group(1)] = entry
+    assert set(order) == set(by_path) and len(order) == len(by_path), f'{order} != {sorted(by_path)}'
+    mf.write_text(head + 'files: [' + ', '.join(by_path[p] for p in order) + '], configs:' + tail, encoding='utf-8')
+    return mf, bi
+
+
+@row('apply-order-shuffled')
+def apply_order_shuffled(r):
+    if not FPBIN.exists():
+        emit(False, 'apply-order-shuffled', f'missing {FPBIN}')
+    v1 = Package('shufpkg', '1-1', {
+        'usr': ('dir', 0o755),
+        'usr/share': ('dir', 0o755),
+        'usr/share/shufpkg': ('dir', 0o755),
+        'usr/share/shufpkg/a': ('dir', 0o755),
+        'usr/share/shufpkg/b': ('dir', 0o755),
+        'usr/share/shufpkg/b/sub': ('dir', 0o755),
+        'usr/share/shufpkg/a/first': ('file', 0o644, b'first 1\n'),
+        'usr/share/shufpkg/a/gone-a': ('file', 0o644, b'gone-a\n'),
+        'usr/share/shufpkg/a/second': ('file', 0o644, b'second 1\n'),
+        'usr/share/shufpkg/b/gone-b': ('file', 0o644, b'gone-b\n'),
+        'usr/share/shufpkg/b/sub/gone-c': ('file', 0o644, b'gone-c\n'),
+    })
+    order_v1 = [
+        'usr',
+        'usr/share',
+        'usr/share/shufpkg/b/sub/gone-c',
+        'usr/share/shufpkg/a/second',
+        'usr/share/shufpkg/b/gone-b',
+        'usr/share/shufpkg/a/first',
+        'usr/share/shufpkg/b/sub',
+        'usr/share/shufpkg/a/gone-a',
+        'usr/share/shufpkg/b',
+        'usr/share/shufpkg/a',
+        'usr/share/shufpkg',
+    ]
+    v2 = Package('shufpkg', '2-1', {
+        'usr': ('dir', 0o755),
+        'usr/share': ('dir', 0o755),
+        'usr/share/shufpkg': ('dir', 0o755),
+        'usr/share/shufpkg/a': ('dir', 0o755),
+        'usr/share/shufpkg/c': ('dir', 0o755),
+        'usr/share/shufpkg/c/deep': ('dir', 0o755),
+        'usr/share/shufpkg/a/first': ('file', 0o644, b'first 2\n'),
+        'usr/share/shufpkg/a/second': ('file', 0o644, b'second 2\n'),
+        'usr/share/shufpkg/c/deep/leaf': ('file', 0o644, b'leaf 2\n'),
+        'usr/share/shufpkg/c/mid': ('file', 0o644, b'mid 2\n'),
+    })
+    order_v2 = [
+        'usr',
+        'usr/share',
+        'usr/share/shufpkg/c/mid',
+        'usr/share/shufpkg/c/deep/leaf',
+        'usr/share/shufpkg/a/second',
+        'usr/share/shufpkg/c/deep',
+        'usr/share/shufpkg/a/first',
+        'usr/share/shufpkg/c',
+        'usr/share/shufpkg/a',
+        'usr/share/shufpkg',
+    ]
+    try:
+        r.repo.built[(v1.name, v1.version)] = build_shuffled(r.repo.work / 'packages', v1, order_v1)
+        r.repo.publish(universe() + [v1])
+        root, p = r.init('apply-order-shuffled')
+        ok(p, 'apply-order-shuffled-init')
+        inst = pxg('install', '--root', root, 'shufpkg', '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        ok(inst, 'apply-order-shuffled-install-ok', last='install ok generation=1')
+        want_install = [
+            'usr',
+            'usr/share',
+            'usr/share/shufpkg',
+            'usr/share/shufpkg/a',
+            'usr/share/shufpkg/b',
+            'usr/share/shufpkg/b/sub',
+            'usr/share/shufpkg/a/first',
+            'usr/share/shufpkg/a/gone-a',
+            'usr/share/shufpkg/a/second',
+            'usr/share/shufpkg/b/gone-b',
+            'usr/share/shufpkg/b/sub/gone-c',
+        ]
+        got_install = apply_paths(inst)
+        check(got_install == want_install, 'apply-order-shuffled-install', f'got={got_install} want={want_install}')
+        r.repo.built[(v2.name, v2.version)] = build_shuffled(r.repo.work / 'packages', v2, order_v2)
+        r.repo.publish(universe() + [v2])
+        upg = pxg('upgrade', '--root', root, '--now', NOW, binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        ok(upg, 'apply-order-shuffled-upgrade-ok', last='upgrade ok generation=2')
+        want_upgrade = [
+            'usr/share/shufpkg/c',
+            'usr/share/shufpkg/c/deep',
+            'usr/share/shufpkg/a/first',
+            'usr/share/shufpkg/a/second',
+            'usr/share/shufpkg/c/deep/leaf',
+            'usr/share/shufpkg/c/mid',
+            'usr/share/shufpkg/b/sub/gone-c',
+            'usr/share/shufpkg/b/gone-b',
+            'usr/share/shufpkg/a/gone-a',
+            'usr/share/shufpkg/b/sub',
+            'usr/share/shufpkg/b',
+        ]
+        got_upgrade = apply_paths(upg)
+        check(got_upgrade == want_upgrade, 'apply-order-shuffled-upgrade', f'got={got_upgrade} want={want_upgrade}')
+        rem = pxg('remove', '--root', root, 'shufpkg', binary=FPBIN, env={'PAXAGE_FAILPOINT': 'trace'})
+        ok(rem, 'apply-order-shuffled-remove-ok', last='remove ok generation=3')
+        want_remove = [
+            'usr/share/shufpkg/c/mid',
+            'usr/share/shufpkg/c/deep/leaf',
+            'usr/share/shufpkg/a/second',
+            'usr/share/shufpkg/a/first',
+            'usr/share/shufpkg/c/deep',
+            'usr/share/shufpkg/c',
+            'usr/share/shufpkg/a',
+            'usr/share/shufpkg',
+            'usr/share',
+            'usr',
+        ]
+        got_remove = apply_paths(rem)
+        check(got_remove == want_remove, 'apply-order-shuffled-remove', f'got={got_remove} want={want_remove}')
+    finally:
+        r.repo.publish(universe())
 
 
 @row('race-ancestors')

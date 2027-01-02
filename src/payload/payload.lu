@@ -594,14 +594,16 @@ fn scan_archive_entry(
     while remaining > 0 {
         var n = remaining
         if n > profile.chunk_bytes { n = profile.chunk_bytes }
-        let got = read_into(s.fd, mut buffer, n) else |_| {
-            s.error = "payload-truncated"
-            return
+        var got_len = 0
+        var failed = false
+        region chunk {
+            let got = fs_read_chunk(s.fd, n) else |_| { failed = true; List[byte]() }
+            got_len = got.len
+            if !failed && got_len > 0 { sha2.update256(mut st, got) }
         }
-        if got == 0 { s.error = "payload-truncated"; return }
-        s.pos += got
-        sha2.update256(mut st, buffer)
-        remaining -= got
+        if failed || got_len == 0 { s.error = "payload-truncated"; return }
+        s.pos += got_len
+        remaining -= got_len
     }
     if s.error != "" { return }
     read_window(mut s, mut h, (512 - length % 512) % 512)
@@ -627,16 +629,20 @@ fn scan_archive_entry(
 pub fn digest(fd: int, length: int) -> Digest {
     var s = Stream { fd, pos: 0, length, error: "" }
     var st = sha2.new256()
-    var buffer = List[byte]()
     while s.pos < length {
         var n = length - s.pos
         if n > 65536 { n = 65536 }
-        let got = read_into(fd, mut buffer, n) else |_| {
+        var got_len = 0
+        var failed = false
+        region chunk {
+            let got = fs_read_chunk(fd, n) else |_| { failed = true; List[byte]() }
+            got_len = got.len
+            if !failed && got_len > 0 { sha2.update256(mut st, got) }
+        }
+        if failed || got_len == 0 {
             return Digest { hash: "", length: s.pos, error: "payload-truncated" }
         }
-        if got == 0 { return Digest { hash: "", length: s.pos, error: "payload-truncated" } }
-        s.pos += got
-        sha2.update256(mut st, buffer)
+        s.pos += got_len
     }
     Digest { hash: sha2.to_hex(sha2.final256(take st)), length, error: "" }
 }

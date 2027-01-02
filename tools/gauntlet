@@ -161,8 +161,15 @@ fi
 step trust-local-replay-limit python3 -I tools/witness-trust-replay "$PWD/target/bin/paxage"
 step trust-local-replay-limit-rerun python3 -I tools/witness-trust-replay "$PWD/target/bin/paxage"
 step copies python3 -I tools/check-copies
+step read-copy python3 -I tools/check-read-copy
+if [ "$(uname -s)" = Linux ]; then
+  step fault-inject python3 -I tools/check-fault-inject
+else
+  echo 'SKIP fault-inject reason=Linux-only LD_PRELOAD fault injection'
+fi
 step install-memory python3 -I tools/check-install-memory
 step transaction-memory python3 -I tools/check-transaction-memory
+step upgrade-memory python3 -I tools/check-upgrade-memory
 step fetch-https python3 -I tools/check-fetch-https
 if [ "$(uname -s)" = Linux ]; then
   step fetch-attacks prlimit --as=2147483648 python3 -I tools/check-fetch-attacks

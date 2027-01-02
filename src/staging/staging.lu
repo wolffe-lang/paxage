@@ -94,74 +94,111 @@ fn verify(es: List[payload.Entry]) -> str {
     ""
 }
 
+fn extract_dir_one(e: payload.Entry) -> str {
+    let a = ancestors(e.path, true)
+    if a != "" { return a }
+    if e.kind == "dir" {
+        fs_create_dir_mode(e.path, 448) else |err| match err {
+            exists => {
+                let s = fs_lstat(e.path) else |_| { return "stage-directory" }
+                if s[0] != 1 { return "stage-directory" }
+            },
+            denied => { return "stage-mkdir" },
+            invalid => { return "stage-mkdir" },
+            io => { return "stage-mkdir" },
+            not_found => { return "stage-mkdir" },
+            unsupported => { return "stage-mkdir" },
+        }
+    }
+    ""
+}
+
+fn extract_file_one(fd: int, e: payload.Entry) -> str {
+    let a = ancestors(e.path, false)
+    if a != "" { return a }
+    let out = fs_open_perm(e.path, 20, 384) else |_| { return "stage-create" }
+    var remaining = e.length
+    let offset = fs_seek(fd, e.offset, 0) else |_| {
+        fs_close(out) else |_| {}
+        return "stage-seek"
+    }
+    if offset != e.offset { fs_close(out) else |_| {}; return "stage-seek" }
+    var buffer = List[byte]()
+    var st = sha2.new256()
+    var error = ""
+    while remaining > 0 {
+        var n = remaining
+        if n > 65536 { n = 65536 }
+        let got = payload.read_into(fd, mut buffer, n) else |_| { error = "stage-read"; break }
+        if got == 0 { error = "stage-read"; break }
+        fs_write_chunk(out, buffer) else |_| { error = "stage-write"; break }
+        sha2.update256(mut st, buffer)
+        remaining -= got
+    }
+    fs_close(out) else |_| { error = "stage-close" }
+    if error != "" { return error }
+    if sha2.to_hex(sha2.final256(take st)) != e.hash { return "stage-digest" }
+    ""
+}
+
+fn extract_hardlink_one(e: payload.Entry) -> str {
+    let a = ancestors(e.path, false)
+    if a != "" { return a }
+    let b = ancestors(e.target, false)
+    if b != "" { return b }
+    let s = fs_lstat(e.target) else |_| { return "stage-hardlink" }
+    if s[0] != 0 { return "stage-hardlink" }
+    fs_link(e.target, e.path) else |_| { return "stage-hardlink" }
+    ""
+}
+
+fn extract_symlink_one(e: payload.Entry) -> str {
+    let a = ancestors(e.path, false)
+    if a != "" { return a }
+    fs_symlink(e.target, e.path) else |_| { return "stage-symlink" }
+    ""
+}
+
+fn extract_mode_one(e: payload.Entry) -> str {
+    let a = ancestors(e.path, false)
+    if a != "" { return a }
+    // F6.4: set-ID bits are logical here, as owners are.
+    let mode = setid_rule.logical(e.mode)
+    fs_set_mode(e.path, mode) else |_| { return "stage-mode" }
+    let s = fs_lstat(e.path) else |_| { return "stage-stat" }
+    if s[4] != mode { return "stage-mode" }
+    ""
+}
+
 fn extract(fd: int, es: List[payload.Entry]) -> str {
     // Directories first, files next, then hardlinks, then symlinks. No archive
     // symlink exists during any data write; validate() forbids link ancestors.
     for e in es {
-        let a = ancestors(e.path, true)
-        if a != "" { return a }
-        if e.kind == "dir" {
-            fs_create_dir_mode(e.path, 448) else |err| match err {
-                exists => {
-                    let s = fs_lstat(e.path) else |_| { return "stage-directory" }
-                    if s[0] != 1 { return "stage-directory" }
-                },
-                denied => { return "stage-mkdir" },
-                invalid => { return "stage-mkdir" },
-                io => { return "stage-mkdir" },
-                not_found => { return "stage-mkdir" },
-                unsupported => { return "stage-mkdir" },
-            }
-        }
+        let err = copy region one { extract_dir_one(e) }
+        if err != "" { return err }
     }
-    var buffer = List[byte]()
     for e in es {
         if e.kind != "file" { continue }
-        let a = ancestors(e.path, false)
-        if a != "" { return a }
-        let out = fs_open_perm(e.path, 20, 384) else |_| { return "stage-create" }
-        var remaining = e.length
-        let offset = fs_seek(fd, e.offset, 0) else |_| {
-            fs_close(out) else |_| {}
-            return "stage-seek"
-        }
-        if offset != e.offset { fs_close(out) else |_| {}; return "stage-seek" }
-        var st = sha2.new256()
-        var error = ""
-        while remaining > 0 {
-            var n = remaining
-            if n > 65536 { n = 65536 }
-            let got = payload.read_into(fd, mut buffer, n) else |_| { error = "stage-read"; break }
-            if got == 0 { error = "stage-read"; break }
-            fs_write_chunk(out, buffer) else |_| { error = "stage-write"; break }
-            sha2.update256(mut st, buffer)
-            remaining -= got
-        }
-        fs_close(out) else |_| { error = "stage-close" }
-        if error != "" { return error }
-        if sha2.to_hex(sha2.final256(take st)) != e.hash { return "stage-digest" }
+        let err = copy region one { extract_file_one(fd, e) }
+        if err != "" { return err }
     }
     for e in es {
         if e.kind != "hardlink" { continue }
-        let a = ancestors(e.path, false)
-        if a != "" { return a }
-        let b = ancestors(e.target, false)
-        if b != "" { return b }
-        let s = fs_lstat(e.target) else |_| { return "stage-hardlink" }
-        if s[0] != 0 { return "stage-hardlink" }
-        fs_link(e.target, e.path) else |_| { return "stage-hardlink" }
+        let err = copy region one { extract_hardlink_one(e) }
+        if err != "" { return err }
     }
     for e in es {
         if e.kind != "symlink" { continue }
-        let a = ancestors(e.path, false)
-        if a != "" { return a }
-        fs_symlink(e.target, e.path) else |_| { return "stage-symlink" }
+        let err = copy region one { extract_symlink_one(e) }
+        if err != "" { return err }
     }
     // Verify bytes and links before removing directory search permission.
     for e in es {
         if e.kind == "dir" { continue }
-        let one = [copy e]
-        let v = verify(one)
+        let v = copy region one {
+            let one = [copy e]
+            verify(one)
+        }
         if v != "" { return v }
     }
     var i = es.len
@@ -169,13 +206,8 @@ fn extract(fd: int, es: List[payload.Entry]) -> str {
         i -= 1
         let e = copy es[i]
         if e.kind == "dir" || e.kind == "file" {
-            let a = ancestors(e.path, false)
-            if a != "" { return a }
-            // F6.4: set-ID bits are logical here, as owners are.
-            let mode = setid_rule.logical(e.mode)
-            fs_set_mode(e.path, mode) else |_| { return "stage-mode" }
-            let s = fs_lstat(e.path) else |_| { return "stage-stat" }
-            if s[4] != mode { return "stage-mode" }
+            let err = copy region one { extract_mode_one(e) }
+            if err != "" { return err }
         }
     }
     ""

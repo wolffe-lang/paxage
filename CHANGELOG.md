@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Upgrading many files needs much less memory: 2,000 small files went from 475 MiB to about 23 MiB, and 4,000 small files take about 37 MiB, growing by about 7 KiB for each file. Large files are checked with about 7 percent fewer instructions. No command, message, exit code, limit or file format changes.
+
 ## 0.6.2 — 2026-12-31
 
 - Experimental preview: it can read packages with very many files, and it keeps a package that you asked for by a name it provides. Existing packages, repositories and installed systems stay as they are.
