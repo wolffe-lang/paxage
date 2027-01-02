@@ -29,9 +29,13 @@ DEFAULT_FILES = '1000,2000'
 # Linear growth is ~7 KiB/file after region scoping and index sorting (before region
 # scoping: 93.5, 191.4 and 388.9 MiB at 1,000, 2,000 and 4,000 files = 100.8 KiB/file;
 # before the plan-copy fix: 237.0 MiB at 1,000 and 475.0 MiB at 2,000 = 243.8 KiB/file,
-# linear — time was quadratic, memory was not).
-MAX_GROWTH_KIB_PER_FILE = 15.0
+# linear — time was quadratic, memory was not). A 10 KiB/file limit catches large per-file
+# region leaks such as validate_one (~13.4 KiB/file) and plan look_path (~13.0 KiB/file)
+# while leaving room above ~7.1 KiB/file; smaller leaks under ~1 KiB/file (such as plan
+# temporaries at ~8.0, stage_one at ~7.5, or link_room_one at ~7.3) fit under this bound.
+MAX_GROWTH_KIB_PER_FILE = 10.0
 MAX_TOTAL_KIB_PER_FILE = 25.0
+MAX_FLOOR_MIB = 8.0
 
 
 def load(name, file):
@@ -73,12 +77,12 @@ def parse_maxrss_kib(stderr_text):
     return float(int(m.group(1)))
 
 
-def peak(time_bin, *args):
+def peak(time_bin, *cmd):
     """Exit status, output and peak resident memory in MiB measured from a small parent."""
     flag = '-l' if sys.platform == 'darwin' else '-v'
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         p = subprocess.run(
-            [time_bin, flag, str(ct.BIN), *map(str, args)],
+            [time_bin, flag, *map(str, cmd)],
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=err,
@@ -93,17 +97,10 @@ def peak(time_bin, *args):
 
 def measure_floor(time_bin):
     true_bin = shutil.which('true') or '/bin/true'
-    flag = '-l' if sys.platform == 'darwin' else '-v'
-    p = subprocess.run(
-        [time_bin, flag, true_bin],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if p.returncode != 0:
-        raise RuntimeError(f'upgrade-memory: time floor probe failed: {p.stderr[-200:]}')
-    return parse_maxrss_kib(p.stderr)
+    code, text, mib = peak(time_bin, true_bin)
+    if code != 0:
+        raise RuntimeError(f'upgrade-memory: floor probe failed (exit={code}): {text[-200:]}')
+    return mib * 1024.0
 
 
 def measure(time_bin, floor_kib, files):
@@ -126,7 +123,7 @@ def measure(time_bin, floor_kib, files):
     pkgs_v2.append(ct.Package(last, '2-1', last_files))
     repo.publish(pkgs_v2)
 
-    code, text, mib = peak(time_bin, 'upgrade', '--root', root, '--now', ct.NOW)
+    code, text, mib = peak(time_bin, ct.BIN, 'upgrade', '--root', root, '--now', ct.NOW)
     ct.check(code == 0 and 'upgrade ok generation=2' in text, 'upgrade-memory-upgrade', f'exit={code} {text[-200:]}')
     ct.check(mib * 1024.0 > floor_kib, f'upgrade-memory-floor-{files}', f'{mib * 1024.0:.0f} <= floor {floor_kib:.0f}')
     there = sum(len(list((root / 'usr/share' / n).iterdir())) for n in names)
@@ -151,7 +148,17 @@ def main():
     WORK.mkdir(parents=True, mode=0o755)
     time_bin = find_time()
     floor_kib = measure_floor(time_bin)
-    print(f'  rusage parent={time_bin} floor={floor_kib / 1024.0:.2f} MiB', flush=True)
+    floor_mib = floor_kib / 1024.0
+    print(f'  rusage parent={time_bin} floor={floor_mib:.2f} MiB (at most {MAX_FLOOR_MIB:.0f})', flush=True)
+    if not a.report:
+        try:
+            ct.check(
+                floor_mib <= MAX_FLOOR_MIB,
+                'upgrade-memory-floor-parent',
+                f'true via peak(): {floor_mib:.2f} MiB, at most {MAX_FLOOR_MIB:.0f}',
+            )
+        except ct.RowFailed:
+            pass
     sizes = [int(n) for n in a.files.split(',')]
     measured = []
     for files in sizes:
