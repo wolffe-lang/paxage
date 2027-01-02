@@ -477,6 +477,48 @@ def main():
             and tree_ok and tx_ok,
             f'fired={fired_ok} tree_ok={tree_ok} tx_ok={tx_ok} {ct.describe(p)}')
 
+    # Check #15: a split manifest in a plain repository is read and verified once; a second open
+    # answered with different bytes must not happen or install an unverified manifest.
+    split_work = WORK / 'split-manifest'
+    split_work.mkdir(mode=0o755)
+    mp = load('check_manifest_parts', 'check-manifest-parts')
+    mp.BIN = ct.BIN
+    srows = mp.root_rows(split_work)
+    srows.ct.BIN = srows.pub.ct.BIN = srows.oc.BIN = ct.BIN
+    site = srows.Shelf('split-single-read')
+    site.put(srows.ct.simple('healthy'))
+    mp.split_version(site, 'healthy', '1-1', '')
+    site.publish(plain=('healthy',), index=False)
+    signed_mf_bytes = site.file('healthy', '1-1', 'manifest').read_bytes()
+    signed_mf_sha = hashlib.sha256(signed_mf_bytes).hexdigest()
+    assert b'actions: []' in signed_mf_bytes
+    forged_mf_bytes = signed_mf_bytes.replace(
+        b'actions: []',
+        b'actions: [action { kind: "account", name: "test-daemon", version: 1 }]',
+        1,
+    )
+    forged_mf_path = split_work / 'forged-split.manifest'
+    forged_mf_path.write_bytes(forged_mf_bytes)
+    sroot = site.root('single-read')
+    fired_log = WORK / 'fault-split-manifest-single-read.fired'
+    cache_mf = sroot / 'var/cache/paxage/objects/sha256' / signed_mf_sha
+    p = ct.pxg('install', '--root', sroot, 'healthy', '--now', ct.NOW, env={
+        'LD_PRELOAD': str(preload),
+        'FAULT_MODE': 'second-open-swap',
+        'FAULT_TARGET_PATH': str(cache_mf),
+        'FAULT_ALT_PATH': str(forged_mf_path),
+        'FAULT_FIRED': str(fired_log),
+    })
+    did_fire = fired_log.exists() and 'FIRED second-open-swap' in fired_log.read_text()
+    gen_mf = sroot / 'var/lib/paxage/generations/1/manifests' / signed_mf_sha
+    passwd_added = (sroot / 'etc/passwd').exists()
+    row('fault-split-manifest-single-read',
+        not did_fire and p.returncode == 0
+        and not passwd_added
+        and gen_mf.is_file() and gen_mf.read_bytes() == signed_mf_bytes
+        and srows.installed(sroot) == {'healthy': '1-1'},
+        f'fired={did_fire} passwd={passwd_added} gen_mf={gen_mf.is_file()} {ct.describe(p)}')
+
     red = [n for n, good in RESULTS if not good]
     if red:
         print(f'fault-inject: {len(red)} of {len(RESULTS)} rows red: {" ".join(red)}', flush=True)

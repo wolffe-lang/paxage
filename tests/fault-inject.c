@@ -3,18 +3,21 @@
  * failpoint hook exists, without changing the shipped binary or failpoint trace.
  *
  * Environment controls:
- *   FAULT_MODE          seek-zero-flip | seek-member-flip | stage-close-flip | stage-close-crash | write-fail
+ *   FAULT_MODE          seek-zero-flip | seek-member-flip | stage-close-flip | stage-close-crash | write-fail | second-open-swap
  *   FAULT_ARCHIVE       exact path of the cached payload object
  *   FAULT_STAGE_SUFFIX  path suffix of the staged file to fault on close
  *   FAULT_WRITE_SUBSTR  path substring of the target file whose write(2) fails
  *   FAULT_ERRNO         errno to return on write-fail (e.g. 28=ENOSPC, 5=EIO)
  *   FAULT_SEEK_AT       target offset for seek-member-flip
  *   FAULT_OFFSET        byte offset to flip (^= 1) in target file (default 0)
+ *   FAULT_TARGET_PATH   exact path whose second open is redirected in second-open-swap
+ *   FAULT_ALT_PATH      replacement path opened on the second open in second-open-swap
  *   FAULT_FIRED         log path written once when the fault fires
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +26,7 @@
 
 static int fired = 0;
 static int seen_seek_zero = 0;
+static int seen_target_open = 0;
 
 static ssize_t path_of(int fd, char *out, size_t size) {
     char name[64];
@@ -160,4 +164,78 @@ ssize_t write(int fd, const void *buf, size_t count) {
         }
     }
     return (ssize_t)syscall(SYS_write, fd, buf, count);
+}
+
+static int needs_mode(int flags) {
+#ifdef O_TMPFILE
+    return (flags & O_CREAT) != 0 || (flags & O_TMPFILE) == O_TMPFILE;
+#else
+    return (flags & O_CREAT) != 0;
+#endif
+}
+
+static int do_openat(int dirfd, const char *pathname, int flags, mode_t mode) {
+    const char *mode_env = getenv("FAULT_MODE");
+    if (mode_env && strcmp(mode_env, "second-open-swap") == 0 && pathname) {
+        const char *target = getenv("FAULT_TARGET_PATH");
+        const char *alt = getenv("FAULT_ALT_PATH");
+        if (target && alt && strcmp(pathname, target) == 0) {
+            if (seen_target_open >= 1 && !fired) {
+                fired = 1;
+                seen_target_open += 1;
+                record_fired(mode_env, pathname, seen_target_open);
+                return (int)syscall(SYS_openat, dirfd, alt, flags, mode);
+            }
+            int fd = (int)syscall(SYS_openat, dirfd, pathname, flags, mode);
+            if (fd >= 0) {
+                seen_target_open += 1;
+            }
+            return fd;
+        }
+    }
+    return (int)syscall(SYS_openat, dirfd, pathname, flags, mode);
+}
+
+int open(const char *pathname, int flags, ...) {
+    mode_t mode = 0;
+    if (needs_mode(flags)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, unsigned int);
+        va_end(ap);
+    }
+    return do_openat(AT_FDCWD, pathname, flags, mode);
+}
+
+int open64(const char *pathname, int flags, ...) {
+    mode_t mode = 0;
+    if (needs_mode(flags)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, unsigned int);
+        va_end(ap);
+    }
+    return do_openat(AT_FDCWD, pathname, flags, mode);
+}
+
+int openat(int dirfd, const char *pathname, int flags, ...) {
+    mode_t mode = 0;
+    if (needs_mode(flags)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, unsigned int);
+        va_end(ap);
+    }
+    return do_openat(dirfd, pathname, flags, mode);
+}
+
+int openat64(int dirfd, const char *pathname, int flags, ...) {
+    mode_t mode = 0;
+    if (needs_mode(flags)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, unsigned int);
+        va_end(ap);
+    }
+    return do_openat(dirfd, pathname, flags, mode);
 }
